@@ -541,3 +541,131 @@ def test_action_soul_cycles_skips_when_no_matching_project(tmp_path: Path, monke
     actions = ticker._action_soul_cycles()
     assert actions == []
     engine.projects.create_task.assert_not_called()
+
+
+# --- randomized daytime schedule ----------------------------------------
+
+
+def _li_random_cadence(**extra):
+    return {
+        "active_window_local": [9, 18],
+        "cycles_per_day": [2, 3],
+        "min_gap_minutes": 90,
+        **extra,
+    }
+
+
+def test_random_cycle_minutes_stay_in_window_and_keep_gap():
+    from datetime import date, timedelta
+
+    from kompany.core.ticker import _random_cycle_minutes
+
+    seen: set[tuple[int, ...]] = set()
+    for offset in range(60):
+        day = date(2026, 12, 1) + timedelta(days=offset)
+        minutes = _random_cycle_minutes("linkedin_growth", _li_random_cadence(), day)
+        assert 2 <= len(minutes) <= 3
+        assert all(9 * 60 <= m < 18 * 60 for m in minutes)
+        assert all(b - a >= 90 for a, b in zip(minutes, minutes[1:]))
+        seen.add(tuple(minutes))
+    # Times differ from day to day and are not pinned to the top of the hour.
+    assert len(seen) > 50
+    assert any(m % 60 for times in seen for m in times)
+
+
+def test_random_cycle_minutes_stable_within_a_day_and_weekend_override():
+    from datetime import date
+
+    from kompany.core.ticker import _random_cycle_minutes
+
+    day = date(2026, 12, 3)
+    cadence = _li_random_cadence(weekend_cycles_per_day=[0, 1])
+    assert _random_cycle_minutes("linkedin_growth", cadence, day) == (
+        _random_cycle_minutes("linkedin_growth", cadence, day)
+    )
+    saturday = date(2026, 12, 5)
+    assert len(_random_cycle_minutes("linkedin_growth", cadence, saturday)) <= 1
+
+
+def test_due_random_slot_only_after_slot_and_never_at_night():
+    from datetime import date, datetime
+
+    from kompany.core.ticker import _due_random_slot, _random_cycle_minutes
+
+    day = date(2026, 12, 3)
+    cadence = _li_random_cadence()
+    first = _random_cycle_minutes("linkedin_growth", cadence, day)[0]
+    at = lambda minute: datetime(2026, 12, 3, minute // 60, minute % 60)  # noqa: E731
+
+    assert _due_random_slot("linkedin_growth", cadence, at(first - 1)) is None
+    slot = _due_random_slot("linkedin_growth", cadence, at(first))
+    assert slot == f"2026-12-03T{first // 60:02d}:{first % 60:02d}"
+    assert _due_random_slot("linkedin_growth", cadence, at(3 * 60)) is None
+    assert _due_random_slot("linkedin_growth", cadence, at(18 * 60)) is None
+    assert _due_random_slot("linkedin_growth", cadence, at(23 * 60 + 30)) is None
+
+
+def test_action_soul_cycles_random_schedule_files_once_per_slot(
+    tmp_path: Path, monkeypatch
+):
+    from datetime import date, datetime
+
+    from kompany.core.ticker import Ticker, _random_cycle_minutes
+
+    yaml = tmp_path / "soul.yaml"
+    yaml.write_text(
+        "role: linkedin_growth\n"
+        "cycle_cadence:\n"
+        "  project_name_substring: LinkedIn Growth\n"
+        "  hours_local: [9, 12, 15, 18]\n"
+        "  active_window_local: [9, 18]\n"
+        "  cycles_per_day: [2, 3]\n"
+        "  min_gap_minutes: 90\n"
+    )
+
+    class _Soul:
+        role = "linkedin_growth"
+        soul_yaml = yaml
+
+    monkeypatch.setattr(
+        "kompany.plugins.loader.registered",
+        lambda kind: [_Soul()] if kind == "soul" else [],
+    )
+    cadence = {
+        "active_window_local": [9, 18],
+        "cycles_per_day": [2, 3],
+        "min_gap_minutes": 90,
+    }
+    first = _random_cycle_minutes("linkedin_growth", cadence, date(2026, 12, 3))[0]
+    now = {"t": datetime(2026, 12, 3, 9, 0)}
+    monkeypatch.setattr("kompany.core.ticker._current_local_time", lambda: now["t"])
+    # The fixed-hour list must be ignored once a random schedule is declared.
+    monkeypatch.setattr("kompany.core.ticker._current_local_hour", lambda: 12)
+
+    engine = MagicMock()
+    engine.settings.soul_cycle_overrides = {}
+    project = MagicMock(id="p1")
+    project.name = "LinkedIn Growth"
+    engine.projects.list_active.return_value = [project]
+    filed: list[Task] = []
+    engine.projects.create_task.side_effect = lambda t: filed.append(t) or t
+    engine.projects.list_tasks.return_value = []
+    ticker = Ticker(engine=engine, ticks=MagicMock())
+
+    if first > 9 * 60:
+        assert ticker._action_soul_cycles() == []
+    now["t"] = datetime(2026, 12, 3, first // 60, first % 60)
+    ticker._action_soul_cycles()
+    assert len(filed) == 1
+    assert f"[slot:2026-12-03T{first // 60:02d}:{first % 60:02d}]" in filed[0].title
+
+    done = MagicMock(
+        status=TaskStatus.COMPLETED,
+        assigned_agent="linkedin_growth",
+        title=filed[0].title,
+    )
+    engine.projects.list_tasks.return_value = [done]
+    filed.clear()
+    now["t"] = datetime(2026, 12, 3, first // 60, first % 60 + 1 if first % 60 < 59 else 59)
+    ticker._action_soul_cycles()
+    assert filed == []
