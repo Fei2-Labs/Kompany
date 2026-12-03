@@ -45,10 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from kompany.core.event_hub import get_event_hub
-from kompany.core.harness_execution import (
-    ACTION_BUDGET_INCREASE,
-    ACTION_ENVELOPE_TOPUP,
-)
+from kompany.core.budget_gate import projects_awaiting_budget_approval
 from kompany.core.soul_cycle_controls import resolve_cycle_controls
 from kompany.state.daemon_ticks import DaemonTickStore
 from kompany.state.export_bundle import read_exported_marker
@@ -369,13 +366,8 @@ class Ticker:
     # ------------------------------------------------------------------
 
     def _projects_awaiting_budget_approval(self) -> set[str]:
-        """Project ids with an open top-up / budget-increase approval."""
-        blocking = {ACTION_ENVELOPE_TOPUP, ACTION_BUDGET_INCREASE}
-        return {
-            req.project_id
-            for req in self._engine.approvals.list_pending()
-            if req.action_type in blocking and req.project_id
-        }
+        """Project ids with an open, still-relevant budget approval."""
+        return projects_awaiting_budget_approval(self._engine)
 
     def _run_one_pending(self, project_id: str) -> str | None:
         # Lazy import mirrors engine.py's own ProjectRunner imports and

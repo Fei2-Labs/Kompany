@@ -66,8 +66,11 @@ class LaneDispatcher:
             return ["idle_suspended"]
 
         actions: list[str] = []
-        blocked = self._projects_awaiting_budget_approval()
         for lane in self._registry.list_healthy():
+            # Re-read per lane: a run in an earlier lane may have just
+            # paused its task for a budget approval, and a stale set would
+            # let the next lane start that same task again at once.
+            blocked = self._projects_awaiting_budget_approval()
             actions.extend(self._dispatch_lane(lane, blocked))
         if not actions:
             actions.append("no_work")
@@ -219,17 +222,9 @@ class LaneDispatcher:
         return True
 
     def _projects_awaiting_budget_approval(self) -> set[str]:
-        from kompany.core.harness_execution import (
-            ACTION_BUDGET_INCREASE,
-            ACTION_ENVELOPE_TOPUP,
-        )
+        from kompany.core.budget_gate import projects_awaiting_budget_approval
 
-        blocking = {ACTION_ENVELOPE_TOPUP, ACTION_BUDGET_INCREASE}
-        return {
-            req.project_id
-            for req in self._engine.approvals.list_pending()
-            if req.action_type in blocking and req.project_id
-        }
+        return projects_awaiting_budget_approval(self._engine)
 
     def _run_one_pending(self, project_id: str) -> str | None:
         from kompany.core.runner import ProjectRunner

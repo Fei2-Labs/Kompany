@@ -231,7 +231,14 @@ def _approve_budget_increase(
     task = engine.projects.get_task(str(task_id)) if task_id else None
     if task is None or increase <= 0:
         return {"status": "invalid_payload"}
-    new_cap = float(task.budget_cap_usd or 0.0) + increase
+    # Raise from the cap the run actually hit. A task with no stored cap
+    # ran on the default (or the cap recorded in the payload); adding the
+    # increase to 0 would leave the cap unchanged and re-trip at once.
+    from kompany.core.harness_execution.selection import execution_caps
+
+    current_cap, _ = execution_caps(task.budget_cap_usd, task.max_turns)
+    current_cap = max(current_cap, float(payload.get("cap_usd") or 0.0))
+    new_cap = current_cap + increase
     engine.projects.set_task_budget_cap(task.id, new_cap)
     engine.approvals.update_payload(
         request.id, {"effect_applied": True, "new_budget_cap_usd": new_cap}

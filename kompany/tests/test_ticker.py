@@ -126,10 +126,11 @@ def _task_status(engine, task_id):
     return task.status.value if isinstance(task.status, TaskStatus) else task.status
 
 
-def _approval(engine, action_type, project_id):
+def _approval(engine, action_type, project_id, task_id=None):
     engine.approvals.create(ApprovalRequest(
         action_type=action_type,
         summary="gate",
+        payload={"task_id": task_id} if task_id else {},
         project_id=project_id,
         requested_by="writer",
         severity="high",
@@ -208,7 +209,7 @@ def test_advance_skips_project_with_pending_topup_approval(tmp_path):
 def test_advance_skips_project_with_pending_budget_increase(tmp_path):
     engine, ticks, hub, ticker = _make(tmp_path)
     project, tasks = _seed_project(engine)
-    _approval(engine, ACTION_BUDGET_INCREASE, project.id)
+    _approval(engine, ACTION_BUDGET_INCREASE, project.id, task_id=tasks[0].id)
     row = ticker.tick_once()
     assert row["actions"].count(f"skipped_pending_approval:{project.id}") == 1
     assert not any(a.startswith("advanced_task:") for a in row["actions"])
@@ -397,3 +398,15 @@ def test_tick_advances_project_with_no_tasks_yet(tmp_path):
     recorded = ticks.recent(1)[0]
     assert any(a.startswith("advanced_task:") for a in recorded["actions"])
     assert len(engine.projects.list_tasks(project.id)) == 1
+
+
+def test_stale_budget_increase_does_not_park_project(tmp_path):
+    """A budget approval whose task already finished must not block forever."""
+    engine, ticks, hub, ticker = _make(tmp_path)
+    project, tasks = _seed_project(engine, task_titles=("Done", "Next"))
+    engine.projects.update_task_status(tasks[0].id, TaskStatus.DELIVERED, result={})
+    _approval(engine, ACTION_BUDGET_INCREASE, project.id, task_id=tasks[0].id)
+    row = ticker.tick_once()
+    assert f"skipped_pending_approval:{project.id}" not in row["actions"]
+    assert f"advanced_task:{tasks[1].id}" in row["actions"]
+    assert engine.approvals.list_pending() == []
