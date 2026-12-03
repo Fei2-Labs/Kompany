@@ -1681,42 +1681,83 @@ body {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  max-width: 44rem;
 }
 .runtimepane__state {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: clamp(14px, 3vw, 22px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-elev);
 }
+.runtimepane__state--handoff,
+.runtimepane__state--paused {
+  border-inline-start: 3px solid var(--accent);
+}
+.runtimepane__state .runtimebar__dot { margin-top: 8px; flex: none; }
+.runtimepane__summary { min-width: 0; }
 .runtimepane__statelabel {
-  font-size: 16px;
+  font-size: clamp(18px, 3vw, 22px);
   font-weight: 600;
-  text-transform: capitalize;
+  margin: 0;
+}
+.runtimepane__detail {
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  margin: 6px 0 0;
 }
 .runtimepane__reason,
 .runtimepane__since {
-  font-size: 12px;
-  color: var(--text-faint);
+  font-size: 13px;
+  color: var(--text-dim);
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
 }
-.runtimepane__controls {
+.runtimepane__confirm {
   display: flex;
   align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  font-size: 16px;
+  cursor: pointer;
+}
+.runtimepane__confirm input { width: 20px; height: 20px; flex: none; }
+.runtimepane__controls {
+  display: flex;
+  align-items: flex-end;
   gap: 10px;
   flex-wrap: wrap;
 }
+.runtimepane .btn { min-height: 44px; }
 .runtimepane__suspend {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
 }
+.runtimepane__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.runtimepane__field input { min-height: 44px; font-size: 16px; min-width: min(20rem, 70vw); }
 .runtimepane__note {
   color: #8fe6a4;
-  font-size: 13px;
+  font-size: 14px;
   margin: 0;
 }
+.runtimepane__note a { color: inherit; text-decoration: underline; }
+.runtimepane__error {
+  color: var(--danger, #ff8a8a);
+  font-size: 14px;
+  margin: 0;
+}
+.runtimepane :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---- Live pane (embedded cyberpunk terminal) ---- */
 .pane--live {
