@@ -33,6 +33,7 @@ from kompany.core.harness.runner_utils import (
     emit_event,
     repeated_tool_error,
 )
+from kompany.core.harness.runtime_blockers import RuntimeBlockers
 from kompany.core.harness.safety import assert_workspace_safe
 from kompany.core.harness.workspace import git_files_changed
 
@@ -265,6 +266,8 @@ class NativeRunner:
         budget_cap = caps.budget_cap_usd
         start_turn = (history[-1].get("turn", 0) + 1) if history else 1
 
+        blockers = RuntimeBlockers()
+
         def _result(exit_status: str, final_text: str = "",
                     error: str | None = None) -> HarnessResult:
             return HarnessResult(
@@ -335,6 +338,7 @@ class NativeRunner:
                 )
                 return _result("success", final_text=final_text)
 
+            blocker = None
             if turn.tool is not None:
                 emit_event(
                     on_event,
@@ -344,6 +348,7 @@ class NativeRunner:
                 entry["observation"] = self._registry.dispatch(
                     turn.tool.name, turn.tool.args, self._tool_ctx(workspace)
                 )
+                blocker = blockers.observe(turn.tool.name, entry["observation"])
             else:
                 entry["observation"] = (
                     "No tool called and done=false — call a tool or set "
@@ -351,6 +356,10 @@ class NativeRunner:
                 )
             self._append_transcript(transcript_path, entry)
             history.append(entry)
+
+            if blocker:
+                emit_event(on_event, "failed", {"reason": "runtime_blocked"})
+                return _result("runtime_blocked", error=blocker)
 
             if budget_cap is not None and total_cost >= budget_cap:
                 emit_event(
@@ -507,6 +516,8 @@ class NativeRunner:
             seed += f"\n\n{recap}"
         messages: list[dict[str, Any]] = [{"role": "user", "content": seed}]
 
+        blockers = RuntimeBlockers()
+
         def _result(exit_status: str, final_text: str = "",
                     error: str | None = None) -> HarnessResult:
             return HarnessResult(
@@ -587,6 +598,8 @@ class NativeRunner:
             observations: list[str] = []
             results_blocks: list[dict[str, Any]] = []
             openai_tool_msgs: list[dict[str, Any]] = []
+            blocker = None
+            executed_tools: list[str] = []
             for call in tool_calls:
                 emit_event(
                     on_event,
@@ -595,6 +608,10 @@ class NativeRunner:
                 )
                 obs = self._registry.dispatch(call.name, call.arguments, ctx)
                 observations.append(f"{call.name}: {obs}")
+                executed_tools.append(call.name)
+                blocker = blockers.observe(call.name, obs)
+                if blocker:
+                    break
                 results_blocks.append({
                     "type": "tool_result",
                     "tool_use_id": call.call_id,
@@ -618,11 +635,15 @@ class NativeRunner:
                 messages.extend(openai_tool_msgs)
 
             entry["tool"] = {
-                "names": [c.name for c in tool_calls],
+                "names": executed_tools,
             }
             entry["observation"] = "\n".join(observations)
             self._append_transcript(transcript_path, entry)
             history.append(entry)
+
+            if blocker:
+                emit_event(on_event, "failed", {"reason": "runtime_blocked"})
+                return _result("runtime_blocked", error=blocker)
 
             if budget_cap is not None and total_cost >= budget_cap:
                 emit_event(
