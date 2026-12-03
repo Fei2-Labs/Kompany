@@ -96,7 +96,7 @@ def render_dashboard(snapshot: dict[str, Any]) -> str:
       <div class="label">Quest blockers</div>
       <ul id="blockers" class="alert-list">{blockers_html}</ul>
     </section>
-    <section class="action-console" aria-label="RPG action console">
+    <section id="runtime-controls" class="action-console" aria-label="RPG action console">
       <div class="label">RPG action console</div>
       <h2>Command safe operations</h2>
       <div class="action-grid">

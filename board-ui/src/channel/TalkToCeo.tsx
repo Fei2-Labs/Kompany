@@ -5,6 +5,7 @@
 // raw 500. No native dialogs (inline UI, Tauri WebView).
 
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { moneyCents } from '../board/format';
 import { errorLabel, isTerminal } from './state';
 import { useChannel, type UseChannel } from './useChannel';
@@ -26,7 +27,7 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
   const threadRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (focusSignal !== undefined) inputRef.current?.focus();
+    if (focusSignal) inputRef.current?.focus();
   }, [focusSignal]);
 
   // Auto-scroll the thread on new turns.
@@ -39,13 +40,13 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
     const t = text.trim();
     if (!t || ch.busy) return;
     setText('');
-    if (quick) await ch.quickSend(t);
+    if (quick && !ch.canReply) await ch.quickSend(t);
     else await ch.send(t);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter sends; Shift+Enter newlines. ⌘/Ctrl+Enter also sends.
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
       e.preventDefault();
       void submit();
     }
@@ -56,28 +57,31 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
     ? 'Reply to the CEO…'
     : quick
       ? 'Quick directive (fire-and-forget)…'
-      : 'State your intent. The CEO routes it.';
+      : 'Ask a question or describe a task…';
 
   return (
     <section className="pane ceo">
       <header className="pane__header ceo__header">
-        <h1 className="pane__title">kompany&gt;</h1>
+        <div><p className="ceo__eyebrow">Founder workspace</p><h1 className="pane__title">Talk to the CEO</h1></div>
         <div className="ceo__head-right">
           <span className="ceo__cost">AI cost: {moneyCents(ch.totalCost)}</span>
           {ch.turns.length > 0 && (
-            <button type="button" className="ceo__reset" onClick={ch.reset}>
+            <button type="button" className="ceo__reset" disabled={ch.busy || ch.canGo} onClick={ch.reset}>
               New thread
             </button>
           )}
         </div>
       </header>
 
-      <div className="ceo__thread" ref={threadRef}>
+      <div className="ceo__thread" ref={threadRef} role="log" aria-label="Conversation">
         {ch.turns.length === 0 && (
-          <p className="ceo__hint">
-            Tell the CEO what you want. They&apos;ll ask back if it&apos;s unclear,
-            or hold the action for your GO when it crosses a gate.
-          </p>
+          <div className="ceo__welcome">
+            <h2>What needs your attention?</h2>
+            <p>Ask for an update or give the team a direction. Pick a question to draft it.</p>
+            <div className="ceo__starters">{['What needs my decision?', 'What is the team working on?'].map(prompt => (
+              <button type="button" className="btn" key={prompt} disabled={ch.busy} onClick={() => { setText(prompt); inputRef.current?.focus(); }}>{prompt}</button>
+            ))}</div>
+          </div>
         )}
         {ch.turns.map((t) => (
           <div key={t.id} className={`turn turn--${t.role}`}>
@@ -100,7 +104,14 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
       {ch.phase === 'terminal-failed' && ch.last?.error_code && (
         <div className="ceo__error">{errorLabel(ch.last.error_code)}</div>
       )}
-      {ch.error && <div className="ceo__error">{ch.error}</div>}
+      {ch.error && <div role="alert" className="ceo__error">{ch.error}</div>}
+      {ch.phase === 'suspended' && (
+        <aside className="ceo__recovery" aria-label="Recovery">
+          <strong>Work is paused</strong>
+          <p>Review the runtime before sending again. Opening it won’t resume work or replay this message.</p>
+          <Link className="btn" to="/runtimes">Review runtime</Link>
+        </aside>
+      )}
 
       {ch.canGo ? (
         <div className="ceo__gate">
@@ -128,7 +139,9 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
         </div>
       ) : (
         <div className="ceo__composer">
+          <label htmlFor="ceo-message">{ch.canReply ? 'Your reply' : 'Message the CEO'}</label>
           <textarea
+            id="ceo-message"
             ref={inputRef}
             className="ceo__input"
             value={text}
@@ -145,7 +158,7 @@ export function TalkToCeo({ channel, focusSignal }: TalkToCeoProps) {
                 disabled={ch.canReply}
                 onChange={(e) => setQuick(e.target.checked)}
               />
-              Quick directive (/directive, no session)
+              Send as a separate request
             </label>
             <button
               type="button"

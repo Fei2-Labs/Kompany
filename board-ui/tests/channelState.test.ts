@@ -3,6 +3,7 @@ import {
   canGo,
   canReply,
   errorLabel,
+  founderMessage,
   isTerminal,
   nextSessionId,
   phaseForResult,
@@ -52,12 +53,37 @@ describe('phaseForStatus (DirectiveResult → UI phase)', () => {
     expect(phaseForStatus('answered')).toBe('terminal-ok');
   });
 
+  it('keeps suspension distinct from success and never replays a held turn', () => {
+    const paused = result({ status: 'suspended', conversation_continues: true, session_id: 'paused' });
+    const phase = phaseForResult(paused);
+    expect(phase).toBe('suspended');
+    expect(canGo(phase) || canReply(phase)).toBe(false);
+    expect(nextSessionId(paused)).toBeNull();
+  });
+
   it('maps failed to terminal-failed', () => {
     expect(phaseForStatus('failed')).toBe('terminal-failed');
   });
 
   it('treats unknown statuses as terminal-ok (closes gracefully)', () => {
     expect(phaseForStatus('something_new')).toBe('terminal-ok');
+  });
+});
+
+describe('founderMessage across engine versions', () => {
+  it('replaces legacy handoff details with destination guidance', () => {
+    const message = founderMessage(result({ status: 'suspended', message: 'Engine is suspended (exported (handoff) to /private/company.kmp). Call resume() to continue.' }));
+    expect(message).toContain('destination');
+    expect(message).not.toMatch(/company\.kmp|resume\(\)/);
+  });
+  it('keeps ordinary suspension separate from handoff', () => {
+    const message = founderMessage(result({ status: 'suspended', message: 'Engine is suspended (manual). Call resume() to continue.' }));
+    expect(message).toContain('Runtimes');
+    expect(message).not.toContain('handoff');
+  });
+  it('preserves new recovery text and non-suspended replies', () => {
+    expect(founderMessage(result({ status: 'suspended', message: 'Review the runtime.' }))).toBe('Review the runtime.');
+    expect(founderMessage(result({ status: 'answered', message: 'Revenue report' }))).toBe('Revenue report');
   });
 });
 
