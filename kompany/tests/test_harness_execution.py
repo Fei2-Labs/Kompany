@@ -1274,3 +1274,21 @@ def test_unsandboxed_vehicle_may_name_outside_paths(tmp_path):
     runner = FakeRunner(result=HarnessResult(final_text="done", exit_status="success"))
     execute_harness_task(engine, runner, task, project, ProjectRunResult(project_id=project.id))
     assert runner.start_calls
+
+
+def test_runtime_blocker_does_not_retry_or_deliver_partial_work(tmp_path):
+    engine = FakeEngine(tmp_path)
+    project = _make_project(engine)
+    task = _make_task(engine, project)
+    reason = "Sign in to the account used by feed, then retry this task."
+    runner = FakeRunner(result=HarnessResult(
+        exit_status="runtime_blocked", error=reason, session_id="saved",
+    ))
+    result = ProjectRunResult(project_id=project.id)
+    execute_harness_task(engine, runner, task, project, result)
+    row = engine.projects.get_task(task.id)
+    assert row.status == TaskStatus.BLOCKED
+    assert row.retry_count == 0
+    assert row.block_reason == reason
+    assert row.harness_session_id == "saved"
+    assert result.tasks_completed == 0

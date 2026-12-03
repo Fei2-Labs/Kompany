@@ -190,7 +190,7 @@ def execute_harness_task(
             result.total_ai_cost += booked
             return
 
-        if is_hard_failure(run_result):
+        if run_result.exit_status == "runtime_blocked" or is_hard_failure(run_result):
             # Honest error mapping (PR5): adapter error/timeout without
             # work evidence is a FAILURE, not a deliverable. The session
             # id (persisted above) keeps the failure retryable via resume.
@@ -271,25 +271,26 @@ def _fail_task_from_result(
     error = run_result.error or (
         f"harness session ended with exit_status={run_result.exit_status!r}"
     )
-    engine.projects.update_task_status(
-        task.id,
-        TaskStatus.FAILED,
-        result={
-            "error": error,
-            "output": run_result.final_text,
-            "cost": booked,
-            "exit_status": run_result.exit_status,
-            "session_id": run_result.session_id,
-            "founder_action": (
-                "The session failed before producing work — re-running "
-                "the task retries it (resuming the saved session when "
-                "possible)."
-            ),
-        },
-    )
-    # A failed run is the team's problem, not the founder's: requeue it
-    # within the retry budget. Only a spent budget becomes a blocked task.
-    requeue_or_block(engine, task, f"{run_result.exit_status}: {error}")
+    blocked = run_result.exit_status == "runtime_blocked" and not task.delegation_id
+    failure = {
+        "error": error,
+        "output": run_result.final_text,
+        "cost": booked,
+        "exit_status": run_result.exit_status,
+        "session_id": run_result.session_id,
+        "files_changed": run_result.files_changed,
+        "founder_action": error if blocked else (
+            "The session failed before producing work — re-running "
+            "the task retries it (resuming the saved session when possible)."
+        ),
+    }
+    if blocked:
+        engine.projects.update_task_status_raw(
+            task.id, TaskStatus.BLOCKED.value, result=failure, reason=error
+        )
+    else:
+        engine.projects.update_task_status(task.id, TaskStatus.FAILED, result=failure)
+        requeue_or_block(engine, task, f"{run_result.exit_status}: {error}")
     engine.checkpoints.save(
         project_id=project.id,
         task_id=task.id,
@@ -303,7 +304,7 @@ def _fail_task_from_result(
     )
     engine.audit.record(
         "task.failed",
-        "Harness session failed without work evidence",
+        "Harness session could not continue" if blocked else "Harness session failed",
         detail={
             "task_id": task.id,
             "error": error,
