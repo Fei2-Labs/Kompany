@@ -293,9 +293,15 @@ class Ticker:
                 continue
             if scheduler_mode not in {"native", "dry_run"}:
                 continue
-            hours = cadence.get("hours_local") or cadence.get("hours_cet") or []
-            if local_hour not in hours:
-                continue
+            if _uses_random_schedule(cadence):
+                role_slot = _due_random_slot(role, cadence, _current_local_time())
+                if role_slot is None:
+                    continue
+            else:
+                hours = cadence.get("hours_local") or cadence.get("hours_cet") or []
+                if local_hour not in hours:
+                    continue
+                role_slot = cycle_slot
             project = _find_cycle_project(self._engine, cadence)
             if project is None:
                 continue
@@ -303,14 +309,14 @@ class Ticker:
                 self._engine,
                 project.id,
                 role,
-                cycle_slot=cycle_slot,
+                cycle_slot=role_slot,
             ):
                 continue
             integration_id = _soul_integration_id(soul)
             task_id = _file_cycle_task(
                 self._engine, project, role, cadence,
                 integration_id=integration_id,
-                cycle_slot=cycle_slot,
+                cycle_slot=role_slot,
             )
             if task_id:
                 actions.append(f"soul_cycle_filed:{role}:{task_id}")
@@ -456,6 +462,99 @@ def _current_cycle_slot(local_hour: int) -> str:
 
 def _cycle_slot_token(cycle_slot: str) -> str:
     return f"[slot:{cycle_slot}]"
+
+
+def _current_local_time() -> datetime | None:
+    """Current Europe/Stockholm wall-clock time, or None without zoneinfo."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Europe/Stockholm"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _uses_random_schedule(cadence: dict[str, Any]) -> bool:
+    return "active_window_local" in cadence or "cycles_per_day" in cadence
+
+
+def _int_range(value: Any, default: tuple[int, int]) -> tuple[int, int]:
+    """Read ``n`` or ``[low, high]`` as an ordered, non-negative int range."""
+    try:
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            low, high = int(value[0]), int(value[1])
+        elif value is not None:
+            low = high = int(value)
+        else:
+            return default
+    except (TypeError, ValueError):
+        return default
+    low, high = max(0, low), max(0, high)
+    return (low, high) if low <= high else (high, low)
+
+
+def _random_cycle_minutes(
+    role: str,
+    cadence: dict[str, Any],
+    local_date: Any,
+) -> list[int]:
+    """Minutes after local midnight when ``role`` runs on ``local_date``.
+
+    Times change every day but are fixed within a day: the generator is
+    seeded with the role and the date, so every tick (and a restarted
+    daemon) computes the same list. Cycles fall inside
+    ``active_window_local`` (start hour inclusive, end hour exclusive) and
+    are at least ``min_gap_minutes`` apart. On Saturday and Sunday
+    ``weekend_cycles_per_day`` replaces ``cycles_per_day`` when set.
+    """
+    import hashlib
+    import random
+
+    start_h, end_h = _int_range(cadence.get("active_window_local"), (9, 18))
+    start, end = min(start_h, 24) * 60, min(end_h, 24) * 60
+    if end <= start:
+        return []
+    per_day = cadence.get("cycles_per_day")
+    if local_date.weekday() >= 5 and "weekend_cycles_per_day" in cadence:
+        per_day = cadence.get("weekend_cycles_per_day")
+    low, high = _int_range(per_day, (2, 3))
+    gap = _int_range(cadence.get("min_gap_minutes"), (90, 90))[0]
+    seed = hashlib.sha256(f"{role}:{local_date.isoformat()}".encode()).digest()
+    rng = random.Random(int.from_bytes(seed[:8], "big"))
+    count = rng.randint(low, high)
+    if count <= 0:
+        return []
+    # Fit as many cycles as the window allows with the gap kept.
+    count = min(count, (end - start - 1) // gap + 1 if gap else count)
+    slack = (end - start - 1) - (count - 1) * gap
+    picks = sorted(rng.randint(0, slack) for _ in range(count))
+    return [start + pick + i * gap for i, pick in enumerate(picks)]
+
+
+def _due_random_slot(
+    role: str,
+    cadence: dict[str, Any],
+    now: datetime | None,
+) -> str | None:
+    """Slot id of the latest cycle that is due now, else None.
+
+    A slot is due once its minute has passed and the active window is
+    still open, so nothing is filed at night. Only the latest due slot is
+    returned: a daemon that was down does not file a burst of missed
+    cycles when it comes back.
+    """
+    if now is None:
+        return None
+    minutes = _random_cycle_minutes(role, cadence, now.date())
+    current = now.hour * 60 + now.minute
+    end_h = _int_range(cadence.get("active_window_local"), (9, 18))[1]
+    if current >= min(end_h, 24) * 60:
+        return None
+    due = [m for m in minutes if m <= current]
+    if not due:
+        return None
+    minute = due[-1]
+    return f"{now.date().isoformat()}T{minute // 60:02d}:{minute % 60:02d}"
 
 
 def _soul_cycle_cadence(soul: Any) -> dict[str, Any] | None:
