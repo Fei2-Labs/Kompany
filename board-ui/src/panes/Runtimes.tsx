@@ -10,16 +10,13 @@ import { useRuntime } from '../runtime/useRuntime';
 export function Runtimes() {
   const rt = useRuntime();
   const [reason, setReason] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
   const [resumedHere, setResumedHere] = useState(false);
   const summary = describeRuntime(rt.runtime);
   const suspended = rt.runtime?.state === 'suspended';
   const since = formatSince(rt.runtime?.since);
 
-  // A new suspension must be confirmed again; never carry a stale tick over.
   useEffect(() => {
     if (suspended) {
-      setConfirmed(false);
       setResumedHere(false);
     }
   }, [suspended, rt.runtime?.since]);
@@ -66,23 +63,12 @@ export function Runtimes() {
             </p>
           )}
 
-          {suspended && summary.needsConfirm && (
-            <label className="runtimepane__confirm">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-              />
-              <span>No other copy of this company is running.</span>
-            </label>
-          )}
-
-          <div className="runtimepane__controls">
+          {summary.kind !== 'handoff' && <div className="runtimepane__controls">
             {suspended ? (
               <button
                 type="button"
                 className="btn btn--primary"
-                disabled={rt.busy || (summary.needsConfirm && !confirmed)}
+                disabled={rt.busy}
                 onClick={() => void resume()}
               >
                 Resume engine
@@ -116,7 +102,7 @@ export function Runtimes() {
             >
               Run heartbeat
             </button>
-          </div>
+          </div>}
 
           {resumedHere && !suspended && !rt.error && (
             <p className="runtimepane__note" role="status">

@@ -209,6 +209,8 @@ export interface ObservabilitySnapshot {
 
 /** `GET /runtime` — persisted engine runtime state (state/runtime.py). */
 export interface RuntimeState {
+  /** True when a handoff export prevents this copy from running. */
+  handoff?: boolean;
   /** `"running" | "suspended"`. */
   state: string;
   reason: string | null;

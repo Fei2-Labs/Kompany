@@ -2,14 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { describeRuntime, formatSince } from '../src/runtime/describe';
 
 describe('describeRuntime', () => {
-  it('hides the archive path and asks for confirmation after a handoff export', () => {
+  it('hides the archive path and directs the founder to import after a handoff export', () => {
     const s = describeRuntime({
       state: 'suspended',
       reason: 'exported (handoff) to /private/company.kmp',
       since: null,
     });
     expect(s.kind).toBe('handoff');
-    expect(s.needsConfirm).toBe(true);
+    expect(s.detail).toContain('kompany import');
+    expect(describeRuntime({ state: 'suspended', reason: 'handoff', handoff: true, since: null })).toEqual(s);
     expect(s.reason).toBeNull();
     expect(`${s.title} ${s.detail}`).not.toContain('/private/');
   });
@@ -18,7 +19,7 @@ describe('describeRuntime', () => {
     const s = describeRuntime({ state: 'suspended', reason: 'tax review', since: null });
     expect(s.kind).toBe('paused');
     expect(s.reason).toBe('tax review');
-    expect(s.needsConfirm).toBe(false);
+    expect(s.detail).not.toContain('import');
   });
 
   it('does not show the default "manual" reason', () => {

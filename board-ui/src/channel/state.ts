@@ -12,6 +12,7 @@
 // everything else is terminal.
 
 import type { DirectiveResult } from '../api/types';
+import { handoffGuidance } from '../runtime/describe';
 
 /** Coarse phase the UI renders the thread in. */
 export type ChannelPhase =
@@ -51,7 +52,7 @@ export function founderMessage(result: DirectiveResult): string {
   const message = result.message ?? '';
   if (result.status !== 'suspended' || !message.startsWith('Engine is suspended (')) return message;
   if (message.startsWith('Engine is suspended (exported (handoff) to ')) {
-    return 'This copy is paused for handoff. Continue on the destination after importing the company. If the handoff was cancelled, confirm no other copy is running before resuming here.';
+    return handoffGuidance;
   }
   return 'Your message did not run. Review the reason in Runtimes before resuming, then send your message again.';
 }

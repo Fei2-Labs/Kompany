@@ -1716,15 +1716,6 @@ body {
   margin: 8px 0 0;
   overflow-wrap: anywhere;
 }
-.runtimepane__confirm {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  font-size: 16px;
-  cursor: pointer;
-}
-.runtimepane__confirm input { width: 20px; height: 20px; flex: none; }
 .runtimepane__controls {
   display: flex;
   align-items: flex-end;

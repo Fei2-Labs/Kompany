@@ -13,11 +13,9 @@ export interface RuntimeSummary {
   detail: string;
   /** Founder-entered reason worth showing as-is, or null. */
   reason: string | null;
-  /** Resuming needs an explicit "no other copy is running" confirmation. */
-  needsConfirm: boolean;
 }
 
-const HANDOFF_PREFIX = 'exported (handoff) to ';
+export const handoffGuidance = 'On the destination device, run kompany import <bundle> with the exported company file. Open CEO chat there and send your message again. If the move was cancelled, keep other copies stopped and import into a fresh workspace on this device instead.';
 
 export function describeRuntime(rt: RuntimeState | null): RuntimeSummary {
   const reason = (rt?.reason ?? '').trim();
@@ -27,7 +25,6 @@ export function describeRuntime(rt: RuntimeState | null): RuntimeSummary {
       title: 'Work is running',
       detail: 'The team can start new work and the CEO answers your messages.',
       reason: null,
-      needsConfirm: false,
     };
   }
   if (rt?.state !== 'suspended') {
@@ -36,17 +33,14 @@ export function describeRuntime(rt: RuntimeState | null): RuntimeSummary {
       title: 'Status unknown',
       detail: 'The engine did not report a state. Reload to check again.',
       reason: null,
-      needsConfirm: false,
     };
   }
-  if (reason.startsWith(HANDOFF_PREFIX)) {
+  if (rt.handoff || reason.startsWith('exported (handoff) to ')) {
     return {
       kind: 'handoff',
       title: 'Paused for handoff',
-      detail:
-        'This company was exported to move to another device. Continue there after importing it. Resume here only if the handoff was cancelled — two running copies can both spend money and act twice.',
+      detail: handoffGuidance,
       reason: null,
-      needsConfirm: true,
     };
   }
   return {
@@ -55,7 +49,6 @@ export function describeRuntime(rt: RuntimeState | null): RuntimeSummary {
     detail:
       'No new work starts and messages to the CEO do not run until you resume.',
     reason: reason && reason !== 'manual' ? reason : null,
-    needsConfirm: false,
   };
 }
 
