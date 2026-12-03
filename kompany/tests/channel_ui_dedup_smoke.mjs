@@ -302,4 +302,22 @@ assert(
   "failed send should leave only the CEO error turn"
 );
 
-console.log("channel UI dedup smoke: ok");
+const legacy = 'Engine is suspended (exported (handoff) to /private/company.kmp). Call resume() to continue.';
+api.channelSend = async () => ({ status: 'suspended', message: legacy, session_id: 'paused', run_id: 'skipped' });
+let costReads = 0;
+api.channelRunCost = async () => { costReads++; return { total_cost: 0 }; };
+vm.runInContext("_activeReplyTarget = 'paused'; _input.value = 'hello';", context);
+await context.onSubmit();
+const paused = thread.querySelector('.kind-paused');
+assert(paused && paused.textContent.includes('destination'), 'handoff reply should guide the founder to the destination');
+assert(!paused.textContent.includes('/private/') && costReads === 0, 'a skipped turn has no archive path or cost lookup');
+assert(vm.runInContext('_activeReplyTarget === null', context), 'paused session must not receive the next directive automatically');
+const oldTurn = { role: 'ceo', kind: 'final', content: legacy };
+const historical = context.turnHTML(oldTurn);
+assert(!historical.includes('resume()') && historical.includes('href="/dashboard#runtime-controls"'), 'history should offer inspection, not automatic resume');
+assert(context.turnHTML({ ...oldTurn, role: 'founder' }).includes('/private/company.kmp'), 'do not rewrite a founder quoting an error');
+api.channelSessions = async () => ({ sessions: [{ session_id: 'paused' }] });
+api.channelSession = async () => ({ session: { session_id: 'paused', state: 'closed' }, turns: [oldTurn] });
+await context.restore();
+assert(vm.runInContext('_summaryEl.textContent', context).includes('destination'), 'restored summary must not expose legacy operator text');
+console.log("channel UI dedup and recovery smoke: ok");

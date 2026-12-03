@@ -18,7 +18,7 @@ describe('service worker registration guard', () => {
 
 describe('mobile tabs', () => {
   it('cover the four primary jobs and only point at real routes', () => {
-    expect(MOBILE_TABS.map((t) => t.label)).toEqual(['Studio', 'Needs You', 'kompany>', 'Board']);
+    expect(MOBILE_TABS.map((t) => t.label)).toEqual(['Studio', 'Needs You', 'CEO chat', 'Board']);
     const routes = new Set(
       [...TOP_ITEMS, ...NAV_GROUPS.flatMap((g) => g.items)].map((i) => i.path).filter(Boolean),
     );

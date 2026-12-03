@@ -390,8 +390,13 @@ class DirectiveProcessingMixin:
                 directive=directive,
                 status="suspended",
                 message=(
-                    f"Engine is suspended ({rt['reason'] or 'manual'}). "
-                    "Call resume() to continue."
+                    "This copy is suspended for handoff. Continue the conversation on the "
+                    "destination after importing the company. If you cancelled the handoff, "
+                    "first confirm no other copy is running, then open Runtimes and select "
+                    "Resume engine here. Send your message again when ready."
+                    if (rt["reason"] or "").startswith("exported (handoff) to ")
+                    else "Company work is suspended. Open Runtimes to review the reason. "
+                    "Once it is resolved, select Resume engine and send your message again."
                 ),
                 session_id=session_id,
                 agents_used=[],
