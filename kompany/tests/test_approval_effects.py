@@ -288,3 +288,24 @@ def test_invalid_payload_is_a_safe_noop(tmp_path):
     effect = apply_post_approve_effect(engine, request)
     assert effect["status"] == "invalid_payload"
     assert engine.fund_calls == []
+
+
+def test_approve_budget_increase_without_stored_cap_raises_from_default(tmp_path):
+    """A task with no stored cap ran on the default; the raise must add to it.
+
+    Before the fix ``None + 2`` became 2, equal to the default cap, so the
+    task re-tripped the cap at once and filed a second approval.
+    """
+    from kompany.core.harness_execution import DEFAULT_BUDGET_CAP_USD
+
+    engine = FakeEngine(tmp_path)
+    project = _make_project(engine)
+    task = _make_task(engine, project)
+    assert task.budget_cap_usd is None
+    request = _increase_request(engine, project, task, increase=DEFAULT_BUDGET_CAP_USD)
+    engine.approvals.update_payload(request.id, {"cap_usd": DEFAULT_BUDGET_CAP_USD})
+
+    KompanyEngine.approve_request(engine, request.id)
+
+    row = engine.projects.get_task(task.id)
+    assert row.budget_cap_usd == pytest.approx(2 * DEFAULT_BUDGET_CAP_USD)

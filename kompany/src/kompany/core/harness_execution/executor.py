@@ -40,12 +40,10 @@ from kompany.core.harness_execution.retry import (
 )
 from kompany.core.harness_execution.selection import execution_caps, harness_model
 from kompany.core.run_context import current_run_id
+from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
 from kompany.core.drain import get_drain_registry
 from kompany.state.models import ApprovalRequest, Project, Task, TaskStatus
 
-# Approval action types created by this module.
-ACTION_ENVELOPE_TOPUP = "project_envelope_topup"
-ACTION_BUDGET_INCREASE = "harness_budget_increase"
 
 
 def execute_harness_task(
