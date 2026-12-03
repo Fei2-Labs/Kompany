@@ -182,7 +182,10 @@ def runtime_suspend(req: SuspendRequest) -> dict[str, Any]:
 def runtime_resume() -> dict[str, Any]:
     """Resume the engine."""
     engine = get_engine()
-    return engine.resume()
+    result = engine.resume()
+    if result.get("status") == "handoff_required":
+        raise HTTPException(status_code=409, detail=result["message"])
+    return result
 
 
 class DrainRequest(BaseModel):

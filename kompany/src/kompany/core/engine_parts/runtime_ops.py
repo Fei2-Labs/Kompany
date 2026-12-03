@@ -18,7 +18,14 @@ from kompany.state.models import HeartbeatReport, NotificationEvent
 class RuntimeOpsMixin:
     def get_runtime_state(self) -> dict:
         """Return the current persisted runtime state."""
-        return self.runtime.get()
+        from kompany.state.export_bundle import exported_marker_path
+
+        runtime = self.runtime.get()
+        if exported_marker_path(self.settings.data_dir).exists():
+            # The daemon and ticker refuse this copy even if an older engine
+            # resumed the DB flag or a prior manual pause kept its own reason.
+            return {**runtime, "state": "suspended", "reason": "handoff", "handoff": True}
+        return runtime
 
     def heartbeat_once(
         self,

@@ -378,8 +378,10 @@ class DirectiveProcessingMixin:
             if reply in {"abandon", "a", "no", "n"}:
                 return self.channel_abandon(session_id)
 
-        rt = self.runtime.get()
+        rt = self.get_runtime_state()
         if rt["state"] == "suspended":
+            from kompany.state.export_bundle import HANDOFF_GUIDANCE
+
             self.audit.record(
                 "directive.suspended_skip",
                 "Skipped directive: runtime suspended",
@@ -390,11 +392,8 @@ class DirectiveProcessingMixin:
                 directive=directive,
                 status="suspended",
                 message=(
-                    "This copy is suspended for handoff. Continue the conversation on the "
-                    "destination after importing the company. If you cancelled the handoff, "
-                    "first confirm no other copy is running, then open Runtimes and select "
-                    "Resume engine here. Send your message again when ready."
-                    if (rt["reason"] or "").startswith("exported (handoff) to ")
+                    HANDOFF_GUIDANCE
+                    if rt.get("handoff") or (rt["reason"] or "").startswith("exported (handoff) to ")
                     else "Company work is suspended. Open Runtimes to review the reason. "
                     "Once it is resolved, select Resume engine and send your message again."
                 ),

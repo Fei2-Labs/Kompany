@@ -138,7 +138,7 @@ function legacyPause(text) {
 
 function pausedText(text) {
   if (legacyPause(text) && text.startsWith("Engine is suspended (exported (handoff) to ")) {
-    return "This copy is paused for handoff. Continue on the destination after importing the company. If the handoff was cancelled, confirm no other copy is running before resuming here.";
+    return "This copy is paused for handoff. On the destination device, run kompany import <bundle> with the exported company file. Open CEO chat there and send your message again. If the move was cancelled, keep other copies stopped and import into a fresh workspace on this device instead.";
   }
   if (!text || legacyPause(text)) return "Work is paused. Review the runtime before resuming, then send your message again.";
   return text;

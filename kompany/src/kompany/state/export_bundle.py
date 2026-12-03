@@ -40,6 +40,12 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 MAGIC = b"KOMPANYBUNDLE1\n"
 KDF_ITERATIONS = 600_000
 EXPORTED_MARKER = ".exported.json"
+HANDOFF_GUIDANCE = (
+    "This copy is paused for handoff. On the destination device, import the exported "
+    "company with `kompany import <bundle>` and open CEO chat there. If the handoff "
+    "was cancelled, keep other copies stopped and import into a fresh workspace "
+    "on this device instead. Send your message again in the imported company."
+)
 DB_FILENAME = "kompany.db"
 SECRET_FILENAMES = {".vault-master.key"}
 
