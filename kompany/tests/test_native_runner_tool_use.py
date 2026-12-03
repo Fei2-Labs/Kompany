@@ -176,3 +176,21 @@ def test_json_fallback_when_provider_lacks_native_tools(workspace):
     assert (workspace / "j.txt").read_text() == "x"
     # used call_structured (JSON path), not call_with_tools
     assert llm.calls and "output_schema" in llm.calls[0]
+
+
+def test_native_tool_loop_stops_after_second_browser_timeout(workspace, monkeypatch):
+    feed = ToolCallRequest(call_id="f", name="feed", arguments={})
+    other = ToolCallRequest(call_id="o", name="other", arguments={})
+    llm = FakeToolLLM([([feed], "", None), ([feed, other], "", None)])
+    runner = NativeRunner(model="gpt-test", llm_client=llm)
+    called = []
+
+    def dispatch(name, *_):
+        called.append(name)
+        return '{"result":{"status":"error","detail":"browserType.connectOverCDP: Timeout"}}'
+
+    monkeypatch.setattr(runner._registry, "dispatch", dispatch)
+    result = runner.start("read feed", workspace, HarnessCaps(max_turns=5))
+    assert result.exit_status == "runtime_blocked"
+    assert "could not connect to its browser twice" in result.error
+    assert called == ["feed", "feed"]

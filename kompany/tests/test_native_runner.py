@@ -312,3 +312,13 @@ def test_run_shell_explains_there_is_no_shell(tmp_path, command):
     out = execute_tool(tmp_path, "run_shell", {"command": command})
     assert out.startswith("ERROR:") and "no shell" in out
     assert not (tmp_path / "f.txt").exists()
+
+
+def test_structured_loop_stops_at_login_blocker(workspace, monkeypatch):
+    llm = FakeLLM([NativeTurn(thought="read feed", tool=ToolCall(name="feed", args={}))])
+    runner = NativeRunner(model="gpt-test", llm_client=llm)
+    monkeypatch.setattr(runner._registry, "dispatch", lambda *a: '{"result":{"status":"NOT_LOGGED_IN"}}')
+    result = runner.start("read feed", workspace, HarnessCaps(max_turns=5))
+    assert result.exit_status == "runtime_blocked"
+    assert result.error == "Sign in to the account used by feed, then retry this task."
+    assert len(llm.calls) == 1
