@@ -89,3 +89,50 @@ def test_get_recent(ledger):
     assert len(recent) == 2
     assert recent[0]["description"] == "Third"
     assert recent[1]["description"] == "Second"
+
+
+def test_concurrent_writers_keep_running_balance(tmp_path):
+    """Two connections writing at once (daemon + CLI) must not lose amounts."""
+    import threading
+
+    from kompany.state.database import Database
+    from kompany.state.ledger import Ledger
+    from kompany.state.models import LedgerCategory
+
+    ledgers = [Ledger(Database(tmp_path)) for _ in range(2)]
+    errors: list[Exception] = []
+
+    def write(ledger: Ledger) -> None:
+        try:
+            for _ in range(150):
+                ledger.record(-0.01, "AI: test", LedgerCategory.AI_COST)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(lg,)) for lg in ledgers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    rows = ledgers[0].db.execute(
+        "SELECT amount, balance_after FROM ledger ORDER BY id"
+    ).fetchall()
+    assert len(rows) == 300
+    running = 0.0
+    for row in rows:
+        running += row["amount"]
+        assert abs(row["balance_after"] - running) < 1e-9
+    assert abs(ledgers[0].get_balance() - (-3.0)) < 1e-6
+
+
+def test_record_returns_the_stored_balance(tmp_path):
+    from kompany.state.database import Database
+    from kompany.state.ledger import Ledger
+    from kompany.state.models import LedgerCategory
+
+    ledger = Ledger(Database(tmp_path))
+    assert ledger.record(50.0, "seed", LedgerCategory.INCOME).balance_after == 50.0
+    assert ledger.record(-1.25, "AI: x", LedgerCategory.AI_COST).balance_after == 48.75
+    assert ledger.get_balance() == 48.75
