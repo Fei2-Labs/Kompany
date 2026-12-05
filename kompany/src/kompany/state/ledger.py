@@ -45,17 +45,28 @@ class Ledger:
         approved_by: str | None = None,
         run_id: str | None = None,
     ) -> LedgerEntry:
-        balance = self.get_balance() + amount
         rid = run_id if run_id is not None else current_run_id()
-        self.db.execute(
-            """INSERT INTO ledger
-               (amount, balance_after, description, category,
-                directive_id, project_id, approved_by, run_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (amount, balance, description, category.value,
-             directive_id, project_id, approved_by, rid),
-        )
-        self.db.commit()
+        # The new balance is computed inside the INSERT itself. Reading the
+        # balance first and inserting second let two writers (two threads,
+        # or the daemon and a CLI process) start from the same balance, so
+        # one amount went missing from the running balance.
+        with self.db.locked():
+            inserted = self.db.execute(
+                """INSERT INTO ledger
+                   (amount, balance_after, description, category,
+                    directive_id, project_id, approved_by, run_id)
+                   VALUES (?, COALESCE((SELECT balance_after FROM ledger
+                                        ORDER BY id DESC LIMIT 1), 0.0) + ?,
+                           ?, ?, ?, ?, ?, ?)""",
+                (amount, amount, description, category.value,
+                 directive_id, project_id, approved_by, rid),
+            )
+            self.db.commit()
+            row = self.db.execute(
+                "SELECT balance_after FROM ledger WHERE id = ?",
+                (inserted.lastrowid,),
+            ).fetchone()
+        balance = float(row["balance_after"])
         return LedgerEntry(
             amount=amount,
             balance_after=balance,
