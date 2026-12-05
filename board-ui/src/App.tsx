@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Route, Routes, useMatch } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
 import { MobileBar, MobileDrawer, MobileTabs } from './components/MobileShell';
 import { CommandPalette } from './components/CommandPalette';
@@ -21,6 +21,7 @@ import { ActivityTimeline } from './timeline/ActivityTimeline';
 import { useChannel } from './channel/useChannel';
 
 export function App() {
+  const inConversation = useMatch('/talk');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // A monotonically-bumped signal the palette / nav uses to focus the CEO input.
@@ -77,7 +78,7 @@ export function App() {
         </Routes>
       </main>
       <ActivityTimeline variant="rail" />
-      <CommandBar channel={channel} focusSignal={ceoFocus} />
+      {!inConversation && <CommandBar channel={channel} focusSignal={ceoFocus} />}
       <MobileTabs onOpenMenu={openMenu} />
       <MobileDrawer open={menuOpen} onClose={closeMenu} />
       <CommandPalette

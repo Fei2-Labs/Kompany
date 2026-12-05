@@ -1,66 +1,89 @@
 // Runtimes pane — the full engine-control surface. Mirrors the compact header
-// strip but with the persisted state detail (reason, since). Suspend/resume/
+// strip but explains the persisted state in plain words. Suspend/resume/
 // heartbeat over the verified /runtime + /heartbeat routes. No native dialogs.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { describeRuntime, formatSince } from '../runtime/describe';
 import { useRuntime } from '../runtime/useRuntime';
 
 export function Runtimes() {
   const rt = useRuntime();
   const [reason, setReason] = useState('');
+  const [resumedHere, setResumedHere] = useState(false);
+  const summary = describeRuntime(rt.runtime);
   const suspended = rt.runtime?.state === 'suspended';
+  const since = formatSince(rt.runtime?.since);
+
+  useEffect(() => {
+    if (suspended) {
+      setResumedHere(false);
+    }
+  }, [suspended, rt.runtime?.since]);
+
+  const resume = async () => {
+    await rt.resume();
+    setResumedHere(true);
+  };
 
   return (
     <section className="pane">
       <header className="pane__header">
         <h1 className="pane__title">Runtimes</h1>
         <p className="pane__subtitle">
-          Pause or resume the whole engine. Suspending stops new autonomous work;
-          resuming lets the daemon and agents continue.
+          Pause or resume all company work. Pausing stops new work from
+          starting; resuming lets the team continue.
         </p>
       </header>
 
       {rt.state === 'loading' ? (
         <div className="pane__empty">Loading…</div>
-      ) : rt.state === 'error' ? (
-        <div className="pane__empty pane__empty--error">{rt.error}</div>
+      ) : rt.state === 'error' && !rt.runtime ? (
+        <div className="pane__empty pane__empty--error" role="alert">{rt.error}</div>
       ) : (
         <div className="runtimepane">
-          <div className="runtimepane__state">
+          <div className={`runtimepane__state runtimepane__state--${summary.kind}`}>
             <span
-              className={`runtimebar__dot runtimebar__dot--${suspended ? 'suspended' : 'running'}`}
+              className={`runtimebar__dot runtimebar__dot--${suspended ? 'suspended' : summary.kind === 'running' ? 'running' : 'unknown'}`}
               aria-hidden
             />
-            <span className="runtimepane__statelabel">
-              {rt.runtime?.state ?? 'unknown'}
-            </span>
-            {rt.runtime?.reason && (
-              <span className="runtimepane__reason">{rt.runtime.reason}</span>
-            )}
-            {rt.runtime?.since && (
-              <span className="runtimepane__since">since {rt.runtime.since}</span>
-            )}
+            <div className="runtimepane__summary" role="status">
+              <h2 className="runtimepane__statelabel">{summary.title}</h2>
+              <p className="runtimepane__detail">{summary.detail}</p>
+              {summary.reason && (
+                <p className="runtimepane__reason">Reason: {summary.reason}</p>
+              )}
+              {since && <p className="runtimepane__since">Since {since}</p>}
+            </div>
           </div>
 
-          <div className="runtimepane__controls">
+          {rt.error && (
+            <p className="runtimepane__error" role="alert">
+              {rt.error}. Nothing changed. Try again.
+            </p>
+          )}
+
+          {summary.kind !== 'handoff' && <div className="runtimepane__controls">
             {suspended ? (
               <button
                 type="button"
                 className="btn btn--primary"
                 disabled={rt.busy}
-                onClick={() => void rt.resume()}
+                onClick={() => void resume()}
               >
                 Resume engine
               </button>
             ) : (
               <span className="runtimepane__suspend">
-                <input
-                  className="runtimebar__reasoninput"
-                  placeholder="Suspend reason (optional)"
-                  aria-label="Suspend reason"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                />
+                <label className="runtimepane__field">
+                  <span>Reason (optional)</span>
+                  <input
+                    className="runtimebar__reasoninput"
+                    placeholder="For example: waiting for tax review"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                </label>
                 <button
                   type="button"
                   className="btn btn--danger"
@@ -79,8 +102,14 @@ export function Runtimes() {
             >
               Run heartbeat
             </button>
-          </div>
+          </div>}
 
+          {resumedHere && !suspended && !rt.error && (
+            <p className="runtimepane__note" role="status">
+              Work resumed. Messages sent while paused did not run.{' '}
+              <Link to="/talk">Back to CEO chat</Link>
+            </p>
+          )}
           {rt.note && <p className="runtimepane__note">{rt.note}</p>}
         </div>
       )}

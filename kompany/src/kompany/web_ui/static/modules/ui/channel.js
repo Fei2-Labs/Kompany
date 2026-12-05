@@ -132,13 +132,34 @@ function emptyHintHTML() {
 // Append a turn element. `turn`:
 //   { role, kind, content, cost, sessionId, runId, directiveId,
 //     projectId, approvalId, agents }
+function legacyPause(text) {
+  return typeof text === "string" && text.startsWith("Engine is suspended (") && text.endsWith("). Call resume() to continue.");
+}
+
+function pausedText(text) {
+  if (legacyPause(text) && text.startsWith("Engine is suspended (exported (handoff) to ")) {
+    return "This copy is paused for handoff. On the destination device, run kompany import <bundle> with the exported company file. Open CEO chat there and send your message again. If the move was cancelled, keep other copies stopped and import into a fresh workspace on this device instead.";
+  }
+  if (!text || legacyPause(text)) return "Work is paused. Review the runtime before resuming, then send your message again.";
+  return text;
+}
+
+function displayTurn(turn) {
+  return turn.role === "ceo" && turn.kind === "final" && legacyPause(turn.content)
+    ? { ...turn, kind: "paused", content: pausedText(turn.content) } : turn;
+}
+
 function turnHTML(turn) {
+  turn = displayTurn(turn);
   const role = turn.role === "founder" ? "founder" : "ceo";
   const kind = turn.kind || "message";
   const who = role === "founder" ? "YOU" : "CEO";
   let body = renderText(turn.content || "");
 
   let extra = "";
+  if (kind === "paused") {
+    extra = '<div class="channel-links"><a class="channel-link" href="/dashboard#runtime-controls">Review runtime</a></div>';
+  }
   if (kind === "final") {
     const parts = [];
     if (turn.cost != null) parts.push(`cost ${fmtUsd(turn.cost)}`);
@@ -396,6 +417,15 @@ async function applyResult(result, progressId) {
   const status = result.status;
   const sid = result.session_id;
 
+  if (status === "suspended") {
+    const content = pausedText(result.message);
+    resolveProgress(progressId, { role: "ceo", kind: "paused", content, sessionId: sid });
+    if (sid === _activeReplyTarget) _activeReplyTarget = null;
+    if (_input && !_activeReplyTarget) _input.placeholder = "type a directive and press enter…";
+    setSummary(content, "");
+    return;
+  }
+
   if (status === "clarify") {
     resolveProgress(progressId, null);
     appendTurn({
@@ -606,7 +636,7 @@ async function restore() {
       sessionId: s.session_id, runId: t.run_id, directiveId: t.directive_id,
       projectId: s.project_id, approvalId: s.approval_id, sessionState: s.state,
     });
-    if (t.role === "ceo") lastReply = t.content || lastReply;
+    if (t.role === "ceo") lastReply = displayTurn(t).content || lastReply;
     if (t.kind === "clarify_question" && s.state === "clarifying") activeClarify = s.session_id;
     if (t.kind === "preview" && s.state === "gated") activeGate = s.session_id;
     if (t.kind === "final" && s.state === "proposed") activeProposal = s.session_id;

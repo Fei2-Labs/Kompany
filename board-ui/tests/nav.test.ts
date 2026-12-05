@@ -4,7 +4,7 @@ import { LIVE_ITEMS, NAV_GROUPS, TOP_ITEMS } from '../src/nav';
 describe('nav model', () => {
   it('exposes the Talk-to-CEO and Needs-You top items', () => {
     const labels = TOP_ITEMS.map((i) => i.label);
-    expect(labels).toContain('kompany>');
+    expect(labels).toContain('CEO chat');
     expect(labels).toContain('Needs You');
   });
 

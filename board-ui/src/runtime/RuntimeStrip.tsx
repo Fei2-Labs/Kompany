@@ -4,6 +4,8 @@
 // live via the `audit.runtime.*` SSE trigger (see useRuntime).
 
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { describeRuntime } from './describe';
 import { useRuntime } from './useRuntime';
 
 export function RuntimeStrip() {
@@ -11,6 +13,7 @@ export function RuntimeStrip() {
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [reason, setReason] = useState('');
 
+  const handoff = describeRuntime(rt.runtime).kind === 'handoff';
   const suspended = rt.runtime?.state === 'suspended';
   const label =
     rt.state === 'loading'
@@ -35,12 +38,14 @@ export function RuntimeStrip() {
       />
       <span className="runtimebar__label">Engine</span>
       <span className="runtimebar__state">{label}</span>
-      {suspended && rt.runtime?.reason && (
+      {suspended && !handoff && rt.runtime?.reason && (
         <span className="runtimebar__reason">· {rt.runtime.reason}</span>
       )}
 
       <div className="runtimebar__actions">
-        {suspended ? (
+        {handoff ? (
+          <Link className="btn btn--sm" to="/runtimes">Review handoff</Link>
+        ) : suspended ? (
           <button
             type="button"
             className="btn btn--primary btn--sm"

@@ -266,7 +266,11 @@ class EngineOpsMixin:
 
     def resume(self) -> dict:
         """Resume the engine. Idempotent: re-resuming is a no-op."""
-        current = self.runtime.get()
+        current = self.get_runtime_state()
+        if current.get("handoff"):
+            from kompany.state.export_bundle import HANDOFF_GUIDANCE
+
+            return {**current, "status": "handoff_required", "message": HANDOFF_GUIDANCE}
         if current["state"] == "running":
             return {**current, "status": "already_running"}
         new_state = self.runtime.set("running", reason=None)

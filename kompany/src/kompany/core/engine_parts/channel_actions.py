@@ -160,6 +160,16 @@ class ChannelActionsMixin:
                 return self._channel_action_error(
                     session_id, f"Unknown channel session {session_id!r}."
                 )
+            rt = self.get_runtime_state()
+            if rt["state"] == "suspended":
+                from kompany.state.export_bundle import HANDOFF_GUIDANCE
+
+                return DirectiveResult(
+                    directive=Directive(raw_input="GO"), session_id=session_id,
+                    status="suspended", agents_used=[], total_ai_cost=0.0,
+                    message=HANDOFF_GUIDANCE if rt.get("handoff") else
+                    "Work is paused. Review Runtimes before resuming, then confirm GO again.",
+                )
             if session.state == SessionStatus.PROPOSED:
                 proposal_text = self._pop_proposal_directive(session_id)
                 if not proposal_text:

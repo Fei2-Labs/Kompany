@@ -302,6 +302,7 @@ def engine(tmp_path):
     )
     engine = KompanyEngine.__new__(KompanyEngine)
     engine.settings = SimpleNamespace(
+        data_dir=tmp_path,
         model_source=ModelSource(
             kind="claude_subscription", monthly_fee_usd=20.0
         )
@@ -365,7 +366,9 @@ def test_monthly_fee_rolls_over_year_boundary(engine, monkeypatch):
 
 
 def test_no_fee_for_api_mode_source(engine, monkeypatch):
-    engine.settings = SimpleNamespace(model_source=ModelSource(kind="custom_api"))
+    engine.settings = SimpleNamespace(
+        data_dir=engine.settings.data_dir, model_source=ModelSource(kind="custom_api")
+    )
     _freeze(monkeypatch, "2026-06-01")
     engine.heartbeat_once()
     assert engine.ledger.get_balance() == pytest.approx(100.0)
@@ -373,7 +376,9 @@ def test_no_fee_for_api_mode_source(engine, monkeypatch):
 
 
 def test_no_fee_without_model_source(engine, monkeypatch):
-    engine.settings = SimpleNamespace(model_source=None)
+    engine.settings = SimpleNamespace(
+        data_dir=engine.settings.data_dir, model_source=None
+    )
     _freeze(monkeypatch, "2026-06-01")
     engine.heartbeat_once()
     assert engine.ledger.get_balance() == pytest.approx(100.0)

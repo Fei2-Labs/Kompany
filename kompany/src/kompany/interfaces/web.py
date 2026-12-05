@@ -19,6 +19,11 @@ def render_dashboard(snapshot: dict[str, Any]) -> str:
     rooms_html = "".join(_render_room(room) for room in office.get("rooms", []))
     blockers_html = _render_blockers(blockers)
     runtime_state = runtime.get("state", "unknown")
+    resume_control = '<button class="action-button" data-dashboard-action="runtime-resume" type="button">Resume runtime</button>'
+    if runtime.get("handoff"):
+        from kompany.state.export_bundle import HANDOFF_GUIDANCE
+
+        resume_control = f"<p>{escape(HANDOFF_GUIDANCE)}</p>"
 
     return f"""<!doctype html>
 <html lang="en">
@@ -96,7 +101,7 @@ def render_dashboard(snapshot: dict[str, Any]) -> str:
       <div class="label">Quest blockers</div>
       <ul id="blockers" class="alert-list">{blockers_html}</ul>
     </section>
-    <section class="action-console" aria-label="RPG action console">
+    <section id="runtime-controls" class="action-console" aria-label="RPG action console">
       <div class="label">RPG action console</div>
       <h2>Command safe operations</h2>
       <div class="action-grid">
@@ -107,7 +112,7 @@ def render_dashboard(snapshot: dict[str, Any]) -> str:
         <button class="action-button" data-dashboard-action="approve" type="button">Approve request</button>
         <button class="action-button" data-dashboard-action="reject" type="button">Reject request</button>
         <button class="action-button" data-dashboard-action="runtime-suspend" type="button">Suspend runtime</button>
-        <button class="action-button" data-dashboard-action="runtime-resume" type="button">Resume runtime</button>
+        {resume_control}
       </div>
       <pre id="action-result" class="action-result">Choose a safe RPG action.</pre>
     </section>

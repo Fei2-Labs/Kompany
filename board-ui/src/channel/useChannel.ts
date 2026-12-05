@@ -18,6 +18,7 @@ import {
   canGo,
   canReply,
   isTerminal,
+  founderMessage,
   nextSessionId,
   phaseForResult,
   type ChannelPhase,
@@ -114,20 +115,16 @@ export function useChannel(): UseChannel {
         }
         // The CEO reply line is the result message; kind reflects the phase.
         const phase = phaseForResult(result);
-        const ceoKind =
-          phase === 'clarify'
-            ? 'clarify_question'
-            : phase === 'awaiting-go'
-              ? 'preview'
-              : phase === 'terminal-failed'
-                ? 'final'
-                : 'final';
+        const ceoKind = phase === 'suspended' ? 'Paused'
+          : phase === 'clarify' ? 'Question'
+          : phase === 'awaiting-go' ? 'Decision needed'
+          : phase === 'terminal-failed' ? 'Not completed' : 'Reply';
         if (result.message) {
           turns.push({
             id: nextId(),
             role: 'ceo',
             agentId: result.active_agent_id,
-            text: result.message,
+            text: founderMessage(result),
             kind: ceoKind,
             cost: result.total_ai_cost ?? 0,
           });

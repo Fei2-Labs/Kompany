@@ -12,9 +12,11 @@
 // everything else is terminal.
 
 import type { DirectiveResult } from '../api/types';
+import { handoffGuidance } from '../runtime/describe';
 
 /** Coarse phase the UI renders the thread in. */
 export type ChannelPhase =
+  | 'suspended' // no directive ran; recovery is an explicit founder action
   | 'idle' // no result yet
   | 'active' // a specialist owns the open conversation
   | 'clarify' // awaiting a founder text reply on the same session
@@ -29,6 +31,7 @@ const TERMINAL_OK = new Set(['dispatched', 'answered']);
 /** Map a DirectiveResult.status string to a coarse UI phase. */
 export function phaseForStatus(status: string | null | undefined): ChannelPhase {
   if (!status) return 'idle';
+  if (status === 'suspended') return 'suspended';
   if (status === 'failed') return 'terminal-failed';
   if (CLARIFY.has(status)) return 'clarify';
   if (AWAITING_GO.has(status)) return 'awaiting-go';
@@ -39,8 +42,19 @@ export function phaseForStatus(status: string | null | undefined): ChannelPhase 
 }
 
 export function phaseForResult(result: DirectiveResult | null): ChannelPhase {
+  if (result?.status === 'suspended') return 'suspended';
   if (result?.conversation_continues) return 'active';
   return phaseForStatus(result?.status);
+}
+
+/** Older servers put the operator's reason and archive path directly in the reply. */
+export function founderMessage(result: DirectiveResult): string {
+  const message = result.message ?? '';
+  if (result.status !== 'suspended' || !message.startsWith('Engine is suspended (')) return message;
+  if (message.startsWith('Engine is suspended (exported (handoff) to ')) {
+    return handoffGuidance;
+  }
+  return 'Your message did not run. Review the reason in Runtimes before resuming, then send your message again.';
 }
 
 /** The session can accept a free-text reply only while clarifying. */
@@ -76,8 +90,7 @@ export function errorLabel(code: string | undefined): string {
 
 /** The id to keep replying on. Null once terminal (no session to continue). */
 export function nextSessionId(result: DirectiveResult): string | null {
-  if (result.conversation_continues) return result.session_id ?? null;
-  const phase = phaseForStatus(result.status);
-  if (isTerminal(phase)) return null;
+  const phase = phaseForResult(result);
+  if (phase === 'suspended' || isTerminal(phase)) return null;
   return result.session_id ?? null;
 }
