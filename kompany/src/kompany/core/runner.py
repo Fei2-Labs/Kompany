@@ -287,6 +287,9 @@ class ProjectRunner:
                 f"Task: {task.title}\n\n"
                 f"Execute this task and provide your output.\n"
             )
+            from kompany.core.engine_parts.packet_plan import packet_task_brief
+
+            prompt += packet_task_brief(project, task)
             if task.delegation_id:
                 delegation = self._engine.delegations.get(task.delegation_id)
                 if delegation is not None:

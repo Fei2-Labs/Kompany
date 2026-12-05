@@ -94,7 +94,8 @@ class ProjectExecutionMixin:
         target_amount: float | None,
     ) -> dict:
         balance = self.ledger.get_balance()
-        shortfall = max(0.0, (target_amount or 0.0) - balance)
+        # No funding target means no shortfall, even on a negative balance.
+        shortfall = max(0.0, target_amount - balance) if target_amount else 0.0
         directive = Directive(raw_input=raw_input)
 
         revenue_proposal = RevenueProposal(
@@ -163,15 +164,9 @@ class ProjectExecutionMixin:
             directive_id=directive.id,
         )
 
-        execution_plan = COOExecutionPlan(
-            steps=[
-                "Confirm user approval",
-                "Create execution project",
-                "Assign researcher/analyst/writer/builder/procurement tasks as needed",
-                "Review outputs through responsible C-level agents",
-            ],
-            assigned_agents=["coo", "researcher", "analyst", "writer", "builder", "procurement"],
-        )
+        from kompany.core.engine_parts.packet_plan import plan_from_directive
+
+        execution_plan = plan_from_directive(self, raw_input, directive.id)
         self.audit.record(
             "decision_chain.coo_planned",
             "COO prepared execution plan",
@@ -259,7 +254,7 @@ class ProjectExecutionMixin:
                 "approval_id": approval_id,
                 "project_id": project.id,
                 "packet_id": packet.id,
-                "task_count": len(packet.execution_plan.steps),
+                "task_count": len(self.projects.list_tasks(project.id)),
             },
             project_id=project.id,
         )
