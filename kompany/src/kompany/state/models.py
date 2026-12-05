@@ -287,10 +287,24 @@ class CEOApprovalPacket(BaseModel):
     requires_user_approval: bool = True
 
 
+class PlannedTask(BaseModel):
+    """One task of a directive-derived execution plan."""
+    title: str
+    assigned_agent: str = "coo"
+    # Workspace-relative output file; empty when the task produces no file.
+    deliverable: str = ""
+    acceptance: str = ""
+
+
 class COOExecutionPlan(BaseModel):
     owner: str = "coo"
     steps: list[str] = Field(default_factory=list)
     assigned_agents: list[str] = Field(default_factory=list)
+    # Directive-derived plan (issue #123). ``steps`` mirrors the task
+    # titles; packets approved before this field existed carry steps only.
+    tasks: list[PlannedTask] = Field(default_factory=list)
+    project_name: str = ""
+    project_type: str = ""
 
 
 class DecisionChainPacket(BaseModel):

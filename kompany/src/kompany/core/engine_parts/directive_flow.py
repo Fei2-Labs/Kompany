@@ -41,41 +41,40 @@ class DirectiveProcessingMixin:
         """Create a Project and its Tasks from an approved decision packet."""
         from kompany.state.models import Task, TaskStatus
 
-        project_type = (
-            ProjectType.REVENUE
-            if packet.revenue_proposal.shortfall > 0
-            else ProjectType.OPERATIONAL
-        )
-        plan_agents = packet.execution_plan.assigned_agents or ["coo"]
-        assigned = ["coo"] + [a for a in plan_agents if a != "coo"]
+        from kompany.core.engine_parts.packet_plan import packet_project_fields
 
+        # The stored payload predates the approval id; tasks cite it.
+        packet.approval_id = packet.approval_id or request.id
+        name, project_type, planned = packet_project_fields(packet)
+        agents = [t.assigned_agent for t in planned]
         project = Project(
-            name=f"Execute: {packet.raw_input[:50]}",
+            name=name,
             type=project_type,
             target_amount=packet.revenue_proposal.target_amount,
             triggers_directive_id=request.directive_id,
             plan={"packet": packet.model_dump(mode="json")},
-            assigned_agents=assigned,
+            assigned_agents=list(dict.fromkeys(["coo", *agents])),
         )
         self.projects.create(project)
-
-        steps = packet.execution_plan.steps or ["Execute approved packet"]
-        for index, step in enumerate(steps):
-            agent = plan_agents[index % len(plan_agents)] if plan_agents else "coo"
-            task = Task(
+        for item in planned:
+            self.projects.create_task(Task(
                 project_id=project.id,
-                title=step,
-                assigned_agent=agent,
+                title=item.title,
+                assigned_agent=item.assigned_agent,
                 status=TaskStatus.PENDING,
-            )
-            self.projects.create_task(task)
+            ))
         return project
 
     def _c_level_review(self, project: Project, run_result) -> list[CLevelReview]:
         """Deterministic C-level review of executed packet outputs."""
+        from kompany.core.engine_parts.packet_plan import review_findings
+
         failed_count = run_result.tasks_failed
         completed_count = run_result.tasks_completed
-        verdict = "approved" if failed_count == 0 else "needs_revision"
+        findings = review_findings(self, project)
+        verdict = (
+            "approved" if failed_count == 0 and not findings else "needs_revision"
+        )
 
         notes_ok = (
             f"{completed_count} task(s) completed without failures."
@@ -84,6 +83,8 @@ class DirectiveProcessingMixin:
             f"{failed_count} task(s) failed; "
             f"review failed task outputs before delivery."
         )
+        if findings:
+            notes_revision = "Not ready for delivery: " + "; ".join(findings) + "."
         base_note = notes_ok if verdict == "approved" else notes_revision
 
         roles = ["cro", "cfo", "cos", "ceo"]
