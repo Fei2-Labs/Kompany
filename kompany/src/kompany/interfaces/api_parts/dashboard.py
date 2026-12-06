@@ -196,6 +196,8 @@ def dashboard_action(
         result = engine.suspend(reason=req.reason or "dashboard request")
     elif action == "runtime-resume":
         result = engine.resume()
+        if result.get("status") == "handoff_required":
+            raise HTTPException(status_code=409, detail=result["message"])
     else:
         raise HTTPException(status_code=400, detail="unsupported dashboard action")
     return {"status": "ok", "action": action, "result": result}

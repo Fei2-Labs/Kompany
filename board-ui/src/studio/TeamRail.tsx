@@ -1,4 +1,6 @@
 import { useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import { describeRuntime } from '../runtime/describe';
 import { getAgents, getRuntime, getStatus, resumeRuntime, suspendRuntime } from '../api/client';
 import type { AgentStatus, CompanyStatus, RuntimeState } from '../api/types';
 import { useAsync } from '../panes/useAsync';
@@ -61,9 +63,13 @@ export function TeamRail({ selected, onSelect }: Props) {
             <div className="row"><span>ai cost</span><b>{money(status.data.total_ai_costs)}</b></div>
             <div className="row"><span>engine</span><b>{rtState}</b></div>
             <div className="company__actions">
-              <button className="btn btn--sm" type="button" onClick={() => void toggleRuntime()}>
-                {rtState === 'suspended' ? 'Resume' : 'Suspend'}
-              </button>
+              {describeRuntime(runtime.data).kind === 'handoff' ? (
+                <Link className="btn btn--sm" to="/runtimes">Review handoff</Link>
+              ) : (
+                <button className="btn btn--sm" type="button" onClick={() => void toggleRuntime()}>
+                  {rtState === 'suspended' ? 'Resume' : 'Suspend'}
+                </button>
+              )}
             </div>
           </>
         ) : <span>{status.state === 'error' ? status.error : 'loading…'}</span>}

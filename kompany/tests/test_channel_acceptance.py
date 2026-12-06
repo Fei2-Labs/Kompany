@@ -332,6 +332,56 @@ def test_rest_clarify_then_converge_to_dispatch(tmp_path, monkeypatch):
     assert final["session"]["state"] == "dispatched"
 
 
+def test_handoff_chat_recovers_on_imported_copy_only(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from kompany.interfaces.api import app
+    from kompany.state.export_bundle import import_bundle
+
+    source_dir = tmp_path / "source"
+    destination_dir = tmp_path / "destination"
+    source = _build_engine(source_dir, monkeypatch)
+    destination = None
+    try:
+        monkeypatch.setattr("kompany.interfaces.api._engine", source)
+        client = TestClient(app)
+        _install_ceo(source, [DirectiveClassification(
+            directive_type="operational", reasoning="ambiguous", primary_squad="strategy",
+            approval_tier="auto", route="clarify", clarify_question="Which segment?",
+        )])
+        start = client.post("/channel/send", json={"text": "build a CRM"}).json()
+        assert start["status"] == "clarify"
+        reply = {"text": "B2B", "session_id": start["session_id"]}
+        bundle = tmp_path / "company.kmp"
+        source.export_company("test-only-passphrase", out_path=str(bundle), handoff=True)
+        blocked = client.post("/channel/send", json=reply).json()
+        assert blocked["status"] == "suspended" and blocked["total_ai_cost"] == 0
+        assert "kompany import" in blocked["message"] and str(tmp_path) not in blocked["message"]
+        resume = client.post("/runtime/resume")
+        assert resume.status_code == 409 and "kompany import" in resume.json()["detail"]
+        assert source.runtime.get()["state"] == "suspended"
+        # An older engine may already have resumed the DB flag. The marker wins.
+        source.runtime.set("running", reason=None)
+        assert client.get("/runtime").json()["state"] == "suspended"
+        assert client.post("/channel/send", json=reply).json()["status"] == "suspended"
+
+        import_bundle(bundle, "test-only-passphrase", destination_dir)
+        destination = _build_engine(destination_dir, monkeypatch, initialize=False)
+        monkeypatch.setattr("kompany.interfaces.api._engine", destination)
+        _install_ceo(destination, [DirectiveClassification(
+            directive_type="operational", reasoning="clear", primary_squad="strategy",
+            approval_tier="auto", route="execute",
+        )])
+        _trivial_dispatch(destination)
+        sent = client.post("/channel/send", json=reply).json()
+        assert sent["status"] == "completed" and sent["session_id"] == start["session_id"]
+        assert source.get_runtime_state()["state"] == "suspended"
+    finally:
+        source.db.close()
+        if destination is not None:
+            destination.db.close()
+
+
 def test_rest_gated_session_restores_after_restart_then_go(tmp_path, monkeypatch):
     """Mid-execution reload / restart restore at the REST level: a gated
     session is persisted, a BRAND-NEW engine instance (restart) is wired into
@@ -359,6 +409,13 @@ def test_rest_gated_session_restores_after_restart_then_go(tmp_path, monkeypatch
     gated = client.post("/channel/send", json={"text": "launch campaign"}).json()
     assert gated["status"] == "gated"
     sid = gated["session_id"]
+
+    engine.suspend("manual")
+    for path, body in [(f"/channel/sessions/{sid}/go", {}), ("/channel/send", {"text": "GO", "session_id": sid})]:
+        paused = client.post(path, json=body).json()
+        assert paused["status"] == "suspended" and paused["total_ai_cost"] == 0
+        assert engine.channel.get_session(sid).state == SessionStatus.GATED
+    engine.resume()
 
     # Simulate an engine restart: a brand-new instance on the SAME data dir.
     # Its in-memory gated-directive cache is empty; the snapshot lives on the

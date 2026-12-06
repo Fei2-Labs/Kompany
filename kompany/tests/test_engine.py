@@ -1007,11 +1007,27 @@ def test_process_directive_short_circuits_when_suspended(engine):
 
     assert result.status == "suspended"
     assert "suspended" in result.message.lower()
+    assert "Runtimes" in result.message and "Resume engine" in result.message
+    assert "resume()" not in result.message
+    assert engine.get_runtime_state()["state"] == "suspended"
     assert result.agents_used == []
     assert result.total_ai_cost == 0.0
     types = [e["event_type"] for e in engine.audit.recent(limit=10)]
     assert "directive.suspended_skip" in types
     assert "directive.classified" not in types
+
+
+def test_ceo_chat_on_handoff_directs_founder_to_destination(engine):
+    engine.initialize_company(name="TestCo", goal="AI tools", capital=50.0)
+    engine.suspend(reason="exported (handoff) to /private/company.kmp")
+
+    reply = engine.process_directive("What is our next step?")
+
+    assert reply.status == "suspended"
+    assert "destination" in reply.message and "handoff" in reply.message
+    assert "/private/" not in reply.message and "resume()" not in reply.message
+    assert reply.agents_used == [] and reply.total_ai_cost == 0.0
+    assert engine.get_runtime_state()["state"] == "suspended"
 
 
 def test_resume_project_short_circuits_when_suspended(engine):

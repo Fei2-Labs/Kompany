@@ -35,7 +35,7 @@ export function CommandBar({ channel: ch, focusSignal }: CommandBarProps) {
 
   return (
     <div className="cmdbar">
-      {(ch.phase === 'clarify' || ch.canGo || ch.phase === 'terminal-failed') && lastCeo && (
+      {(ch.phase === 'clarify' || ch.canGo || ch.phase === 'terminal-failed' || ch.phase === 'suspended') && lastCeo && (
         <div className="cmdbar__status">
           <span className="cmdbar__status-text">
             {ch.phase === 'terminal-failed' && ch.last?.error_code

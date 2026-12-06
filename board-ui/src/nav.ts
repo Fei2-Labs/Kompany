@@ -23,7 +23,7 @@ export interface NavGroup {
 // Top, ungrouped items (above the first group).
 export const TOP_ITEMS: NavItem[] = [
   { path: '/', label: 'Studio', glyph: '◈' },
-  { path: '/talk', label: 'kompany>', glyph: '›' },
+  { path: '/talk', label: 'CEO chat', glyph: '›' },
   { path: '/needs-you', label: 'Needs You', glyph: '!' },
 ];
 
@@ -79,6 +79,6 @@ export const NAV_GROUPS: NavGroup[] = [
 export const MOBILE_TABS: NavItem[] = [
   { path: '/', label: 'Studio', glyph: '◈' },
   { path: '/needs-you', label: 'Needs You', glyph: '!' },
-  { path: '/talk', label: 'kompany>', glyph: '›' },
+  { path: '/talk', label: 'CEO chat', glyph: '›' },
   { path: '/board', label: 'Board', glyph: '▦' },
 ];

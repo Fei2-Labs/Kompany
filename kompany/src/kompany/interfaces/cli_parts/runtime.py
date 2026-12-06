@@ -229,6 +229,12 @@ def resume(
     """Resume the engine."""
     engine = _get_engine(config)
     payload = engine.resume()
+    if payload.get("status") == "handoff_required":
+        if as_json:
+            _emit_json(payload)
+        else:
+            console.print(payload["message"], markup=False)
+        raise typer.Exit(1)
     if as_json:
         _emit_json(payload)
         return
