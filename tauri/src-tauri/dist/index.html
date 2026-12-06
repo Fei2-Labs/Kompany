@@ -57,7 +57,7 @@
   </script>
   <header id="bar">
     <span id="brand">Kompany</span>
-    <nav id="tabs" aria-label="Connection targets"></nav>
+    <nav id="tabs" aria-label="Servers"></nav>
     <span id="status" role="status"></span>
     <div id="updater">
       <div id="update-progress" hidden>
@@ -68,20 +68,20 @@
       <button type="button" id="check-update">Check for updates</button>
       <button type="button" id="update" class="primary" hidden></button>
     </div>
-    <button type="button" id="manage">Targets</button>
+    <button type="button" id="manage">Switch server</button>
   </header>
-  <main id="manager" aria-label="Manage connection targets">
+  <main id="manager" aria-label="Manage servers">
     <div class="wrap">
-      <h2>Connection targets</h2>
-      <p class="hint">Local and remote engines stay available side by side. Only the selected target fills the window; each keeps its own login and storage, and data is never merged.</p>
+      <h2>Servers — where this app connects</h2>
+      <p class="hint">A server is a Kompany engine: the one on this device, or a remote one you reach by address. Add a remote server or change its address here. Only the selected server fills the window; each keeps its own login and storage, and data is never merged.</p>
       <div id="rows"></div>
       <form id="form" autocomplete="off">
-        <strong id="form-title">Add remote profile</strong>
+        <strong id="form-title">Add remote server</strong>
         <label>Name <input id="f-name" required maxlength="80" placeholder="Production"></label>
-        <label>URL <input id="f-url" required placeholder="https://engine.example:55352"></label>
+        <label>Address (URL) <input id="f-url" required placeholder="https://engine.example:55352"></label>
         <label><span id="f-token-label">Dashboard token</span> <input id="f-token" type="password" autocomplete="new-password" placeholder="WEB_DASHBOARD_TOKEN"></label>
         <div class="actions">
-          <button type="submit" class="primary" id="f-submit">Add profile</button>
+          <button type="submit" class="primary" id="f-submit">Add server</button>
           <button type="button" id="f-cancel">Cancel edit</button>
         </div>
         <span class="err" id="f-error" role="alert"></span>
@@ -166,15 +166,15 @@
 
       async function setExpanded(expanded) {
         document.body.classList.toggle('expanded', expanded);
-        $('manage').textContent = expanded ? 'Done' : 'Targets';
+        $('manage').textContent = expanded ? 'Done' : 'Switch server';
         await invoke('set_shell_expanded', { expanded });
       }
 
       function resetForm() {
         editing = null;
         form.reset();
-        $('form-title').textContent = 'Add remote profile';
-        $('f-submit').textContent = 'Add profile';
+        $('form-title').textContent = 'Add remote server';
+        $('f-submit').textContent = 'Add server';
         $('f-token-label').textContent = 'Dashboard token';
         $('f-cancel').style.display = 'none';
         $('f-error').textContent = '';
@@ -187,7 +187,7 @@
         fToken.value = '';
         $('form-title').textContent = `Edit ${t.name}`;
         $('f-submit').textContent = 'Save';
-        $('f-token-label').textContent = t.has_token ? 'Dashboard token (stored — leave blank to keep)' : 'Dashboard token';
+        $('f-token-label').textContent = t.has_token ? 'Dashboard token (stored — leave blank to keep; changing the address clears it)' : 'Dashboard token';
         $('f-cancel').style.display = '';
         fName.focus();
       }
@@ -282,7 +282,7 @@
 
       resetForm();
       if (!invoke) {
-        setStatus('Target switching requires Kompany Desktop.', true);
+        setStatus('Switching servers requires Kompany Desktop.', true);
         return;
       }
       refresh()
