@@ -3,7 +3,8 @@
 // encrypted vault. Connect fills the missing credentials inline; disconnect
 // clears them (two-stage confirm, no native dialogs in the Tauri WebView).
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   deleteCredential,
   getCredentials,
@@ -12,6 +13,7 @@ import {
   type IntegrationInfo,
 } from '../../api/client';
 import { useAsync } from '../useAsync';
+import { integrationAnchor } from './sections';
 
 interface IntegrationsData {
   list: IntegrationInfo[];
@@ -30,10 +32,12 @@ function IntegrationRow({
   integ,
   vaultNames,
   onChanged,
+  targeted,
 }: {
   integ: IntegrationInfo;
   vaultNames: Set<string>;
   onChanged: () => void;
+  targeted: boolean;
 }) {
   const [formOpen, setFormOpen] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -91,8 +95,19 @@ function IntegrationRow({
     }
   }, [confirming, integ, onChanged]);
 
+  // Deep link target (`/settings#integration-<id>`, used by Needs You). The
+  // row only exists after the list loads, so it scrolls itself into view.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (targeted) rowRef.current?.scrollIntoView({ block: 'center' });
+  }, [targeted]);
+
   return (
-    <div className="settings__row">
+    <div
+      ref={rowRef}
+      id={integrationAnchor(integ.integration_id)}
+      className={'settings__row' + (targeted ? ' settings__row--target' : '')}
+    >
       <div className="settings__row-label">
         <strong>{integ.display_name}</strong>{' '}
         <span
@@ -173,6 +188,7 @@ function IntegrationRow({
 
 export function IntegrationsCard() {
   const data = useAsync<IntegrationsData>(loadIntegrationsData);
+  const target = useLocation().hash.replace(/^#/, '');
 
   return (
     <section className="settings__card">
@@ -197,6 +213,7 @@ export function IntegrationsCard() {
               key={integ.integration_id}
               integ={integ}
               vaultNames={data.data!.vaultNames}
+              targeted={target === integrationAnchor(integ.integration_id)}
               onChanged={() => data.reload()}
             />
           ))}
