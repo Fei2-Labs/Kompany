@@ -47,6 +47,12 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
         # has put this task back in the queue, and why it is blocked.
         ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
         ("block_reason", "TEXT"),
+        # Transient provider failures (issue #32): the ticker does not start
+        # the task before ``not_before``; these attempts do not count against
+        # ``retry_count``.
+        ("not_before", "TEXT"),
+        ("transient_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("transient_first_at", "TEXT"),
     ]:
         try:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {defn}")

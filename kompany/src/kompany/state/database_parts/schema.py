@@ -58,7 +58,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     harness_session_id TEXT,
     harness_vehicle TEXT,
     retry_count INTEGER NOT NULL DEFAULT 0,
-    block_reason TEXT
+    block_reason TEXT,
+    not_before TEXT,
+    transient_attempts INTEGER NOT NULL DEFAULT 0,
+    transient_first_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS delegations (

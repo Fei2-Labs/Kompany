@@ -96,6 +96,15 @@ describe('retry-exhausted tasks', () => {
 });
 
 describe('explainBlock', () => {
+  it('names a provider outage and its duration in plain words', () => {
+    const text = explainBlock(
+      'provider_outage: the model provider was unavailable for 81 min (http_503). The team tried 5 times. Retry the task once the provider is back, or switch the model provider in Settings.',
+    );
+    expect(text).toBe(
+      'The AI model provider was down for 81 min, so this task could not run. Retry once the provider is back, or switch the model provider in Settings.',
+    );
+  });
+
   it('names the failing tool and the missing module in plain words', () => {
     const reason =
       "retry_exhausted: run failed 3 times (error_max_turns: turn cap 30 reached without done=true; " +

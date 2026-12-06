@@ -214,6 +214,9 @@ def test_constants_match_prd():
         # 08-29 self-evolution R7: no evolution decisions flipped in the
         # minimum sample window, so the gate may be rubber-stamping.
         "evolution_rubber_stamp",
+        # Issue #32: the model provider stayed down past the transient
+        # backoff window (one event per outage, not per task).
+        "provider_outage",
     })
     assert HEALTH_STATUSES == frozenset({
         "open", "resolved", "snoozed", "dismissed",

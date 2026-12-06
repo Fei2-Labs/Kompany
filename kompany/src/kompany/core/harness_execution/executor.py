@@ -40,6 +40,11 @@ from kompany.core.harness_execution.retry import (
     requeue_or_block,
     retry_context,
 )
+from kompany.core.harness_execution.transient import (
+    handle_transient_failure,
+    is_transient_error,
+    provider_recovered,
+)
 from kompany.core.harness_execution.selection import execution_caps, harness_model
 from kompany.core.run_context import current_run_id
 from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
@@ -302,7 +307,12 @@ def _fail_task_from_result(
         )
     else:
         engine.projects.update_task_status(task.id, TaskStatus.FAILED, result=failure)
-        requeue_or_block(engine, task, f"{run_result.exit_status}: {error}")
+        if not task.delegation_id and is_transient_error(error):
+            # Provider outage (issue #32): wait and retry outside the
+            # work-retry budget instead of burning it in minutes.
+            handle_transient_failure(engine, task, error)
+        else:
+            requeue_or_block(engine, task, f"{run_result.exit_status}: {error}")
     engine.checkpoints.save(
         project_id=project.id,
         task_id=task.id,
@@ -530,6 +540,7 @@ def _finish_task(
         "error": run_result.error,
     }
     engine.projects.update_task_status(task.id, status, result=task_result)
+    provider_recovered(engine, task)
 
     # ADR-0007: C-suite review gate for outward-facing deliverables. Same
     # contract as the legacy path (core/runner.py): NON-blocking, the task

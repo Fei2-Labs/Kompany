@@ -46,6 +46,7 @@ from typing import Any, Awaitable, Callable
 
 from kompany.core.event_hub import get_event_hub
 from kompany.core.budget_gate import projects_awaiting_budget_approval
+from kompany.core.harness_execution.transient import runnable_pending
 from kompany.core.soul_cycle_controls import resolve_cycle_controls
 from kompany.state.daemon_ticks import DaemonTickStore
 from kompany.state.export_bundle import read_exported_marker
@@ -221,10 +222,7 @@ class Ticker:
             # decomposes-if-empty (run_one_pending), so the ticker can
             # START new projects, not only continue kicked-off ones. Only
             # skip when tasks exist but none is pending (all done/failed).
-            if tasks and not any(
-                _status_value(t.status) == TaskStatus.PENDING.value
-                for t in tasks
-            ):
+            if tasks and not runnable_pending(self._engine, project.id, tasks):
                 continue
             if project.id in blocked:
                 actions.append(f"skipped_pending_approval:{project.id}")
