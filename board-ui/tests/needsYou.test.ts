@@ -111,6 +111,15 @@ describe('explainBlock', () => {
     ).toBe('The agent used all 30 steps without finishing. The team tried 3 times.');
   });
 
+  it('says a turn-capped task can be continued', () => {
+    expect(
+      explainBlock(
+        'turn_cap: turn cap 30 reached before the task finished. Retry continues the saved session; ' +
+          'add more turns with `kompany task-retry t1 --max-turns <n>`.',
+      ),
+    ).toBe('The agent used all 30 steps before finishing this task. Retry continues from where it stopped.');
+  });
+
   it('leaves unknown reasons alone so the card shows them raw', () => {
     expect(explainBlock('which tier?')).toBeUndefined();
     expect(explainBlock(undefined)).toBeUndefined();

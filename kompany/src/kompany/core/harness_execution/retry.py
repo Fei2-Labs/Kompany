@@ -36,6 +36,52 @@ def requeue_or_block(engine: Any, task: Task, why: str) -> None:
     )
 
 
+def block_turn_capped(
+    engine: Any, task: Task, project: Any, run_result: Any, booked: float,
+    max_turns: int, vehicle: str,
+) -> None:
+    """Park a task that hit the turn cap before producing its deliverable.
+
+    ``blocked`` (not ``delivered``): the work is unfinished, and a blocked
+    task can be retried. The session id is already saved on the task, so
+    ``task-retry`` continues the same session with a fresh set of turns.
+    """
+    reason = (
+        f"turn_cap: turn cap {max_turns} reached before the task finished. "
+        "Retry continues the saved session; add more turns with "
+        f"`kompany task-retry {task.id} --max-turns <n>`."
+    )
+    engine.projects.update_task_status_raw(
+        task.id,
+        "blocked",
+        result={
+            "output": run_result.final_text,
+            "cost": booked,
+            "outcome": "blocked",
+            "founder_action": reason,
+            "files_changed": run_result.files_changed,
+            "vehicle": vehicle,
+            "session_id": run_result.session_id,
+            "exit_status": run_result.exit_status,
+            "error": run_result.error,
+        },
+        reason=reason,
+    )
+    engine.audit.record(
+        "task.turn_capped",
+        "Task hit its turn cap before finishing; parked for retry",
+        detail={
+            "task_id": task.id,
+            "max_turns": max_turns,
+            "session_id": run_result.session_id,
+            "files_changed": run_result.files_changed,
+        },
+        agent_role=task.assigned_agent,
+        directive_id=project.triggers_directive_id,
+        project_id=project.id,
+    )
+
+
 def retry_context(task: Task, task_result: dict) -> str:
     """Why the previous attempt did not count, so a retry does not repeat it."""
     parts: list[str] = []
@@ -99,6 +145,7 @@ def block_out_of_workspace(
 __all__ = [
     "WORKSPACE_CONFINED_VEHICLES",
     "block_out_of_workspace",
+    "block_turn_capped",
     "paths_outside_workspace",
     "requeue_or_block",
     "retry_context",

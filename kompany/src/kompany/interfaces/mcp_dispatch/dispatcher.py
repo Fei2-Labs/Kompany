@@ -269,7 +269,12 @@ def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
 
     if name == "kompany_task_retry":
         try:
-            return engine.task_retry(str(arguments["task_id"]), reason=str(arguments.get("reason") or ""))
+            turns = arguments.get("max_turns")
+            return engine.task_retry(
+                str(arguments["task_id"]),
+                reason=str(arguments.get("reason") or ""),
+                max_turns=int(turns) if turns is not None else None,
+            )
         except ValueError as exc:
             return {"error": str(exc)}
 

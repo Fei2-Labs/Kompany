@@ -33,6 +33,8 @@ from kompany.core.run_context import current_run_id
 DEFAULT_BUDGET_CAP_USD = 2.00
 MAX_BUDGET_CAP_USD = 5.0
 DEFAULT_MAX_TURNS = 30
+# Highest turn cap a founder can set when retrying a task (issue #128).
+MAX_RETRY_TURNS = 200
 
 # Per-role minimum caps, applied at decomposition write time only. The
 # CEO prompt asks for a higher cap on research work, but a prompt is
@@ -259,6 +261,7 @@ def select_runner(
 __all__ = [
     "DEFAULT_BUDGET_CAP_USD",
     "DEFAULT_MAX_TURNS",
+    "MAX_RETRY_TURNS",
     "MAX_BUDGET_CAP_USD",
     "ROLE_MIN_BUDGET_CAP_USD",
     "VEHICLE_BINARIES",

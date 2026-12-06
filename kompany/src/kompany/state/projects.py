@@ -175,6 +175,15 @@ class Projects:
         )
         self.db.commit()
 
+    def set_task_max_turns(self, task_id: str, max_turns: int) -> None:
+        """Set a task's turn cap (founder-requested on retry)."""
+        self.db.execute(
+            """UPDATE tasks SET max_turns = ?, updated_at = datetime('now')
+               WHERE id = ?""",
+            (int(max_turns), task_id),
+        )
+        self.db.commit()
+
     def update_task_status(
         self, task_id: str, status: TaskStatus, result: dict | None = None
     ) -> None:

@@ -151,15 +151,22 @@ def get_project(project_id: str) -> dict[str, Any]:
 
 class TaskRetryRequest(BaseModel):
     reason: str = ""
+    max_turns: int | None = None
 
 
 @router.post("/tasks/{task_id}/retry")
 def retry_task(task_id: str, req: TaskRetryRequest | None = None) -> dict[str, Any]:
-    """Put a blocked/failed task back in the queue with a fresh retry budget."""
+    """Put a blocked/failed/turn-capped task back in the queue with a fresh retry budget."""
     try:
-        return get_engine().task_retry(task_id, reason=(req.reason if req else "") or "")
+        return get_engine().task_retry(
+            task_id,
+            reason=(req.reason if req else "") or "",
+            max_turns=req.max_turns if req else None,
+        )
     except ValueError as exc:
-        raise HTTPException(status_code=404 if "not found" in str(exc) else 409, detail=str(exc)) from exc
+        message = str(exc)
+        code = 404 if "not found" in message else 422 if message.startswith("max_turns") else 409
+        raise HTTPException(status_code=code, detail=message) from exc
 
 
 @router.get("/ledger")

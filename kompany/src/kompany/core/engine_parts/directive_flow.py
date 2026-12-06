@@ -62,6 +62,7 @@ class DirectiveProcessingMixin:
                 title=item.title,
                 assigned_agent=item.assigned_agent,
                 status=TaskStatus.PENDING,
+                max_turns=item.max_turns,
             ))
         return project
 

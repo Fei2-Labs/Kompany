@@ -365,16 +365,25 @@ def project(
 def task_retry(
     task_id: str = typer.Argument(..., help="Task ID (see `kompany project <id>`)"),
     reason: str = typer.Option("", "--reason", help="Why it is being retried"),
+    max_turns: int = typer.Option(None, "--max-turns", help="Turn cap for the next run (for a task that ran out of turns)"),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Put a blocked or failed task back in the queue (fresh retry budget)."""
+    """Put a blocked, failed or turn-capped task back in the queue.
+
+    The next run continues the task's saved session when it has one.
+    """
     try:
-        out = _get_engine(config).task_retry(task_id, reason=reason)
+        out = _get_engine(config).task_retry(task_id, reason=reason, max_turns=max_turns)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1)
     if as_json:
         _emit_json(out)
         return
-    console.print(f"[green]✓[/green] task {task_id} → pending (was {out['previous_status']}); the daemon runs it on its next tick")
+    how = "continues its saved session" if out.get("resumes_session") else "starts a new session"
+    turns = f", turn cap {out['max_turns']}" if out.get("max_turns") else ""
+    console.print(
+        f"[green]✓[/green] task {task_id} → pending (was {out['previous_status']}{turns}); "
+        f"the daemon runs it on its next tick and {how}"
+    )

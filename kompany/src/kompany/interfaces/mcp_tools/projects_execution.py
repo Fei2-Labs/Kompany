@@ -55,12 +55,13 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="kompany_task_retry",
-        description="Put a blocked or failed task back in the queue with a fresh watchdog retry budget; the daemon runs it on its next tick.",
+        description="Put a blocked, failed or turn-capped task back in the queue with a fresh watchdog retry budget; the daemon runs it on its next tick and continues the saved session when there is one.",
         inputSchema={
             "type": "object",
             "properties": {
                 "task_id": {"type": "string", "description": "Task ID to retry"},
                 "reason": {"type": "string", "description": "Why it is being retried"},
+                "max_turns": {"type": "integer", "description": "Turn cap for the next run, for a task that ran out of turns"},
             },
             "required": ["task_id"],
         },

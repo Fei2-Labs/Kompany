@@ -9,6 +9,7 @@ from typing import Any
 
 from kompany.core.event_hub import get_event_hub
 from kompany.core.drain import get_drain_registry
+from kompany.core.harness_execution.selection import MAX_RETRY_TURNS
 from kompany.core.run_context import current_run_id, run_scope
 from kompany.llm.cost_tracker import CostTracker
 from kompany.state.agent_status import AgentStatusStore
@@ -116,25 +117,50 @@ class EngineOpsMixin:
         # under the watchdog's budget, or block with a reason once spent.
         return self.watchdog.recover_stranded(task, reason)
 
-    def task_retry(self, task_id: str, reason: str = "") -> dict[str, Any]:
+    def task_retry(
+        self, task_id: str, reason: str = "", max_turns: int | None = None
+    ) -> dict[str, Any]:
         """Founder/CEO retry of a blocked or failed task: back to ``pending``
         with a fresh watchdog retry budget. The ticker runs it on its next
-        pass. Raises ``ValueError`` for an unknown or non-retryable task."""
+        pass, continuing the saved session when there is one.
+
+        A ``delivered`` task is retryable only when it stopped at the turn
+        cap: that is unfinished work, not a deliverable. ``max_turns``
+        sets the task's turn cap for the next run. Raises ``ValueError``
+        for an unknown or non-retryable task, or an invalid ``max_turns``.
+        """
         task = self.projects.get_task(task_id)
         if task is None:
             raise ValueError(f"Task '{task_id}' not found")
         status = task.status.value if hasattr(task.status, "value") else str(task.status)
-        if status not in ("blocked", "failed", "stranded_in_progress"):
-            raise ValueError(f"Task '{task_id}' is {status}; only blocked or failed tasks can be retried")
+        result = task.result if isinstance(task.result, dict) else {}
+        capped = result.get("exit_status") == "error_max_turns"
+        if status not in ("blocked", "failed", "stranded_in_progress") and not (
+            status == "delivered" and capped
+        ):
+            raise ValueError(
+                f"Task '{task_id}' is {status}; only blocked or failed tasks, "
+                "or tasks that stopped at the turn cap, can be retried"
+            )
+        if max_turns is not None:
+            if not 1 <= int(max_turns) <= MAX_RETRY_TURNS:
+                raise ValueError(f"max_turns must be between 1 and {MAX_RETRY_TURNS}")
+            self.projects.set_task_max_turns(task_id, int(max_turns))
         why = f"retry requested{': ' + reason if reason else ''}"
         updated = self.projects.requeue_task(task_id, reason=why, reset_retries=True)
         self.audit.record(
             "task.retry", f"Task requeued: {task.title}",
-            detail={"task_id": task_id, "previous_status": status, "previous_reason": task.block_reason, "reason": reason},
+            detail={"task_id": task_id, "previous_status": status, "previous_reason": task.block_reason,
+                    "reason": reason, "max_turns": max_turns, "resumes_session": bool(task.harness_session_id)},
             project_id=task.project_id,
         )
         get_event_hub().publish("task.retry", {"task_id": task_id, "project_id": task.project_id})
-        return {"task_id": task_id, "status": "pending", "previous_status": status, "block_reason": updated.block_reason if updated else why}
+        return {
+            "task_id": task_id, "status": "pending", "previous_status": status,
+            "block_reason": updated.block_reason if updated else why,
+            "max_turns": updated.max_turns if updated else max_turns,
+            "resumes_session": bool(task.harness_session_id),
+        }
 
     # ------------------------------------------------------------------
     # Company templates (ready-to-play scenarios)

@@ -70,12 +70,35 @@ class ProjectExecutionMixin:
             }
         from kompany.core.runner import ProjectRunner
         runner = ProjectRunner(self)
+        # resume runs pending tasks and re-queues failed/active ones. A
+        # blocked or delivered task needs `task-retry` first.
+        before: dict[str, int] = {}
+        waiting: list[dict[str, str]] = []
+        for task in self.projects.list_tasks(project_id):
+            value = task.status.value if hasattr(task.status, "value") else str(task.status)
+            before[value] = before.get(value, 0) + 1
+            capped = (task.result or {}).get("exit_status") == "error_max_turns"
+            if value == "blocked" or (value == "delivered" and capped):
+                waiting.append({"task_id": task.id, "title": task.title, "status": value})
+        eligible = sum(before.get(s, 0) for s in ("pending", "failed", "active"))
         result = runner.resume(project_id).model_dump()
-        return {
-            "status": "resumed",
+        payload = {
+            "status": "resumed" if eligible else "nothing_to_run",
             "latest_checkpoint": latest,
             **result,
+            "eligible_tasks": eligible,
+            "task_statuses": before,
+            "needs_retry": waiting,
         }
+        if not eligible:
+            payload["hint"] = (
+                "No task was pending or failed, so nothing ran. "
+                + (
+                    "Run `kompany task-retry <task_id>` for the tasks in needs_retry."
+                    if waiting else "Every task already finished."
+                )
+            )
+        return payload
 
     def prepare_decision_packet(
         self,
