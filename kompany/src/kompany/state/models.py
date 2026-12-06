@@ -294,6 +294,8 @@ class PlannedTask(BaseModel):
     # Workspace-relative output file; empty when the task produces no file.
     deliverable: str = ""
     acceptance: str = ""
+    # Turn cap for this task; None uses the harness default.
+    max_turns: int | None = None
 
 
 class COOExecutionPlan(BaseModel):

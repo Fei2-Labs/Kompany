@@ -428,7 +428,12 @@ def resume_project(
         f"Status: {result['status']}\n"
         f"Tasks completed: {result.get('tasks_completed', 0)}\n"
         f"Tasks failed: {result.get('tasks_failed', 0)}\n"
-        f"Latest checkpoint: {(result.get('latest_checkpoint') or {}).get('id', '-')}",
+        f"Latest checkpoint: {(result.get('latest_checkpoint') or {}).get('id', '-')}"
+        + (f"\n\n{result['hint']}" if result.get("hint") else "")
+        + "".join(
+            f"\n  {t['task_id']}  {t['status']}  {t['title']}"
+            for t in result.get("needs_retry") or []
+        ),
         title=f"Project {project_id} Resume",
     ))
 

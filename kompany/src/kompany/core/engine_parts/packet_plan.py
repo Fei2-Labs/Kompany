@@ -25,6 +25,10 @@ from kompany.state.models import (
 
 PLAN_AGENTS = ("researcher", "analyst", "writer", "builder", "procurement", "coo")
 MAX_PLAN_TASKS = 8
+# Turn caps the COO may assign per task. Research that reads many sources
+# does not fit the 30-turn default (issue #128).
+MIN_PLAN_TURNS = 10
+MAX_PLAN_TURNS = 60
 _APPROVAL_TASK = re.compile(r"\b(confirm|record|obtain|document)\b.*\bapproval\b", re.I)
 
 
@@ -49,6 +53,9 @@ def _plan_prompt(raw_input: str) -> str:
         "produces no file.\n"
         "- `acceptance`: a check a reviewer can verify, such as the file "
         "exists and contains the sections the directive requires.\n"
+        f"- `max_turns`: agentic turns the task may use. 30 for a routine "
+        f"task; up to {MAX_PLAN_TURNS} for research or analysis that must "
+        "read many sources.\n"
         "- Do not add tasks for confirming approval, creating the project or "
         "reviewing outputs; the engine does those itself.\n"
         f"- At most {MAX_PLAN_TASKS} tasks.\n"
@@ -68,6 +75,12 @@ def _safe_deliverable(value: str) -> str:
     return path
 
 
+def _plan_turns(value: int | None) -> int | None:
+    if value is None or value <= 0:
+        return None
+    return max(MIN_PLAN_TURNS, min(int(value), MAX_PLAN_TURNS))
+
+
 def _clean_plan(plan: _DirectivePlan) -> COOExecutionPlan:
     tasks: list[PlannedTask] = []
     for item in plan.tasks:
@@ -81,6 +94,7 @@ def _clean_plan(plan: _DirectivePlan) -> COOExecutionPlan:
                 assigned_agent=agent if agent in PLAN_AGENTS else "coo",
                 deliverable=_safe_deliverable(item.deliverable),
                 acceptance=(item.acceptance or "").strip()[:500],
+                max_turns=_plan_turns(item.max_turns),
             )
         )
         if len(tasks) == MAX_PLAN_TASKS:
@@ -197,6 +211,29 @@ def packet_task_brief(project: Project, task: Task) -> str:
     return "\n".join(lines) + "\n"
 
 
+def capped_task_unfinished(project: Project, task: Task, workspace: Path) -> bool:
+    """True when a packet task that hit the turn cap has not produced its output.
+
+    A capped session often leaves helper scripts behind. Those are not the
+    deliverable, so they must not make the task count as delivered. The
+    task is finished only when the plan names a deliverable for it and that
+    file exists and is not empty. Projects that did not come from a
+    decision packet keep their existing turn-cap handling.
+    """
+    packet = _packet_of(project)
+    if not packet:
+        return False
+    for item in (packet.get("execution_plan") or {}).get("tasks") or []:
+        if item.get("title") != task.title:
+            continue
+        deliverable = _safe_deliverable(str(item.get("deliverable") or ""))
+        if not deliverable:
+            return True
+        target = Path(workspace) / deliverable
+        return not (target.is_file() and target.stat().st_size > 0)
+    return True
+
+
 def review_findings(engine: Any, project: Project) -> list[str]:
     """Problems a delivery review must not pass over.
 
@@ -224,6 +261,7 @@ def review_findings(engine: Any, project: Project) -> list[str]:
 
 
 __all__ = [
+    "capped_task_unfinished",
     "packet_project_fields",
     "packet_task_brief",
     "plan_from_directive",

@@ -26,7 +26,7 @@ from kompany.core.harness import (
     snapshot_changes,
 )
 from kompany.core.harness_execution.monitor import EventMonitor
-from kompany.core.engine_parts.packet_plan import packet_task_brief
+from kompany.core.engine_parts.packet_plan import capped_task_unfinished, packet_task_brief
 from kompany.core.harness_execution.outcomes import (
     classify_harness_outcome,
     is_hard_failure,
@@ -35,6 +35,7 @@ from kompany.core.harness_execution.permission_gate import routing_args_for_task
 from kompany.core.harness_execution.retry import (
     WORKSPACE_CONFINED_VEHICLES,
     block_out_of_workspace,
+    block_turn_capped,
     paths_outside_workspace,
     requeue_or_block,
     retry_context,
@@ -196,6 +197,16 @@ def execute_harness_task(
             # work evidence is a FAILURE, not a deliverable. The session
             # id (persisted above) keeps the failure retryable via resume.
             _fail_task_from_result(engine, task, project, result, run_result, booked)
+            return
+
+        if run_result.exit_status == "error_max_turns" and capped_task_unfinished(
+            project, task, workspace
+        ):
+            block_turn_capped(
+                engine, task, project, run_result, booked, max_turns,
+                runner.vehicle_name,
+            )
+            result.total_ai_cost += booked
             return
 
         _finish_task(

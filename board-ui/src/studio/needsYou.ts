@@ -58,6 +58,13 @@ export function explainBlock(reason: string | undefined): string | undefined {
       : tool[2]!.trim();
     return `Tool ${tool[1]} kept failing: ${what}.${tried}`;
   }
+  if (reason.startsWith('turn_cap:')) {
+    const steps = /turn cap (\d+) reached/.exec(reason)?.[1];
+    return (
+      `The agent used all ${steps ?? 'its'} steps before finishing this task. ` +
+      'Retry continues from where it stopped.'
+    );
+  }
   const cap = /turn cap (\d+) reached/.exec(reason);
   if (cap) return `The agent used all ${cap[1]} steps without finishing.${tried}`;
   if (reason.startsWith('retry_exhausted')) return `The run kept failing.${tried}`;
