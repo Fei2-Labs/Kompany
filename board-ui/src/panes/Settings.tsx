@@ -1,11 +1,11 @@
-// Settings pane — the board SPA's counterpart to the legacy
-// /ui/settings.html cyberpunk-terminal page. Each section is an
-// independently-loading card (own useAsync + save handler) rather than one
-// big blocking fetch, so a slow/erroring section never blocks the rest —
-// this is also why the founder previously only saw the Telegram card:
-// it was the only one ported here. Order mirrors the legacy page.
+// Settings pane. Cards are grouped into sections and only the selected
+// section renders, so the page is a short list instead of one long scroll.
+// Each card still loads on its own (own useAsync + save handler), so a slow
+// or failing card never blocks the others. The section lives in the URL
+// (`/settings?section=ai`) so it survives reload and can be linked.
 
 import { useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { ModelCard } from './settings/ModelCard';
 import { StartPageCard } from './settings/StartPageCard';
 import { AppearanceCard } from './settings/AppearanceCard';
@@ -20,9 +20,68 @@ import { FounderRulesCard } from './settings/FounderRulesCard';
 import { IntegrationsCard } from './settings/IntegrationsCard';
 import { CredentialsCard } from './settings/CredentialsCard';
 import { WorkspacesCard } from './settings/WorkspacesCard';
+import {
+  SETTINGS_SECTIONS,
+  resolveSettingsSection,
+  type SettingsSectionId,
+} from './settings/sections';
+
+function AiSection() {
+  // ModelCard re-reads the connection after ModelSourceCard saves one, so
+  // the two cards share this revision and must stay in the same section.
+  const [connectionRevision, setConnectionRevision] = useState(0);
+  return (
+    <>
+      <ModelCard key={connectionRevision} />
+      <ModelSourceCard onConnectionSaved={() => setConnectionRevision((value) => value + 1)} />
+    </>
+  );
+}
+
+function SectionCards({ section }: { section: SettingsSectionId }) {
+  switch (section) {
+    case 'ai':
+      return <AiSection />;
+    case 'messaging':
+      return (
+        <>
+          <ResendCard />
+          <EmailSmtpCard />
+          <TelegramCard />
+        </>
+      );
+    case 'founder':
+      return (
+        <>
+          <FounderProfileCard />
+          <FounderRulesCard />
+        </>
+      );
+    case 'connections':
+      return (
+        <>
+          <IntegrationsCard />
+          <CredentialsCard />
+          <BrowserCard />
+        </>
+      );
+    default:
+      return (
+        <>
+          <StartPageCard />
+          <AppearanceCard />
+          <UpdateCard />
+          <WorkspacesCard />
+        </>
+      );
+  }
+}
 
 export function Settings() {
-  const [connectionRevision, setConnectionRevision] = useState(0);
+  const location = useLocation();
+  const active = resolveSettingsSection(location.search, location.hash);
+  const activeSection = SETTINGS_SECTIONS.find((section) => section.id === active)!;
+
   return (
     <section className="pane">
       <header className="pane__header">
@@ -33,21 +92,28 @@ export function Settings() {
         </p>
       </header>
 
-      <div className="settings">
-        <StartPageCard />
-        <AppearanceCard />
-        <UpdateCard />
-        <ModelCard key={connectionRevision} />
-        <ModelSourceCard onConnectionSaved={() => setConnectionRevision((value) => value + 1)} />
-        <ResendCard />
-        <EmailSmtpCard />
-        <TelegramCard />
-        <BrowserCard />
-        <FounderProfileCard />
-        <FounderRulesCard />
-        <IntegrationsCard />
-        <CredentialsCard />
-        <WorkspacesCard />
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SETTINGS_SECTIONS.map((section) => (
+            <Link
+              key={section.id}
+              to={`/settings?section=${section.id}`}
+              replace
+              className={
+                'settings-nav__item' +
+                (section.id === active ? ' settings-nav__item--active' : '')
+              }
+              aria-current={section.id === active ? 'page' : undefined}
+            >
+              <span className="settings-nav__label">{section.label}</span>
+              <span className="settings-nav__summary">{section.summary}</span>
+            </Link>
+          ))}
+        </nav>
+
+        <div className="settings" role="region" aria-label={`${activeSection.label} settings`}>
+          <SectionCards section={active} />
+        </div>
       </div>
     </section>
   );
