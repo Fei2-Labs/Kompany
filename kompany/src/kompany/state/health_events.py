@@ -66,6 +66,10 @@ HEALTH_KINDS: frozenset[str] = frozenset({
     # automatically by the next doctor run. See
     # ``core/artifact_evolution/flip_stats.py``.
     "evolution_rubber_stamp",
+    # Issue #32: the model provider stayed unavailable past the transient
+    # backoff window. One open event per outage (not one per task); a
+    # successful run resolves it.
+    "provider_outage",
 })
 
 HEALTH_STATUSES: frozenset[str] = frozenset({

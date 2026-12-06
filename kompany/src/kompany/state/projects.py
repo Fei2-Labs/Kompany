@@ -236,12 +236,56 @@ class Projects:
         self.db.execute(
             """UPDATE tasks SET status = 'pending', block_reason = ?,
                    retry_count = CASE WHEN ? THEN 0 ELSE retry_count + 1 END,
+                   not_before = NULL, transient_attempts = 0, transient_first_at = NULL,
                    completed_at = NULL, updated_at = datetime('now')
                WHERE id = ?""",
             (reason, 1 if reset_retries else 0, task_id),
         )
         self.db.commit()
         return self.get_task(task_id)
+
+    def defer_task(self, task_id: str, *, not_before: str, first_at: str, reason: str) -> None:
+        """Requeue after a transient provider failure (issue #32).
+
+        Sets ``pending`` with a ``not_before`` time and counts the attempt in
+        ``transient_attempts``. ``retry_count`` (the work-retry budget) is
+        left unchanged on purpose.
+        """
+        self.db.execute(
+            """UPDATE tasks SET status = 'pending', block_reason = ?, not_before = ?,
+                   transient_attempts = COALESCE(transient_attempts, 0) + 1,
+                   transient_first_at = COALESCE(transient_first_at, ?),
+                   completed_at = NULL, updated_at = datetime('now')
+               WHERE id = ?""",
+            (reason, not_before, first_at, task_id),
+        )
+        self.db.commit()
+
+    def transient_state(self, task_id: str) -> dict:
+        """``not_before`` / ``transient_attempts`` / ``transient_first_at`` for one task."""
+        row = self.db.execute(
+            "SELECT not_before, transient_attempts, transient_first_at FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        return dict(row) if row else {}
+
+    def clear_transient(self, task_id: str) -> None:
+        """Forget the outage once a run gets through (or the founder retries)."""
+        self.db.execute(
+            """UPDATE tasks SET not_before = NULL, transient_attempts = 0,
+                   transient_first_at = NULL WHERE id = ?""",
+            (task_id,),
+        )
+        self.db.commit()
+
+    def deferred_task_ids(self, project_id: str, now_iso: str) -> set[str]:
+        """Pending tasks of a project whose ``not_before`` is still in the future."""
+        rows = self.db.execute(
+            """SELECT id FROM tasks WHERE project_id = ? AND status = 'pending'
+                   AND not_before IS NOT NULL AND not_before > ?""",
+            (project_id, now_iso),
+        ).fetchall()
+        return {r["id"] for r in rows}
 
     def list_stale_stranded(self, stale_seconds: int) -> list[Task]:
         """Tasks the scanner already marked stranded and that nobody touched since.

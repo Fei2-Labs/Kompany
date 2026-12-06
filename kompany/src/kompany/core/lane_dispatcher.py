@@ -215,9 +215,9 @@ class LaneDispatcher:
         tasks = self._engine.projects.list_tasks(project_id)
         # A project with NO tasks stays eligible (run_one_pending
         # decomposes-if-empty). Skip only when tasks exist but none pend.
-        if tasks and not any(
-            _status_value(t.status) == TaskStatus.PENDING.value for t in tasks
-        ):
+        from kompany.core.harness_execution.transient import runnable_pending
+
+        if tasks and not runnable_pending(self._engine, project_id, tasks):
             return False
         return True
 

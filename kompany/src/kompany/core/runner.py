@@ -154,10 +154,12 @@ class ProjectRunner:
         # projects a founder session had already kicked off, never start
         # new ones.
         self._ensure_tasks(project)
-        for task in self._engine.projects.list_tasks(project_id):
-            status = task.status.value if isinstance(task.status, TaskStatus) else task.status
-            if status != TaskStatus.PENDING.value:
-                continue
+        from kompany.core.harness_execution.transient import runnable_pending
+
+        tasks = self._engine.projects.list_tasks(project_id)
+        # A task waiting out a provider outage (``not_before`` in the
+        # future, issue #32) is skipped until its time comes.
+        for task in runnable_pending(self._engine, project_id, tasks):
             result = ProjectRunResult(project_id=project_id)
             self._execute_task(task, project, result)
             self._finalize_project(project, result)

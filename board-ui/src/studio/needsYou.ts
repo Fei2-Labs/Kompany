@@ -68,6 +68,13 @@ export function explainBlock(reason: string | undefined): string | undefined {
   const cap = /turn cap (\d+) reached/.exec(reason);
   if (cap) return `The agent used all ${cap[1]} steps without finishing.${tried}`;
   if (reason.startsWith('retry_exhausted')) return `The run kept failing.${tried}`;
+  if (reason.startsWith('provider_outage:')) {
+    const outage = /unavailable for ([^(]+?) \(/.exec(reason)?.[1];
+    return (
+      `The AI model provider was down${outage ? ` for ${outage}` : ''}, so this task could not run. ` +
+      'Retry once the provider is back, or switch the model provider in Settings.'
+    );
+  }
   return undefined;
 }
 
