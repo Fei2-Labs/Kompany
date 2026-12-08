@@ -59,6 +59,26 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError:
             pass  # column already exists
 
+    # Sales revenue (#138): order identity + source + original currency on
+    # ledger rows. A partial unique index makes booking one order per
+    # project at most once even across processes; rows without an
+    # external_id (every pre-existing row) are unaffected.
+    for col, defn in [
+        ("external_id", "TEXT"),
+        ("source", "TEXT"),
+        ("currency", "TEXT"),
+        ("original_amount", "REAL"),
+        ("refund_of", "TEXT"),
+    ]:
+        try:
+            conn.execute(f"ALTER TABLE ledger ADD COLUMN {col} {defn}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_project_external "
+        "ON ledger(project_id, external_id) WHERE external_id IS NOT NULL"
+    )
+
     # Daemon ticks (06-12-daemon-tick-loop PR1): one row per autonomous
     # ticker pass (PRD D3 step 5). Retention = last 500 rows, pruned by
     # the ticker's housekeeping step. New table → _migrate() per the

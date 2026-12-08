@@ -278,6 +278,32 @@ def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         except ValueError as exc:
             return {"error": str(exc)}
 
+    if name == "kompany_book_revenue":
+        try:
+            common = {
+                "source": str(arguments.get("source") or "mcp"),
+                "currency": str(arguments.get("currency") or "EUR"),
+                "original_amount": arguments.get("original_amount"),
+                "occurred_at": arguments.get("occurred_at"),
+            }
+            amount = arguments.get("amount")
+            if arguments.get("refund"):
+                return engine.refund_revenue(
+                    arguments["project_id"], str(arguments["external_id"]),
+                    amount=float(amount) if amount is not None else None,
+                    description=str(arguments.get("description") or ""),
+                    refund_id=arguments.get("refund_id"), **common,
+                )
+            if amount is None or not arguments.get("description"):
+                return {"error": "amount and description are required"}
+            return engine.book_revenue(
+                arguments["project_id"], float(amount),
+                str(arguments["description"]), str(arguments["external_id"]),
+                **common,
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+
     if name == "kompany_project_abandon":
         try:
             return engine.abandon_project(

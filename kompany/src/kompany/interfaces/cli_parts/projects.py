@@ -146,6 +146,62 @@ def spend(
 
 
 @app.command()
+def revenue(
+    project_id: str = typer.Argument(..., help="Project that earned the revenue"),
+    amount: float = typer.Argument(..., help="Amount received (EUR)"),
+    description: str = typer.Argument(..., help="What was sold"),
+    external_id: str = typer.Option(
+        ..., "--external-id", help="Order id; booking the same id twice is a no-op"
+    ),
+    source: str = typer.Option("manual", "--source", help="Where the sale came from"),
+    currency: str = typer.Option("EUR", "--currency", help="Currency the customer paid in"),
+    original_amount: float = typer.Option(
+        None, "--original-amount", help="Amount in --currency when it is not EUR"
+    ),
+    occurred_at: str = typer.Option(None, "--occurred-at", help="ISO 8601 time of the sale"),
+    refund: bool = typer.Option(
+        False, "--refund",
+        help="Book a refund of the order --external-id (amount optional via 0 = full)",
+    ),
+    refund_id: str = typer.Option(None, "--refund-id", help="Distinguish partial refunds"),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Book received sales revenue (or a refund) against a project. Not gated; audit-logged."""
+    engine = _get_engine(config)
+    try:
+        if refund:
+            result = engine.refund_revenue(
+                project_id, external_id, amount=amount or None,
+                description=description, source=source, refund_id=refund_id,
+                currency=currency, original_amount=original_amount,
+                occurred_at=occurred_at,
+            )
+        else:
+            result = engine.book_revenue(
+                project_id, amount, description, external_id, source=source,
+                currency=currency, original_amount=original_amount,
+                occurred_at=occurred_at,
+            )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if as_json:
+        _emit_json(result)
+        return
+    b = result["budget"]
+    verb = "Refunded" if refund else "Booked"
+    note = "" if result["created"] else " (already booked, no change)"
+    console.print(Panel(
+        f"{verb} €{abs(result['entry']['amount']):.2f} — order {external_id}{note}\n"
+        f"Project revenue: €{b['revenue_net']:.2f} net "
+        f"(€{b['revenue']:.2f} gross, €{b['refunded']:.2f} refunded)  |  "
+        f"spent €{b['spent']:.2f}  |  net €{b['net']:.2f}",
+        title="Project revenue",
+    ))
+
+
+@app.command()
 def budgets(
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
@@ -169,10 +225,13 @@ def budgets(
     table.add_column("Funded", justify="right")
     table.add_column("Spent", justify="right")
     table.add_column("Remaining", justify="right", style="green")
+    table.add_column("Revenue", justify="right")
+    table.add_column("Net", justify="right", style="green")
     for b in rows:
         table.add_row(
             b["project_id"], b["name"],
             f"€{b['funded']:.2f}", f"€{b['spent']:.2f}", f"€{b['remaining']:.2f}",
+            f"€{b['revenue_net']:.2f}", f"€{b['net']:.2f}",
         )
     console.print(table)
     console.print(
@@ -303,6 +362,7 @@ def project(
         "status": p.status.value,
         "target_amount": p.target_amount,
         "funded_amount": p.funded_amount,
+        "revenue": engine.project_budget(p.id),
         "plan": p.plan,
         "assigned_agents": p.assigned_agents,
         "tasks": [
@@ -320,13 +380,24 @@ def project(
         return
 
     target = p.target_amount or 0
-    pct = (p.funded_amount / target * 100) if target else 0
+    rev = payload["revenue"]
+    # A revenue project's progress is the revenue it has actually earned
+    # (net of refunds); before any sale it keeps the funded-envelope view.
+    progress = (
+        rev["revenue_net"]
+        if p.type.value == "revenue" and rev["revenue"] > 0
+        else p.funded_amount
+    )
+    pct = (progress / target * 100) if target else 0
 
     console.print(Panel(
         f"Name: {p.name}\n"
         f"Type: {p.type.value}\n"
         f"Status: {p.status.value}\n"
-        f"Progress: €{p.funded_amount:.2f} / €{target:.2f} ({pct:.0f}%)\n"
+        f"Progress: €{progress:.2f} / €{target:.2f} ({pct:.0f}%)\n"
+        f"Revenue: €{rev['revenue_net']:.2f} net (€{rev['revenue']:.2f} gross, "
+        f"€{rev['refunded']:.2f} refunded)  Spent: €{rev['spent']:.2f}  "
+        f"Net: €{rev['net']:.2f}\n"
         f"Agents: {', '.join(p.assigned_agents)}",
         title=f"Project {p.id}",
     ))
