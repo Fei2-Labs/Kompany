@@ -127,6 +127,7 @@ def get_project(project_id: str) -> dict[str, Any]:
         "status": p.status.value,
         "target_amount": p.target_amount,
         "funded_amount": p.funded_amount,
+        "revenue": engine.project_budget(p.id),
         "plan": p.plan,
         "assigned_agents": p.assigned_agents,
         "tasks": [
@@ -167,6 +168,57 @@ def retry_task(task_id: str, req: TaskRetryRequest | None = None) -> dict[str, A
         message = str(exc)
         code = 404 if "not found" in message else 422 if message.startswith("max_turns") else 409
         raise HTTPException(status_code=code, detail=message) from exc
+
+
+class RevenueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: float
+    description: str
+    external_id: str
+    source: str = "api"
+    currency: str = "EUR"
+    original_amount: float | None = None
+    occurred_at: str | None = None
+
+
+class RefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    external_id: str
+    amount: float | None = None
+    description: str = ""
+    source: str = "api"
+    refund_id: str | None = None
+    currency: str = "EUR"
+    original_amount: float | None = None
+    occurred_at: str | None = None
+
+
+def _revenue_http_error(exc: ValueError) -> HTTPException:
+    return HTTPException(
+        status_code=404 if "Unknown project" in str(exc) or "No booked order" in str(exc) else 422,
+        detail=str(exc),
+    )
+
+
+@router.post("/projects/{project_id}/revenue")
+def book_revenue(project_id: str, req: RevenueRequest) -> dict[str, Any]:
+    """Book received sales revenue (income) against a project. Idempotent
+    per ``external_id``: a repeat returns the existing row with
+    ``created: false``. Not approval-gated; audit-logged with its source."""
+    try:
+        return get_engine().book_revenue(project_id, **req.model_dump())
+    except ValueError as exc:
+        raise _revenue_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/revenue/refund")
+def refund_revenue(project_id: str, req: RefundRequest) -> dict[str, Any]:
+    """Refund/chargeback of a booked order: negative income row linked by
+    ``refund_of``. Idempotent per order (+ optional ``refund_id``)."""
+    try:
+        return get_engine().refund_revenue(project_id, **req.model_dump())
+    except ValueError as exc:
+        raise _revenue_http_error(exc) from exc
 
 
 @router.get("/ledger")

@@ -6,6 +6,8 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 from __future__ import annotations
 
 
+from datetime import UTC, datetime
+
 from kompany.state.models import LedgerCategory
 
 
@@ -65,12 +67,19 @@ class CompanyLifecycleMixin:
         if project is None:
             raise ValueError(f"Unknown project {project_id!r}")
         spent = self.ledger.spent_for_project(project_id)
+        revenue = self.ledger.revenue_for_project(project_id)
         return {
             "project_id": project.id,
             "name": project.name,
             "funded": project.funded_amount,
             "spent": spent,
             "remaining": project.funded_amount - spent,
+            # Sales revenue (#138). Revenue never refills the envelope
+            # ("remaining" is unchanged); "net" is revenue minus spend.
+            "revenue": revenue["gross"],
+            "refunded": revenue["refunded"],
+            "revenue_net": revenue["net"],
+            "net": revenue["net"] - spent,
         }
 
     def unallocated_treasury(self) -> float:
@@ -134,6 +143,139 @@ class CompanyLifecycleMixin:
             approved_by=approved_by,
         )
         return self.project_budget(project_id)
+
+    def book_revenue(
+        self,
+        project_id: str,
+        amount: float,
+        description: str,
+        external_id: str,
+        source: str = "manual",
+        currency: str = "EUR",
+        original_amount: float | None = None,
+        occurred_at: str | None = None,
+    ) -> dict:
+        """Book already-received sales revenue against a project (#138).
+
+        Writes an ``income`` row. ``amount`` is the EUR value that reached
+        the company; ``currency`` / ``original_amount`` record what the
+        customer paid when that was not EUR (no FX conversion is done here).
+        Idempotent per ``(project, external_id)``: booking the same order
+        again is a no-op that returns the existing row (``created: False``).
+        Not spending, so there is no approval gate; the booking is
+        audit-logged with its ``source``. Use :meth:`refund_revenue` to
+        reverse an order.
+        """
+        if amount <= 0:
+            raise ValueError("revenue amount must be > 0")
+        return self._book_income(
+            project_id, amount, description, external_id, source,
+            currency, original_amount, occurred_at, refund_of=None,
+        )
+
+    def refund_revenue(
+        self,
+        project_id: str,
+        external_id: str,
+        amount: float | None = None,
+        description: str = "",
+        source: str = "manual",
+        refund_id: str | None = None,
+        currency: str = "EUR",
+        original_amount: float | None = None,
+        occurred_at: str | None = None,
+    ) -> dict:
+        """Refund / chargeback for a booked order: a negative ``income`` row
+        linked to the order by ``refund_of``. ``amount`` defaults to the
+        remaining un-refunded value of the order and may never exceed it.
+        Idempotent per ``(project, refund key)`` where the key is
+        ``<order>:refund`` or ``<order>:refund:<refund_id>`` (use
+        ``refund_id`` for partial refunds of one order).
+        """
+        original = self.ledger.find_by_external_id(project_id, external_id)
+        if original is None or original["category"] != LedgerCategory.INCOME.value \
+                or original["amount"] <= 0:
+            raise ValueError(
+                f"No booked order {external_id!r} on project {project_id!r}"
+            )
+        key = f"{external_id}:refund" + (f":{refund_id}" if refund_id else "")
+        existing = self.ledger.find_by_external_id(project_id, key)
+        if existing:
+            return {"created": False, "entry": existing,
+                    "budget": self.project_budget(project_id)}
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(-amount), 0.0) AS n FROM ledger "
+            "WHERE project_id = ? AND refund_of = ?",
+            (project_id, external_id),
+        ).fetchone()
+        remaining = float(original["amount"]) - float(row["n"] or 0.0)
+        value = remaining if amount is None else amount
+        if value <= 0:
+            raise ValueError("refund amount must be > 0 (order already fully refunded)")
+        if value > remaining + 0.005:
+            raise ValueError(
+                f"Refund €{value:.2f} exceeds the unrefunded €{remaining:.2f} "
+                f"of order {external_id}"
+            )
+        return self._book_income(
+            project_id, -abs(value), description or f"Refund of order {external_id}",
+            key, source, currency, original_amount, occurred_at,
+            refund_of=external_id,
+        )
+
+    def _book_income(
+        self, project_id, amount, description, external_id, source,
+        currency, original_amount, occurred_at, refund_of,
+    ) -> dict:
+        if self.projects.get(project_id) is None:
+            raise ValueError(f"Unknown project {project_id!r}")
+        external_id = (external_id or "").strip()
+        if not external_id:
+            raise ValueError("external_id (order id) is required")
+        source = (source or "manual").strip() or "manual"
+        currency = (currency or "EUR").strip().upper()
+        if original_amount is not None and currency == "EUR":
+            original_amount = None
+        if original_amount is not None:
+            original_amount = -abs(original_amount) if refund_of else abs(original_amount)
+        stamp = None
+        if occurred_at:
+            try:
+                parsed = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(
+                    f"occurred_at {occurred_at!r} is not a valid ISO 8601 timestamp"
+                ) from exc
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(UTC)
+            stamp = parsed.strftime("%Y-%m-%d %H:%M:%S")
+        entry, created = self.ledger.book_once(
+            project_id, external_id,
+            amount=amount,
+            description=description,
+            category=LedgerCategory.INCOME,
+            approved_by="auto",
+            source=source,
+            currency=currency,
+            original_amount=original_amount,
+            refund_of=refund_of,
+            timestamp=stamp,
+        )
+        if created:
+            self.audit.record(
+                "ledger.refund" if refund_of else "ledger.revenue",
+                f"{'Refunded' if refund_of else 'Booked'} €{abs(amount):.2f} "
+                f"({source}) order {external_id}",
+                detail={
+                    "project_id": project_id, "amount": amount,
+                    "external_id": external_id, "source": source,
+                    "currency": currency, "original_amount": original_amount,
+                    "refund_of": refund_of, "ledger_id": entry["id"],
+                },
+                project_id=project_id,
+            )
+        return {"created": created, "entry": entry,
+                "budget": self.project_budget(project_id)}
 
     def abandon_project(self, project_id: str, reason: str = "") -> dict:
         """Abandon a plan (#10) — the single logic home for all surfaces.

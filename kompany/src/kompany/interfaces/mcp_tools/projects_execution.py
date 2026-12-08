@@ -67,6 +67,31 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
+        name="kompany_book_revenue",
+        description=(
+            "Book received sales revenue (income) against a project. Idempotent "
+            "per external_id (order id): a repeat returns the existing row. Not "
+            "an expense, so no approval; audit-logged with its source. Set "
+            "refund=true to book a refund of the order external_id instead."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "amount": {"type": "number", "description": "EUR received; for a refund, the EUR to return (omit for the full remainder)"},
+                "description": {"type": "string"},
+                "external_id": {"type": "string", "description": "Order id"},
+                "source": {"type": "string", "description": "Where the sale came from (default mcp)"},
+                "currency": {"type": "string", "description": "Currency the customer paid in (default EUR)"},
+                "original_amount": {"type": "number", "description": "Amount in that currency when not EUR"},
+                "occurred_at": {"type": "string", "description": "ISO 8601 time of the sale"},
+                "refund": {"type": "boolean"},
+                "refund_id": {"type": "string", "description": "Distinguishes partial refunds of one order"},
+            },
+            "required": ["project_id", "external_id"],
+        },
+    ),
+    Tool(
         name="kompany_project_abandon",
         description=(
             "Abandon a plan (#10): cancel the project, stop its unfinished "

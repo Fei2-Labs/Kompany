@@ -164,6 +164,7 @@ class KompanyCoreOps:
             "status": p.status.value,
             "target_amount": p.target_amount,
             "funded_amount": p.funded_amount,
+            "revenue": self._engine.project_budget(p.id),
             "plan": p.plan,
             "assigned_agents": p.assigned_agents,
             "tasks": [
@@ -208,6 +209,31 @@ class KompanyCoreOps:
     def execute_decision_packet(self, approval_id: str) -> dict[str, Any]:
         """Execute an approved decision-chain packet under governance."""
         return self._engine.execute_decision_packet(approval_id)
+
+    def book_revenue(
+        self, project_id: str, amount: float, description: str, external_id: str,
+        source: str = "manual", currency: str = "EUR",
+        original_amount: float | None = None, occurred_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Book received sales revenue (idempotent per external_id)."""
+        return self._engine.book_revenue(
+            project_id, amount, description, external_id, source=source,
+            currency=currency, original_amount=original_amount,
+            occurred_at=occurred_at,
+        )
+
+    def refund_revenue(
+        self, project_id: str, external_id: str, amount: float | None = None,
+        description: str = "", source: str = "manual",
+        refund_id: str | None = None, currency: str = "EUR",
+        original_amount: float | None = None, occurred_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Book a refund/chargeback (negative income) for a booked order."""
+        return self._engine.refund_revenue(
+            project_id, external_id, amount=amount, description=description,
+            source=source, refund_id=refund_id, currency=currency,
+            original_amount=original_amount, occurred_at=occurred_at,
+        )
 
     def task_retry(
         self, task_id: str, reason: str = "", max_turns: int | None = None

@@ -2407,6 +2407,9 @@ def test_cli_status_json_output(monkeypatch):
         "total_expenses": -8.0,
         "total_ai_costs": 0.125,
         "active_projects": 0,
+        "sales_revenue": 0.0,
+        "revenue_target": 0.0,
+        "revenue_progress_pct": None,
         # Canonical status dict (core/status_ops.py) — virtual time +
         # daemon ticker joined every surface in 06-12 PR2.
         "virtual_days_elapsed": 0,

@@ -223,6 +223,13 @@ def status(
     table.add_row("Stage", payload["stage"] or "solo")
     table.add_row("Balance", f"€{payload['balance']:.2f}")
     table.add_row("Total Income", f"€{payload['total_income']:.2f}")
+    rev_line = f"€{payload['sales_revenue']:.2f}"
+    if payload["revenue_target"]:
+        rev_line += (
+            f" / €{payload['revenue_target']:.2f} "
+            f"({payload['revenue_progress_pct']:.0f}%)"
+        )
+    table.add_row("Sales Revenue", rev_line)
     table.add_row("Total Expenses", f"€{payload['total_expenses']:.2f}")
     table.add_row("AI Costs", f"${payload['total_ai_costs']:.4f}")
     table.add_row("Active Projects", str(payload["active_projects"]))

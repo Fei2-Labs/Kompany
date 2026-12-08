@@ -54,6 +54,16 @@ def build_status(engine: Any) -> dict[str, Any]:
         vd_elapsed = 0
         vd_budget = 0
     vd_remaining = max(0, vd_budget - vd_elapsed) if vd_budget > 0 else 0
+    try:
+        revenue = float(engine.ledger.total_sales_revenue())
+    except AttributeError:  # engine fakes without a ledger
+        revenue = 0.0
+    try:
+        from kompany.state.targets import get_targets
+
+        revenue_target = float(get_targets(engine.db).revenue_target or 0.0)
+    except Exception:  # noqa: BLE001 — engine fakes without a db
+        revenue_target = 0.0
     return {
         "company": engine.settings.company_name,
         "goal": engine.settings.company_goal,
@@ -65,6 +75,13 @@ def build_status(engine: Any) -> dict[str, Any]:
         "total_expenses": summary["total_expenses"],
         "total_ai_costs": abs(summary["total_ai_costs"]),
         "active_projects": len(active),
+        # Sales revenue (#138), net of refunds, founder capital excluded;
+        # counts toward the company revenue target.
+        "sales_revenue": revenue,
+        "revenue_target": revenue_target,
+        "revenue_progress_pct": (
+            round(revenue / revenue_target * 100, 1) if revenue_target else None
+        ),
         # Virtual time (model D — 1 completed task = 1 virtual day).
         # The dashboard's days/burn surface this, not wall time, so a
         # paused Kompany doesn't lose runway and a productive team
