@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { KIND_GLYPH, totalSpend, type Line } from './activity';
+import { approvalHref, shortId } from './approvalFind';
 
 interface Props {
   role: string | null;
@@ -51,6 +53,11 @@ export function SessionPane({ role, lines, task }: Props) {
                 <span className="sess__v">
                   {l.text}
                   {l.detail ? <span className="sess__d">— {l.detail}</span> : null}
+                  {l.approvalIds?.length ? (
+                    <span className="sess__ids">
+                      {l.approvalIds.map((id) => <Link key={id} to={approvalHref(id)}>{shortId(id)}</Link>)}
+                    </span>
+                  ) : null}
                   {i === lines.length - 1 && live ? <span className="sess__cursor" /> : null}
                 </span>
               </div>

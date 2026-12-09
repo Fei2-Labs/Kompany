@@ -91,6 +91,12 @@ export interface ApprovalRequest {
   comment_count?: number;
 }
 
+/** `GET /approvals/{id}` — one approval (any status) + its revision thread. */
+export interface ApprovalDetail extends ApprovalRequest {
+  /** Predecessors and successors across "request revision", oldest first. */
+  thread: ApprovalRequest[];
+}
+
 /** `GET /episodes` list row (payload_json stripped in list view). */
 export interface EpisodeRow {
   project_id: string;
