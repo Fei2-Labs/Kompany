@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { getInbox } from '../api/client';
+import type { ApprovalRequest } from '../api/types';
 import { NAV_GROUPS, TOP_ITEMS } from '../nav';
+import { approvalCommands, approvalHref, type PaletteCommand } from '../studio/approvalFind';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -9,12 +12,7 @@ interface CommandPaletteProps {
   onSendToCeo: () => void;
 }
 
-interface Command {
-  id: string;
-  label: string;
-  hint?: string;
-  run: () => void;
-}
+type Command = PaletteCommand;
 
 /** Tiny subsequence fuzzy match: every query char appears in order. */
 function fuzzyMatch(query: string, target: string): boolean {
@@ -29,21 +27,33 @@ function fuzzyMatch(query: string, target: string): boolean {
 }
 
 /**
- * ⌘K command palette: fuzzy-jump to any nav pane + a "send to CEO" action that
- * focuses the command input. Inline UI — no native dialogs (Tauri WebView).
+ * ⌘K command palette: fuzzy-jump to any nav pane, find an approval by ID or
+ * summary, and a "send to CEO" action that focuses the command input.
+ * Inline UI — no native dialogs (Tauri WebView).
  */
 export function CommandPalette({ open, onClose, onSendToCeo }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+
+  // Fresh inbox each time the palette opens; search still works without it.
+  useEffect(() => {
+    if (!open) return;
+    const ctl = new AbortController();
+    getInbox(ctl.signal).then(setApprovals).catch(() => undefined);
+    return () => ctl.abort();
+  }, [open]);
 
   const commands = useMemo<Command[]>(() => {
     const navItems = [...TOP_ITEMS, ...NAV_GROUPS.flatMap((g) => g.items)];
     const jumps: Command[] = navItems
       .filter((it) => it.path)
       .map((it) => ({
-        id: `nav:${it.path}`,
+        // Path + label: /live is in two nav groups (Live, Terminal), and a
+        // duplicate React key leaves a stale row in the filtered list.
+        id: `nav:${it.path}:${it.label}`,
         label: `Go to ${it.label}`,
         hint: it.path ?? undefined,
         run: () => {
@@ -64,10 +74,14 @@ export function CommandPalette({ open, onClose, onSendToCeo }: CommandPalettePro
     return [send, ...jumps];
   }, [navigate, onClose, onSendToCeo]);
 
-  const filtered = useMemo(
-    () => commands.filter((c) => fuzzyMatch(query, c.label)),
-    [commands, query],
-  );
+  const filtered = useMemo(() => {
+    const openApproval = (id: string) => {
+      navigate(approvalHref(id));
+      onClose();
+    };
+    const found = query.trim() ? approvalCommands(query, approvals, openApproval) : [];
+    return [...found, ...commands.filter((c) => fuzzyMatch(query, c.label))];
+  }, [commands, query, approvals, navigate, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -113,7 +127,7 @@ export function CommandPalette({ open, onClose, onSendToCeo }: CommandPalettePro
         <input
           ref={inputRef}
           className="palette__input"
-          placeholder="Jump to a pane, or run a command…"
+          placeholder="Jump to a pane, find an approval (#id or text), or run a command…"
           aria-label="Command input"
           value={query}
           onChange={(e) => setQuery(e.target.value)}

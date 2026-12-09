@@ -3,6 +3,7 @@
 // live lines. No React, no fetch — unit-tested in tests/activity.test.ts.
 
 import type { SseEvent } from '../api/events';
+import { approvalIdsFromDetail } from './approvalFind';
 
 export type LineKind = 'turn' | 'tool' | 'text' | 'spend' | 'status' | 'approval' | 'health' | 'audit' | 'session';
 
@@ -17,6 +18,8 @@ export interface Line {
   cost?: number;
   runId?: string | null;
   projectId?: string | null;
+  /** Approvals a `pending_approvals` notification names (rendered as links). */
+  approvalIds?: string[];
 }
 
 export const RING_CAP = 500;
@@ -68,7 +71,15 @@ export function lineForEvent(ev: SseEvent, now: Date = new Date()): Line | null 
     const et = ev.type.slice('audit.'.length);
     const kind: LineKind = et.startsWith('tool_') ? 'tool' : et.startsWith('approval') ? 'approval'
       : et.startsWith('health') ? 'health' : et.startsWith('workflow') ? 'turn' : 'audit';
-    return { ts, kind, source: 'live', text: str(d.action) ?? et, detail: str(d.detail), runId: str(d.run_id) ?? null, projectId: str(d.project_id) ?? null };
+    const line: Line = { ts, kind, source: 'live', text: str(d.action) ?? et, detail: str(d.detail), runId: str(d.run_id) ?? null, projectId: str(d.project_id) ?? null };
+    if (et === 'notification.emitted') {
+      // The detail is the whole notification as JSON; the action already
+      // carries its summary. Keep only the approval IDs, as links.
+      const ids = approvalIdsFromDetail(line.detail);
+      line.detail = undefined;
+      if (ids?.length) { line.kind = 'approval'; line.approvalIds = ids; }
+    }
+    return line;
   }
   return null;
 }

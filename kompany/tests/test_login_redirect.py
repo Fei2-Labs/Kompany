@@ -31,6 +31,10 @@ def test_landing_requests_go_to_start_page_deep_links_are_kept(client):
     assert after_login_path(e, None) == "/"
     assert after_login_path(e, "/dashboard") == "/" and after_login_path(e, "/ui/") == "/"
     assert after_login_path(e, "/#/projects") == "/#/projects"
+    # The board is a HashRouter app: a bare pane path becomes its hash route.
+    assert after_login_path(e, "/needs-you?approval=a1c6513b") == "/#/needs-you?approval=a1c6513b"
+    assert after_login_path(e, "/talk") == "/#/talk"
+    assert after_login_path(e, "/projects/abc") == "/projects/abc"  # API sub-path, untouched
     e.set_ui_preferences(start_page="terminal")
     assert after_login_path(e, "/") == "/ui/"
     assert after_login_path(e, "https://evil") == "/ui/"

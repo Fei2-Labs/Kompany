@@ -5,6 +5,7 @@ All notable changes to Kompany are documented here.
 ## [Unreleased]
 
 ### Fixed
+- **An approval can be found by its ID.** Every approval card in NEEDS YOU (rail and pane) shows its ID (`#a1c6513b`); click it to copy. ⌘K finds approvals by ID prefix (6+ characters; every collision is listed) or by summary text and opens the card. `/needs-you?approval=<id>` opens, scrolls to and highlights that card; an approval that is no longer pending shows its final status, who resolved it and why, and links to its replacement after "request revision". The Studio session feed shows the pending-approvals notification as a sentence with linked IDs instead of raw JSON. A login `next=` pointing at a board pane (`/needs-you`, `/talk`, …) now lands on that pane's hash route instead of the API path. The ⌘K list no longer leaves a stale "Go to Live" row while filtering (two nav items shared one key).
 - **A Pro-only release can now actually be installed.** `update check` counted a newer Pro release as an available update, but `update apply` decided "is there an update?" on Core alone and returned a no-op — so Pro could never move without a Core release beside it. Apply now resolves Pro before that test and treats either side being behind as an update. A Pro-only update installs into `releases/<core>+pro<pro>` rather than rebuilding the release venv the running process lives in.
 
 ### Added

@@ -74,9 +74,20 @@ def _safe_next(raw: str | None) -> str | None:
     return nxt
 
 
+# Board panes (board-ui/src/App.tsx). The board uses a HashRouter, so a bare
+# `/needs-you?approval=x` would hit the API, not the pane; rewrite it to the
+# hash route. Exact paths only, so API sub-paths (`/projects/abc`) pass as-is.
+_BOARD_PANES = {
+    "/activity", "/agents", "/autopilot", "/board", "/live", "/needs-you", "/projects",
+    "/reports", "/runtimes", "/settings", "/talk", "/usage",
+}
+
+
 def after_login_path(engine: Any, raw_next: str | None) -> str:
     nxt = _safe_next(raw_next)
     if nxt and nxt.split("?", 1)[0] not in _LANDING_PATHS:  # a hash route (/#/x) is a deep link
+        if "#" not in nxt and nxt.split("?", 1)[0] in _BOARD_PANES:
+            return "/#" + nxt
         return nxt
     try:
         from kompany.interfaces.api import BOARD_AVAILABLE

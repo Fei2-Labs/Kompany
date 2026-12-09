@@ -5,6 +5,7 @@
 
 import type {
   AgentStatus,
+  ApprovalDetail,
   ApprovalRequest,
   ChannelSession,
   ChannelTurn,
@@ -157,6 +158,11 @@ export function getProject(
 /** `GET /inbox` — pending + snoozed approvals, newest first. */
 export function getInbox(signal?: AbortSignal): Promise<ApprovalRequest[]> {
   return getJson<ApprovalRequest[]>('/inbox', signal);
+}
+
+/** `GET /approvals/{id}` — one approval in any status, with its thread. */
+export function getApproval(id: string, signal?: AbortSignal): Promise<ApprovalDetail> {
+  return getJson<ApprovalDetail>(`/approvals/${encodeURIComponent(id)}`, signal);
 }
 
 /** `GET /episodes` — retrospective rows (payload stripped). */
