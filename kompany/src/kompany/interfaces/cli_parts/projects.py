@@ -145,6 +145,35 @@ def spend(
     ))
 
 
+@app.command("project-create")
+def project_create(
+    name: str = typer.Option(..., "--name", help="Project name (must be unique)"),
+    project_type: str = typer.Option(
+        "revenue", "--type", help="revenue | operational | strategic"
+    ),
+    budget: float = typer.Option(0.0, "--budget", help="EUR to earmark on approval"),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Ask to create a ledger-only project (gated). No tasks, no agent work."""
+    engine = _get_engine(config)
+    try:
+        result = engine.request_project_create(name, project_type, budget)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if as_json:
+        _emit_json(result)
+        return
+    console.print(Panel(
+        f"Approval {result['approval_id']} filed for {result['type']} project "
+        f"{result['name']!r} (budget €{result['budget']:.2f}).\n"
+        f"Approve with: kompany approve {result['approval_id']}\n"
+        "The project is ledger-only: no tasks are planned and no agents run.",
+        title="Project create",
+    ))
+
+
 @app.command()
 def revenue(
     project_id: str = typer.Argument(..., help="Project that earned the revenue"),

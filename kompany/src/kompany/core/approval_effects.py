@@ -21,6 +21,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from kompany.core.bare_project import (
+    ACTION_PROJECT_CREATE,
+    approve_project_create,
+    reject_project_create,
+)
 from kompany.channels.outbox import (
     ACTION_CHANNEL_POST,
     approve_channel_post,
@@ -60,6 +65,7 @@ HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
         ACTION_OUTWARD_PARK,
         ACTION_TOOL_EXECUTE,
         ACTION_CSUITE_REVIEW,
+        ACTION_PROJECT_CREATE,
     }
 )
 
@@ -93,6 +99,9 @@ def apply_post_approve_effect(
         # ADR-0007: founder overrides the C-suite HOLD; the outward
         # deliverable is cleared to ship (the send/post/launch gate opens).
         return approve_csuite_review(engine, request)
+    if request.action_type == ACTION_PROJECT_CREATE:
+        # Issue #142: the founder's yes creates the ledger-only project.
+        return approve_project_create(engine, request)
     return {"status": "no_effect"}
 
 
@@ -111,6 +120,8 @@ def apply_post_reject_effect(
     if request.action_type == ACTION_CSUITE_REVIEW:
         # ADR-0007: founder upholds the HOLD; the deliverable does not ship.
         return reject_csuite_review(engine, request)
+    if request.action_type == ACTION_PROJECT_CREATE:
+        return reject_project_create(engine, request)
     payload = request.payload or {}
     task_id = payload.get("task_id")
     if request.action_type == ACTION_ENVELOPE_TOPUP:

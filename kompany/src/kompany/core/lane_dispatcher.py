@@ -212,6 +212,11 @@ class LaneDispatcher:
     def _project_runnable(self, project_id: str, blocked: set[str]) -> bool:
         if project_id in blocked:
             return False
+        from kompany.core.bare_project import is_ledger_only
+
+        # Ledger-only projects (#142) never decompose or run.
+        if is_ledger_only(self._engine.projects.get(project_id)):
+            return False
         tasks = self._engine.projects.list_tasks(project_id)
         # A project with NO tasks stays eligible (run_one_pending
         # decomposes-if-empty). Skip only when tasks exist but none pend.

@@ -144,6 +144,21 @@ class CompanyLifecycleMixin:
         )
         return self.project_budget(project_id)
 
+    def request_project_create(
+        self,
+        name: str,
+        project_type: str = "revenue",
+        budget: float = 0.0,
+    ) -> dict:
+        """File an approval to create a ledger-only project (#142).
+
+        No project row, task or AI call happens here; the project is
+        created only when the founder approves the ``project_create`` card.
+        """
+        from kompany.core.bare_project import request_project_create
+
+        return request_project_create(self, name, project_type, budget)
+
     def book_revenue(
         self,
         project_id: str,
