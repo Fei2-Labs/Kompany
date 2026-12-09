@@ -216,7 +216,11 @@ class Ticker:
         candidates = sorted(
             self._engine.projects.list_active(), key=lambda p: p.created_at
         )
+        from kompany.core.bare_project import is_ledger_only
+
         for project in candidates:
+            if is_ledger_only(project):
+                continue  # #142: books revenue only, never runs
             tasks = self._engine.projects.list_tasks(project.id)
             # A project with NO tasks at all stays eligible: the slice
             # decomposes-if-empty (run_one_pending), so the ticker can

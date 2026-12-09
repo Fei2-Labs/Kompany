@@ -149,6 +149,10 @@ class ProjectRunner:
         project = self._engine.projects.get(project_id)
         if not project:
             return None
+        from kompany.core.bare_project import is_ledger_only
+
+        if is_ledger_only(project):
+            return None  # #142: a revenue bucket, nothing to execute
         # A freshly created project has no tasks until its plan is
         # decomposed — without this the ticker would only ever continue
         # projects a founder session had already kicked off, never start
@@ -172,7 +176,12 @@ class ProjectRunner:
         Re-entering an already-decomposed project (founder re-pick, second
         kickoff, every ticker pass) must NOT create a duplicate task set —
         it just runs whatever pending tasks remain.
+        Ledger-only projects (#142) are never decomposed.
         """
+        from kompany.core.bare_project import is_ledger_only
+
+        if is_ledger_only(project):
+            return
         if self._engine.projects.list_tasks(project.id):
             return
         for spec in self._decompose(project):
