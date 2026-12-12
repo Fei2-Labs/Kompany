@@ -44,3 +44,19 @@ export CUSTOM_LLM_API_KEY="..."
 ```
 
 Provider detection is automatic based on model name prefix (e.g. `gpt-` → OpenAI, `gemini-` → Gemini). Unknown models route to the custom endpoint if configured, otherwise Anthropic.
+
+## MCP servers
+
+`kompany-mcp` serves the tools over stdio (Claude Code and similar), unchanged.
+
+`kompany-mcp-http` serves the same tools over Streamable HTTP at `/mcp` (for the MCP hub and ChatGPT). It needs the
+`mcp` extra:
+
+```bash
+KOMPANY_MCP_TOKEN=<at least 32 characters> KOMPANY_MCP_HOST=<bind address> KOMPANY_MCP_PORT=18736 kompany-mcp-http
+```
+
+Every request needs `Authorization: Bearer <KOMPANY_MCP_TOKEN>` (401 otherwise; failed attempts are rate-limited) and
+the server refuses to start without a token. It exposes every tool, including the ones that approve, spend, restore
+backups or change credentials, so keep it on loopback or a private network and let the hub's tool allowlist decide
+what a client may call. Run one process only. Optional `KOMPANY_MCP_ALLOWED_HOSTS` limits the Host header.
