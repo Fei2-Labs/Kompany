@@ -43,6 +43,7 @@ desktop = ["pyinstaller>=6", "pillow>=12.3"]
 [project.scripts]
 kompany = "kompany.interfaces.cli:app"
 kompany-mcp = "kompany.interfaces.mcp_server:main"
+kompany-mcp-http = "kompany.interfaces.mcp_http:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kompany"]
