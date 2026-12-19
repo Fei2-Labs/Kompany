@@ -82,9 +82,20 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
         "interval_seconds": 300,
     }
 
+    # #148: a token-guarded server answers /status with 401 and reports the
+    # ticker on /health instead. Off by default = a pre-#148 server.
+    guarded = False
+
     def do_GET(self):
         if self.path == "/health":
-            body = b'{"status": "ok"}'
+            health = {"status": "ok"}
+            if self.guarded:
+                health["ticker"] = self.ticker_payload
+            body = json.dumps(health).encode("utf-8")
+        elif self.path == "/status" and self.guarded:
+            self.send_response(401)
+            self.end_headers()
+            return
         elif self.path == "/status":
             body = json.dumps({
                 "company": "TestCo",
@@ -160,6 +171,23 @@ def test_status_detects_daemon_server_and_ticker(
     }
     # Ticker block passed through from the live server's GET /status.
     assert result["ticker"] == _StubHandler.ticker_payload
+
+
+def test_status_reads_ticker_from_health_when_status_is_guarded(
+    tmp_path, fake_home, darwin, sleeper_pid, stub_server, monkeypatch
+):
+    """#148: with a dashboard token set, /status is 401 to the CLI. The
+    ticker came back null ("never started") while it ticked every 5 min."""
+    monkeypatch.setattr(daemon_ops, "_launchd_loaded", lambda: False)
+    monkeypatch.setattr(_StubHandler, "guarded", True)
+    _write_server_json(tmp_path, stub_server, sleeper_pid, source="daemon")
+
+    assert daemon_ops.daemon_status(tmp_path)["ticker"] == _StubHandler.ticker_payload
+    assert daemon_ops.live_ticker(tmp_path) == _StubHandler.ticker_payload
+
+
+def test_live_ticker_none_without_server(tmp_path, fake_home):
+    assert daemon_ops.live_ticker(tmp_path) is None
 
 
 def test_status_legacy_discovery_file_defaults_to_sidecar_source(
