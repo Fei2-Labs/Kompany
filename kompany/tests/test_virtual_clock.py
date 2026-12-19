@@ -120,6 +120,7 @@ def test_runner_ticks_on_task_complete(tmp_path):
         checkpoints=CheckpointStore(db),
         memory=AgentMemory(db),
         registry=FakeRegistry(),
+        settings=SimpleNamespace(webhooks={}),
         get_company_state=lambda: {},
     )
 

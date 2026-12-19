@@ -185,6 +185,15 @@ class KompanySettings(BaseSettings):
     #     retain: 7
     remote_backup: dict[str, Any] = Field(default_factory=dict)
 
+    # Webhooks (issue #155). Notify external systems on engine events.
+    # YAML example:
+    #   webhooks:
+    #     task_assigned:
+    #       url: https://hooks.example.com/kompany
+    #       secret: $KOMPANY_WEBHOOK_SECRET
+    #       roles: [cto, cmo, cro, cfo, cos]  # or ["all"]
+    webhooks: dict[str, Any] = Field(default_factory=dict)
+
     # Daemon tick loop (06-12-daemon-tick-loop PR1): wake interval of the
     # autonomous ticker, and the advance-work gate (PRD D3 step 3 — at
     # most one pending task of one active project per tick). Flip
@@ -473,6 +482,9 @@ class KompanySettings(BaseSettings):
             # Remote backup config block (07-14 step 5).
             if "remote_backup" in data and isinstance(data["remote_backup"], dict):
                 overrides["remote_backup"] = data["remote_backup"]
+            # Webhooks (issue #155).
+            if "webhooks" in data and isinstance(data["webhooks"], dict):
+                overrides["webhooks"] = data["webhooks"]
         settings = cls(**overrides)
         # ModelSource fallback (06-11-harness-execution-leg PR5b): the
         # founder surfaces persist the active source to
