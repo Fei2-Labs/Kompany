@@ -5,6 +5,7 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import asdict
 from typing import Any
@@ -29,6 +30,47 @@ from kompany.state.models import (
     SESSION_TERMINAL_STATUSES,
     SessionStatus,
 )
+
+
+# ---------------------------------------------------------------------------
+# Directive-to-memory persistence (issue #151)
+# ---------------------------------------------------------------------------
+
+# Patterns that indicate the directive asks to persist something to memory.
+_MEMORY_SAVE_RE = re.compile(
+    r"记入.{0,20}记忆|记入记忆|记住|保存到记忆|写入记忆|记忆更新"
+    r"|save\s+(?:to|into)\s+memory|remember\s+(?:this|that|the\s+following)"
+    r"|persist\s+(?:to|into)\s+memory|store\s+(?:in|into)\s+memory"
+    r"|write\s+(?:to|into)\s+memory",
+    re.IGNORECASE,
+)
+
+# Split by role-labelled sections.  ``re.split`` alternates captured groups
+# with the text between them: [prefix, ROLE, text, ROLE, text, …].
+_ROLE_SECTION_RE = re.compile(
+    r"(CEO|CFO|CTO|CMO|CRO|COO|COS|CISO|CPO|CSA|CV)"
+    r"\s*(?:记忆|memory)\s*[：:]\s*",
+    re.IGNORECASE,
+)
+
+
+def _extract_memory_items(raw_input: str) -> list[tuple[str, str]]:
+    """Return ``(role, content)`` pairs from a memory-save directive.
+
+    Tries role-specific sections first (``CEO 记忆：…``).  When none are
+    found, falls back to saving the full directive text under ``ceo``.
+    """
+    items: list[tuple[str, str]] = []
+    sections = _ROLE_SECTION_RE.split(raw_input)
+    if len(sections) >= 3:
+        for i in range(1, len(sections), 2):
+            role = sections[i].lower()
+            content = (sections[i + 1].strip() if i + 1 < len(sections) else "")
+            if content:
+                items.append((role, content))
+    if not items:
+        items.append(("ceo", raw_input.strip()))
+    return items
 
 
 
@@ -172,7 +214,63 @@ class DirectiveProcessingMixin:
             # reconcile per-run cost. Done here — inside the scope — so even
             # the early "suspended" return path gets tagged.
             result.run_id = run_id
+            # Persist memories when the directive explicitly asks for it.
+            # Runs after the main handler so it covers every execution path
+            # (agentic chat, legacy answer, legacy execute).  Skips when the
+            # agentic chat path already wrote memories for this directive.
+            try:
+                self._persist_directive_memories(raw_input, result.directive)
+            except Exception:  # noqa: BLE001 — memory persistence must not block the directive
+                pass
             return result
+
+    def _persist_directive_memories(
+        self,
+        raw_input: str,
+        directive: Directive,
+    ) -> list[int]:
+        """Write memories when the directive explicitly asks for it.
+
+        Detects patterns like ``记入 CEO 记忆：…`` / ``save to memory`` and
+        writes the content to ``agent_memories``.  Returns the list of
+        inserted memory ids (empty when nothing matched or the agentic chat
+        path already wrote memories for this directive).
+        """
+        if not _MEMORY_SAVE_RE.search(raw_input):
+            return []
+
+        memory = getattr(self, "memory", None)
+        if memory is None:
+            return []
+
+        # Skip if the agentic chat path already persisted memories for
+        # this directive (avoid duplicates).
+        existing = self.db.execute(
+            "SELECT COUNT(*) AS c FROM agent_memories WHERE directive_id = ?",
+            (directive.id,),
+        ).fetchone()
+        if existing and existing["c"] > 0:
+            return []
+
+        items = _extract_memory_items(raw_input)
+        ids: list[int] = []
+        for role, content in items:
+            mid = memory.remember(
+                agent_role=role,
+                content=content,
+                category="directive",
+                directive_id=directive.id,
+            )
+            ids.append(mid)
+
+        if ids:
+            self.audit.record(
+                "directive.memories_persisted",
+                f"Persisted {len(ids)} memory item(s) from directive",
+                detail={"memory_ids": ids, "roles": [r for r, _ in items]},
+                directive_id=directive.id,
+            )
+        return ids
 
     def _compose_session_context(self, session_id: str) -> str:
         """Render prior turns of THIS session for the classify prompt.
