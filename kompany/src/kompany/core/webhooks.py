@@ -18,6 +18,9 @@ Design decisions
   advance step is sync (``run_one_pending``). We use ``urllib.request``
   (stdlib) to avoid adding a dependency. A 5-second timeout keeps the
   tick bounded.
+* **Kiro Crew auth mode.** ``auth_mode: kirocrew`` sends the payload
+  wrapped as a Kiro Crew inbound webhook message with Bearer token,
+  timestamp, and HMAC-SHA256 request signing per the Kiro Crew spec.
 """
 
 from __future__ import annotations
@@ -109,6 +112,72 @@ def _send_webhook(url: str, payload: dict, secret: str) -> bool:
         return False
 
 
+def _send_webhook_kirocrew(
+    url: str,
+    payload: dict,
+    *,
+    bearer_token: str,
+    signing_secret: str = "",
+    session_key: str = "",
+    name: str = "Kompany",
+) -> bool:
+    """POST ``payload`` wrapped as a Kiro Crew inbound webhook message.
+
+    Sends ``Authorization: Bearer`` plus, when ``signing_secret`` is set,
+    ``X-KiroCrew-Timestamp`` and ``X-KiroCrew-Signature`` per the Kiro
+    Crew inbound-webhooks spec. Returns True on 2xx, False otherwise.
+    """
+    if not bearer_token:
+        log.warning("webhook kirocrew auth: bearer_token is empty, skipping")
+        return False
+
+    # Wrap the Kompany payload as a Kiro Crew message.
+    envelope: dict[str, Any] = {
+        "message": json.dumps(payload),
+        "name": name,
+    }
+    if session_key:
+        envelope["sessionKey"] = session_key
+
+    body = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+
+    # Extract origin from URL for CSRF check.
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Kompany-Webhook/1.0",
+        "Origin": origin,
+        "Authorization": f"Bearer {bearer_token}",
+    }
+
+    if signing_secret:
+        ts = str(int(time.time()))
+        signed_string = f"{ts}.".encode("utf-8") + body
+        mac = hmac.new(
+            signing_secret.encode("utf-8"), signed_string, hashlib.sha256
+        )
+        headers["X-KiroCrew-Timestamp"] = ts
+        headers["X-KiroCrew-Signature"] = f"sha256={mac.hexdigest()}"
+
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=WEBHOOK_TIMEOUT_SECONDS) as resp:
+            status = resp.status
+            if 200 <= status < 300:
+                return True
+            log.warning("webhook POST (kirocrew) to %s returned HTTP %d", url, status)
+            return False
+    except urllib.error.HTTPError as exc:
+        log.warning("webhook POST (kirocrew) to %s failed: HTTP %d", url, exc.code)
+        return False
+    except Exception as exc:  # noqa: BLE001 — network is best-effort
+        log.warning("webhook POST (kirocrew) to %s failed: %s", url, exc)
+        return False
+
+
 def fire_task_assigned(
     settings: Any,
     *,
@@ -159,7 +228,18 @@ def fire_task_assigned(
         priority=priority,
     )
 
-    ok = _send_webhook(url, payload, secret)
+    auth_mode = hook_cfg.get("auth_mode", "kompany")
+    if auth_mode == "kirocrew":
+        ok = _send_webhook_kirocrew(
+            url,
+            payload,
+            bearer_token=_resolve_env(hook_cfg.get("bearer_token", "")),
+            signing_secret=_resolve_env(hook_cfg.get("signing_secret", "")),
+            session_key=hook_cfg.get("session_key", ""),
+            name=hook_cfg.get("name", "Kompany"),
+        )
+    else:
+        ok = _send_webhook(url, payload, secret)
 
     # Best-effort audit trail.
     if audit is not None:
