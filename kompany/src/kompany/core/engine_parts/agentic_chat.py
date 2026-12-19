@@ -42,6 +42,9 @@ actually do the work in this conversation, not just describe it. Rules:
   tool result says it is "PENDING founder approval", STOP calling it, tell the
   founder it is awaiting their approval, and summarize what will happen on
   approval.
+- When the founder explicitly asks you to save rules to memory ("记入记忆",
+  "save to memory", "remember"), call `remember` once per rule, with `role`
+  set to the role it is addressed to. Save only what the founder stated.
 - When you have done the work, give a final answer with no further tool calls.
 - Speak in the first person as the company's CEO. Be concrete and honest.
 """

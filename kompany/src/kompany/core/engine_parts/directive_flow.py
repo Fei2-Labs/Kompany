@@ -448,6 +448,9 @@ class DirectiveProcessingMixin:
             # commitments (mission-targets task 05-19). Falls back to an
             # innocuous default when no targets are set. Session context is
             # the prior turns of THIS session only (Decision 2).
+            # Explicit "save this to memory" instructions are persisted
+            # up-front, independent of which route answers (#151).
+            self._persist_directive_memories(directive, ceo)
             clarify_capped = self.channel.at_clarify_cap(session_id)
             session_context = self._compose_session_context(session_id) or None
             recent_context = self._compose_recent_context(

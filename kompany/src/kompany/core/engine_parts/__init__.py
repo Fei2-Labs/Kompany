@@ -9,6 +9,7 @@ from kompany.core.engine_parts.runtime_ops import RuntimeOpsMixin
 from kompany.core.engine_parts.observe import ObservabilityMixin
 from kompany.core.engine_parts.surfaces import FounderSurfacesMixin
 from kompany.core.engine_parts.directive_flow import DirectiveProcessingMixin
+from kompany.core.engine_parts.directive_memory import DirectiveMemoryMixin
 from kompany.core.engine_parts.channel_routing import ChannelRoutingMixin
 from kompany.core.engine_parts.credential_broker import CredentialBrokerMixin
 from kompany.core.engine_parts.channel_actions import ChannelActionsMixin
@@ -23,6 +24,7 @@ from kompany.core.engine_parts.skill_crystallize import SkillCrystallizationMixi
 from kompany.core.engine_parts.workflows import WorkflowsMixin
 
 __all__ = [
+    "DirectiveMemoryMixin",
     "UpdateMixin",
     "ArtifactEvolutionMixin",
     "ExtensionsMixin",

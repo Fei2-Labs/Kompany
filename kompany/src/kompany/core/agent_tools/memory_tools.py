@@ -58,8 +58,22 @@ def _remember(args: dict[str, Any], ctx: ToolContext) -> str:
     if memory is None:
         return "remember: no memory store available; note not saved."
     category = str(args.get("category", "observation")).strip() or "observation"
-    mem_id = memory.remember(_AGENT_ROLE, note, category=category)
-    return f"remember: saved note id={mem_id} (category={category})."
+    role = str(args.get("role", "")).strip().lower() or _AGENT_ROLE
+    if role != _AGENT_ROLE:
+        from kompany.agents.registry import _CAPABILITY_DESCRIPTORS
+
+        if role not in _CAPABILITY_DESCRIPTORS:
+            return f"ERROR: remember: unknown role {role!r}."
+    db = getattr(memory, "db", None)
+    if db is not None:
+        dup = db.execute(
+            "SELECT id FROM agent_memories WHERE agent_role = ? AND content = ? LIMIT 1",
+            (role, note),
+        ).fetchone()
+        if dup:
+            return f"remember: already saved (id={dup['id']}) for {role}."
+    mem_id = memory.remember(role, note, category=category)
+    return f"remember: saved note id={mem_id} for {role} (category={category})."
 
 
 def _save_skill(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -120,6 +134,13 @@ def remember_tool() -> FunctionTool:
                 "category": {
                     "type": "string",
                     "description": "Optional tag (default 'observation').",
+                },
+                "role": {
+                    "type": "string",
+                    "description": (
+                        "Agent role whose memory gets the note (e.g. 'cmo'). "
+                        "Default: your own (ceo)."
+                    ),
                 },
             },
             "required": ["note"],

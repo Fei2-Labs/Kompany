@@ -225,6 +225,40 @@ class CEOAgent(BaseAgent):
         )
         return resp.parsed
 
+    def extract_memory_instructions(
+        self,
+        directive_text: str,
+        roles: list[str],
+        directive_id: str | None = None,
+    ) -> list:
+        """Extract rules the founder explicitly asked to save to role memories.
+
+        Returns ``MemoryInstruction`` items. Only rules the founder stated and
+        addressed to a role are returned, copied verbatim; nothing is inferred.
+        """
+        from kompany.core.engine_parts.directive_memory import MemoryInstructions
+
+        prompt = (
+            "The Master's directive explicitly asks that rules be saved to "
+            "agent memory:\n\n"
+            f'"""{directive_text}"""\n\n'
+            "List every rule the Master asked to be remembered, as "
+            "(role, content). `role` MUST be one of: "
+            f"{', '.join(roles)}. Use the role the rule is addressed to "
+            "(e.g. under 'CMO 记忆' -> cmo); a rule addressed to everyone goes "
+            "to each role named, or ceo if none is named. Copy the rule from "
+            "the Master's words; split numbered lists into one item per rule. "
+            "Do NOT add, infer, summarize or reword beyond the text. If "
+            "nothing was explicitly marked for memory, return no items."
+        )
+        resp = self.call_structured(
+            prompt=prompt,
+            output_schema=MemoryInstructions,
+            directive_id=directive_id,
+            action_type="ceo.extract_memory",
+        )
+        return list(resp.parsed.items)
+
     def answer(
         self,
         question: str,
