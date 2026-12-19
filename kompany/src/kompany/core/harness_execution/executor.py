@@ -126,6 +126,19 @@ def execute_harness_task(
         project_id=project.id,
     )
 
+    # Issue #155: fire task-assigned webhook (best-effort).
+    from kompany.core.webhooks import fire_task_assigned
+
+    fire_task_assigned(
+        engine.settings,
+        project_id=project.id,
+        project_name=project.name,
+        task_id=task.id,
+        task_title=task.title,
+        assigned_role=task.assigned_agent,
+        audit=engine.audit,
+    )
+
     try:
         workspace = ensure_workspace(engine.settings.data_dir, project.id)
         # A sandboxed vehicle cannot touch paths outside the workspace; such a

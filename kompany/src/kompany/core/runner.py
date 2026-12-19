@@ -283,6 +283,19 @@ class ProjectRunner:
             project_id=project.id,
         )
 
+        # Issue #155: fire task-assigned webhook (best-effort).
+        from kompany.core.webhooks import fire_task_assigned
+
+        fire_task_assigned(
+            self._engine.settings,
+            project_id=project.id,
+            project_name=project.name,
+            task_id=task.id,
+            task_title=task.title,
+            assigned_role=task.assigned_agent,
+            audit=self._engine.audit,
+        )
+
         delegated_result_ready = False
         try:
             agent = self._engine.registry.get(task.assigned_agent)
