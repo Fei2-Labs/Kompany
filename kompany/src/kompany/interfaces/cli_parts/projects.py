@@ -22,6 +22,19 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+def _task_counts(engine) -> dict[str, dict[str, int]]:
+    """``{project_id: {status: n}}`` in one query; empty on engine fakes."""
+    db = getattr(engine, "db", None)
+    if db is None:
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for row in db.execute(
+        "SELECT project_id, status, COUNT(*) AS n FROM tasks GROUP BY project_id, status"
+    ).fetchall():
+        out.setdefault(row["project_id"], {})[row["status"]] = int(row["n"])
+    return out
+
+
 @app.command()
 def projects(
     config: str = typer.Option(None, "--config", "-c"),
@@ -30,6 +43,7 @@ def projects(
     """List active projects."""
     engine = _get_engine(config)
     active = engine.projects.list_active()
+    counts = _task_counts(engine)
     payload = [
         {
             "id": p.id,
@@ -38,6 +52,9 @@ def projects(
             "status": p.status.value,
             "target_amount": p.target_amount,
             "funded_amount": p.funded_amount,
+            # Additive (#148): the list carried no task data at all, and an
+            # absent ``tasks`` key read as "every project has 0 tasks".
+            "task_counts": counts.get(p.id, {}),
         }
         for p in active
     ]
@@ -54,11 +71,12 @@ def projects(
     table.add_column("Name")
     table.add_column("Type", style="yellow")
     table.add_column("Progress", style="green")
+    table.add_column("Tasks", justify="right")
 
     for p in active:
         target = p.target_amount or 0
         progress = f"€{p.funded_amount:.0f}/€{target:.0f}" if target else "—"
-        table.add_row(p.id, p.name, p.type.value, progress)
+        table.add_row(p.id, p.name, p.type.value, progress, str(sum(counts.get(p.id, {}).values())))
 
     console.print(table)
 

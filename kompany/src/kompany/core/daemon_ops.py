@@ -129,19 +129,39 @@ def _systemd_enabled() -> bool:
 
 
 def _fetch_ticker(port: int) -> dict[str, Any] | None:
-    """Pull the ``ticker`` block from the running server's ``GET /status``."""
-    url = f"http://127.0.0.1:{port}/status"
-    try:
-        with urllib.request.urlopen(url, timeout=STATUS_PROBE_TIMEOUT_SECONDS) as resp:
-            if resp.status != 200:
-                return None
-            body = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError):
+    """Pull the live server's ticker block.
+
+    ``GET /health`` is outside the dashboard guard and carries the ticker
+    block (#148); ``GET /status`` is the fallback for servers older than
+    that, and answers only when no dashboard token is configured. A
+    guarded ``/status`` used to read as ``"ticker": null`` -- "the ticker
+    never started" -- while it was ticking every five minutes.
+    """
+    for path in ("/health", "/status"):
+        url = f"http://127.0.0.1:{port}{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=STATUS_PROBE_TIMEOUT_SECONDS) as resp:
+                if resp.status != 200:
+                    continue
+                body = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        ticker = body.get("ticker") if isinstance(body, dict) else None
+        if isinstance(ticker, dict):
+            return ticker
+    return None
+
+
+def live_ticker(data_dir: Path | None = None) -> dict[str, Any] | None:
+    """Ticker block of the running local server, or None.
+
+    A CLI process builds its own engine whose ticker never starts, so
+    ``kompany status`` must ask the server that owns the real one (#148).
+    """
+    info = mcp_proxy.discover_sidecar(_resolve_data_dir(data_dir))
+    if info is None or "port" not in info:
         return None
-    if not isinstance(body, dict):
-        return None
-    ticker = body.get("ticker")
-    return ticker if isinstance(ticker, dict) else None
+    return _fetch_ticker(info["port"])
 
 
 # ---------------------------------------------------------------------------

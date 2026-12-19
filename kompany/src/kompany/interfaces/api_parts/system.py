@@ -34,14 +34,25 @@ from kompany.interfaces.api_parts.deps import get_engine, reset_engine  # noqa: 
 router = APIRouter()
 
 @router.get("/health")
-def health() -> dict[str, str]:
+def health() -> dict[str, Any]:
     """Liveness probe for the Tauri sidecar shell.
 
     The Rust shell polls this endpoint after spawning the sidecar
     binary and only opens the WebView once it returns 200. Keep it
     cheap — no DB hits, no engine spin-up.
+
+    Once the engine exists, also reports whether its ticker runs (#148):
+    the CLI's ``daemon status`` / ``status`` probe the live server
+    without the dashboard token, and ``/status`` is behind the guard.
+    Counters only, read from memory — nothing about the company.
     """
-    return {"status": "ok"}
+    from kompany.interfaces import api
+    from kompany.core.status_ops import ticker_block
+
+    body: dict[str, Any] = {"status": "ok"}
+    if api._engine is not None:
+        body["ticker"] = ticker_block(api._engine)
+    return body
 
 
 @router.get("/doctor")

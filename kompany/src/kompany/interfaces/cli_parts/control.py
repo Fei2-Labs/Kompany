@@ -202,6 +202,13 @@ def status(
 
     engine = _get_engine(config)
     payload = build_status(engine)
+    if not payload["ticker"]["running"]:
+        # This process's engine never starts a ticker; the daemon's does.
+        from kompany.core.daemon_ops import live_ticker
+
+        live = live_ticker()
+        if live is not None:
+            payload["ticker"] = {**live, "source": "server"}
     if as_json:
         _emit_json(payload)
         return
