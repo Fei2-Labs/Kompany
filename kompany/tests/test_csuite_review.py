@@ -389,6 +389,7 @@ def test_legacy_runner_invokes_gate(tmp_path, monkeypatch):
             self.agent_status = AgentStatusStore(self.db)
             self.checkpoints = CheckpointStore(self.db)
             self.memory = AgentMemory(self.db)
+            self.settings = SimpleNamespace(webhooks={})
             self.registry = FakeRegistry({
                 "writer": FakeReviewer("done")
             })

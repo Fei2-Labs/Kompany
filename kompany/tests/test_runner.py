@@ -47,6 +47,7 @@ class FakeEngine:
         self.checkpoints = CheckpointStore(self.db)
         self.memory = AgentMemory(self.db)
         self.registry = FakeRegistry()
+        self.settings = SimpleNamespace(webhooks={})
         self.reconciled_delegated_tasks = []
         self.reconcile_error = None
 
