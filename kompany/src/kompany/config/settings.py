@@ -202,6 +202,15 @@ class KompanySettings(BaseSettings):
     tick_interval_seconds: int = 300
     daemon_auto_execute: bool = True
     soul_cycle_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # Scheduled workflow triggers (issue #164), run by the ticker.
+    # YAML example (fields documented in core/scheduled_workflows.py):
+    #   scheduled_workflows:
+    #     - workflow_id: x-ops-self-update
+    #       cron: "0 6 * * *"
+    #       timezone: Europe/Stockholm
+    #       project_id: xg671610
+    #       inputs: {account_a_project: xg671610}
+    scheduled_workflows: list[dict[str, Any]] = Field(default_factory=list)
 
     # Self-update pipeline (06-12-self-update-pipeline PRD D5). Code work
     # is heavier than the task default ($0.50/30) — the dedicated session
@@ -485,6 +494,9 @@ class KompanySettings(BaseSettings):
             # Webhooks (issue #155).
             if "webhooks" in data and isinstance(data["webhooks"], dict):
                 overrides["webhooks"] = data["webhooks"]
+            # Scheduled workflow triggers (issue #164).
+            if isinstance(data.get("scheduled_workflows"), list):
+                overrides["scheduled_workflows"] = data["scheduled_workflows"]
         settings = cls(**overrides)
         # ModelSource fallback (06-11-harness-execution-leg PR5b): the
         # founder surfaces persist the active source to
