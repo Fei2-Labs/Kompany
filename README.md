@@ -210,7 +210,7 @@ source .venv/bin/activate   # macOS/Linux
 # .venv\Scripts\activate    # Windows
 
 # Install the shared core first (kompany depends on fei2-agent-core, which
-# lives in this repo under agent-core/ and is not on a package index yet)
+# lives in this repo under agent-core/ and is published on PyPI from 0.1.0; install it from the checkout to develop against it)
 pip install ../agent-core
 
 # Install the package

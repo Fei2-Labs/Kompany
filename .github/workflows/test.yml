@@ -19,8 +19,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      # kompany depends on fei2-agent-core (ADR-0012). It is not published yet, so
-      # install it from this checkout first; the wheel directory below lets the
+      # kompany depends on fei2-agent-core (ADR-0012), published on PyPI from 0.1.0.
+      # Install it from this checkout first so CI tests the core in this tree and
+      # it resolves before that release exists. The wheel directory lets the
       # release-compat tests, which pip-install a built kompany wheel into a
       # scratch venv, resolve it the same way.
       - name: Install

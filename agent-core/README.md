@@ -10,9 +10,8 @@ role under **the same rules**, and each rule is built, fixed and secured once.
 - Decision record: [ADR-0012](../docs/adr/0012-shared-agent-core.md)
 - License: Apache-2.0 (this directory only; Kompany itself is AGPL-3.0)
 
-Status: **phase 3 under way**. Kompany depends on this package (installed from the
-checkout until a distribution channel is chosen) and maps its souls to `RoleSpec`; Keel
-does not depend on it yet. Version 0.0.1; the name and API may still change before first
+Status: **phase 2 — skeleton and contract tests**. Nothing in Kompany or Keel depends on
+this package yet. Version 0.0.1; the name and API may still change before first
 publication.
 
 ## What is in the package
