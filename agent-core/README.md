@@ -7,12 +7,17 @@ they cost. The point is that a native agent, a CLI harness and a third-party bot
 role under **the same rules**, and each rule is built, fixed and secured once.
 
 - Tracking issue: [#167](https://github.com/Fei2-Labs/Kompany/issues/167)
-- Decision record: [ADR-0012](../docs/adr/0012-shared-agent-core.md)
+- Decision record: [ADR-0012](https://github.com/Fei2-Labs/Kompany/blob/main/docs/adr/0012-shared-agent-core.md)
 - License: Apache-2.0 (this directory only; Kompany itself is AGPL-3.0)
 
-Status: **phase 2 — skeleton and contract tests**. Nothing in Kompany or Keel depends on
-this package yet. Version 0.0.1; the name and API may still change before first
-publication.
+## Install
+
+```bash
+pip install fei2-agent-core
+```
+
+Python 3.11+, no runtime dependencies. Status: **alpha (0.1.x)** — the API may still
+change between minor versions until 1.0; pin `fei2-agent-core>=0.1,<0.2`.
 
 ## What is in the package
 
@@ -98,4 +103,28 @@ python scripts/check_agent_core_boundary.py
 python -m pytest scripts/test_check_agent_core_boundary.py -q
 ```
 
-Contributions are covered by the repository CLA ([CONTRIBUTING](../CONTRIBUTING.md)).
+## Releasing
+
+Releases are a deliberate, human-initiated action, like Kompany's own
+(`.github/workflows/release.yml`), but independent of it: the core is published to
+[PyPI](https://pypi.org/project/fei2-agent-core/), while Kompany itself stays
+GitHub-Release-only.
+
+1. Bump `version` in `agent-core/pyproject.toml` and `__version__` in
+   `src/fei2_agent_core/__init__.py` through an ordinary reviewed PR.
+2. After it merges, run the **Publish fei2-agent-core** workflow
+   (`.github/workflows/publish-agent-core.yml`, `workflow_dispatch`) from `main`.
+
+The workflow runs the core's tests and the boundary check, refuses to run if the tag
+already exists, builds the sdist and wheel from `agent-core/` only, checks that the wheel
+contains `py.typed`, `LICENSE` and `NOTICE` and imports in a clean venv, attests build
+provenance, then publishes to PyPI with trusted publishing (OIDC, GitHub environment
+`pypi`; no API tokens). Only after a successful publish does it tag the commit and create
+the GitHub release.
+
+**Tag scheme:** `agent-core-v<version>` (for example `agent-core-v0.1.0`), kept apart from
+Kompany's `v<version>` and `desktop-v<version>` tags. The GitHub release for it is never
+marked "latest", so Kompany's latest release is unaffected. Verify an artifact with
+`gh attestation verify <file> --repo Fei2-Labs/Kompany`.
+
+Contributions are covered by the repository CLA ([CONTRIBUTING](https://github.com/Fei2-Labs/Kompany/blob/main/CONTRIBUTING.md)).

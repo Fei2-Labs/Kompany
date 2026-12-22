@@ -1,0 +1,246 @@
+name: Publish fei2-agent-core
+
+# Manually triggered only. Publishing is a deliberate, human-initiated action,
+# the same philosophy as release.yml (read its header). This workflow is
+# independent of it: Kompany stays GitHub-Release-only; only the shared core
+# (agent-core/, ADR-0012, issue #167) goes to PyPI.
+#
+# Contract:
+#   * This workflow never pushes to `main`. The version bump is an ordinary
+#     reviewed PR (edit `agent-core/pyproject.toml` `[project] version` and
+#     `__version__`); this workflow publishes whatever version `main` already
+#     declares and refuses to run if the tag `agent-core-v<version>` exists.
+#   * The core's tests and the import-boundary check run first.
+#   * sdist + wheel are built from `agent-core/` only, then verified: the wheel
+#     carries `py.typed`, LICENSE and NOTICE and imports from a clean venv with
+#     no other packages.
+#   * Publishing uses PyPI trusted publishing (OIDC) from the GitHub environment
+#     `pypi`. There are no API tokens or secrets. The PyPI trusted publisher is
+#     registered by the owner for exactly this filename:
+#       owner Fei2-Labs / repository Kompany / workflow publish-agent-core.yml /
+#       environment pypi.
+#     Do not rename this file.
+#   * `id-token: write` is granted to the publish job only. Build provenance is
+#     attested there, over the exact files that are then uploaded to PyPI.
+#     Verify with `gh attestation verify <file> --repo Fei2-Labs/Kompany`.
+#   * Only after a successful publish are the tag `agent-core-v<version>` and a
+#     GitHub release created. That release is never marked "latest", so
+#     Kompany's own latest release is unaffected.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-agent-core
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check the import boundary
+        run: python scripts/check_agent_core_boundary.py
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install "./agent-core[test]"
+      - name: Check it has no runtime dependencies
+        run: |
+          python - <<'PY'
+          from importlib.metadata import requires
+          runtime = [r for r in requires("fei2-agent-core") or [] if "extra ==" not in r]
+          assert not runtime, f"runtime dependencies are not allowed: {runtime}"
+          PY
+      - name: Run the core's tests
+        working-directory: agent-core
+        run: python -m pytest tests -q
+      - name: Test the boundary check
+        run: python -m pytest scripts/test_check_agent_core_boundary.py -q
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      commit: ${{ steps.ver.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve version from pyproject.toml and refuse duplicates
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::releases are cut from main only (got ${GITHUB_REF})"; exit 1
+          fi
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("agent-core/pyproject.toml","rb"))["project"]["version"])')
+          TAG="agent-core-v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+            || [ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]; then
+            echo "::error::${TAG} already exists — bump [project] version in agent-core/pyproject.toml via a PR first"; exit 1
+          fi
+          INIT_VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' agent-core/src/fei2_agent_core/__init__.py)
+          if [ "${INIT_VERSION}" != "${VERSION}" ]; then
+            echo "::error::__version__ (${INIT_VERSION}) does not match pyproject.toml (${VERSION})"; exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Publishing ${TAG} from $(git rev-parse HEAD)"
+
+      - name: Install build tooling
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Build sdist + wheel (agent-core/ only)
+        working-directory: agent-core
+        run: python -m build --sdist --wheel --outdir dist
+
+      - name: Check package metadata
+        working-directory: agent-core
+        run: twine check --strict dist/*
+
+      - name: Assert the wheel and sdist contents
+        working-directory: agent-core
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          python - <<'PY'
+          import glob, os, sys, tarfile, zipfile
+
+          version = os.environ["VERSION"]
+          wheels = glob.glob(f"dist/fei2_agent_core-{version}-*.whl")
+          sdists = glob.glob(f"dist/fei2_agent_core-{version}.tar.gz")
+          assert len(wheels) == 1 and len(sdists) == 1, (wheels, sdists, os.listdir("dist"))
+          assert len(os.listdir("dist")) == 2, os.listdir("dist")
+
+          names = zipfile.ZipFile(wheels[0]).namelist()
+          problems = []
+          if "fei2_agent_core/py.typed" not in names:
+              problems.append("wheel lacks fei2_agent_core/py.typed")
+          for lic in ("LICENSE", "NOTICE"):
+              if not any(n.endswith(f".dist-info/licenses/{lic}") for n in names):
+                  problems.append(f"wheel lacks {lic}")
+          outside = [n for n in names
+                     if not n.startswith(("fei2_agent_core/", "fei2_agent_core-"))]
+          if outside:
+              problems.append(f"wheel has files outside the package: {outside}")
+
+          # The sdist must be the core only: nothing from elsewhere in the repo.
+          root = f"fei2_agent_core-{version}/"
+          members = [m for m in tarfile.open(sdists[0]).getnames() if m != root.rstrip("/")]
+          stray = [m for m in members
+                   if not m.startswith((root + "src/fei2_agent_core/", root + "tests/"))
+                   and m not in {root + f for f in ("LICENSE", "NOTICE", "README.md", "pyproject.toml", "PKG-INFO", ".gitignore")}]
+          if stray:
+              problems.append(f"sdist has unrelated files: {stray}")
+
+          print(f"{wheels[0]}: {len(names)} files; {sdists[0]}: {len(members)} files")
+          for p in problems:
+              print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          PY
+
+      - name: Import from a clean venv with no other packages
+        working-directory: agent-core
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/clean-venv
+          /tmp/clean-venv/bin/python -m pip install --no-index --no-deps dist/fei2_agent_core-*.whl
+          cd /tmp
+          /tmp/clean-venv/bin/python - <<'PY'
+          import importlib.metadata as md
+          import os
+          import fei2_agent_core
+
+          assert fei2_agent_core.__version__ == os.environ["VERSION"], fei2_agent_core.__version__
+          assert md.version("fei2-agent-core") == os.environ["VERSION"]
+          assert "/tmp/clean-venv/" in fei2_agent_core.__file__, fei2_agent_core.__file__
+          extra = sorted(d.metadata["Name"] for d in md.distributions()
+                         if d.metadata["Name"].lower() not in {"fei2-agent-core", "pip", "setuptools", "wheel"})
+          assert not extra, f"unexpected packages in the clean venv: {extra}"
+          print("import ok:", fei2_agent_core.__file__)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-core-dist
+          path: agent-core/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/fei2-agent-core/${{ needs.build.outputs.version }}/
+    permissions:
+      contents: read
+      id-token: write # PyPI trusted publishing + build provenance (this job only)
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-core-dist
+          path: dist/
+
+      - name: Attest build provenance (wheel, sdist)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Publish to PyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-core-dist
+          path: dist/
+
+      - name: Tag the released commit
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "fei2-agent-core ${TAG}"
+          git push origin "${TAG}"
+
+      - name: Create GitHub release (not marked latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: "fei2-agent-core ${{ needs.build.outputs.version }}"
+          generate_release_notes: true
+          make_latest: "false"
+          files: dist/*

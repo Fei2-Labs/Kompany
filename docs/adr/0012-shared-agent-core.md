@@ -135,3 +135,14 @@ issue is authoritative for phase scope and exit gates.
   and the "both products need it" admission rule.
 - **Rollback:** until phase 3 adopts code, nothing in Kompany depends on the core, so
   phases 0–2 can be dropped with no product effect.
+
+## Amendments
+
+### 2026-12-22 — name final; published to PyPI
+
+Decision §1 called `fei2-agent-core` a working name. That is superseded: the
+distribution name **`fei2-agent-core`** is final. The core is published publicly on PyPI
+(first release 0.1.0, tag `agent-core-v0.1.0`) through
+`.github/workflows/publish-agent-core.yml`, a manual workflow using PyPI trusted
+publishing. Kompany itself stays GitHub-Release-only (`release.yml` is unchanged). The
+original text above is left as written.
