@@ -28,6 +28,38 @@ jobs:
         working-directory: kompany
         run: python -m pytest tests/ -q
 
+  # fei2-agent-core (ADR-0012) is a separate distribution: installed on its own,
+  # without kompany, so a hidden dependency on the product cannot pass here.
+  agent-core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check the import boundary
+        run: python scripts/check_agent_core_boundary.py
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install "./agent-core[test]"
+      - name: Check it has no runtime dependencies
+        run: |
+          python - <<'PY'
+          from importlib.metadata import requires
+          runtime = [r for r in requires("fei2-agent-core") or [] if "extra ==" not in r]
+          assert not runtime, f"runtime dependencies are not allowed: {runtime}"
+          PY
+      - name: Run tests
+        working-directory: agent-core
+        run: python -m pytest tests -q
+      - name: Test the boundary check
+        run: python -m pytest scripts/test_check_agent_core_boundary.py -q
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

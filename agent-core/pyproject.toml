@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fei2-agent-core"
+version = "0.0.1"
+description = "Shared agent-harness contracts: roles, work claims, grants, memory, evidence, cost and executor adapters"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+# Zero runtime dependencies by design (ADR-0012): stdlib only.
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/Fei2-Labs/Kompany/tree/main/agent-core"
+Tracking = "https://github.com/Fei2-Labs/Kompany/issues/167"
+
+[project.optional-dependencies]
+# Test-only. The contract kit in fei2_agent_core.testing needs no test runner.
+test = ["pytest>=8.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fei2_agent_core"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/fei2_agent_core/**/*.py",
+    "src/fei2_agent_core/py.typed",
+    "tests/**/*.py",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
