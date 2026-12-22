@@ -128,6 +128,74 @@ def check_retry_never_executes_twice(factory: WorkStoreFactory) -> None:
           and again.calls == 0, "a retry while the first attempt may still be running must not execute")
 
 
+def check_out_of_order_clocks_cannot_double_win(factory: WorkStoreFactory) -> None:
+    skew = timedelta(milliseconds=5)
+    store = factory()
+    store.submit(work_item())
+    check(store.claim("w1", seat("s1"), now=T0 + skew, lease=HOUR, idempotency_key="k1").won, "first claim wins")
+    behind = store.claim("w1", seat("s2"), now=T0, lease=HOUR, idempotency_key="k2")
+    check(not behind.won, "a caller whose clock is behind the holder's must not win a held item")
+    ahead = store.claim("w1", seat("s3"), now=T0 + 2 * skew, lease=HOUR, idempotency_key="k3")
+    check(not ahead.won, "a caller whose clock is ahead must not win a held item either")
+    held = store.current_claim("w1", now=T0)
+    check(held is not None and held.holder.id == "s1", "a clock behind the claim still sees it as held")
+    check(store.release("w1", seat("s1"), now=T0) is True, "the holder can release with a clock behind its own claim")
+    check(store.release("w1", seat("s2"), now=T0 - skew) is False, "a non-holder still cannot release")
+
+
+def check_out_of_order_clocks_never_run_twice(factory: WorkStoreFactory) -> None:
+    store = factory()
+    item = work_item()
+    store.submit(item)
+    second = InMemoryExecutor()
+    overlapping: list = []
+
+    def while_first_is_running(_item, _claim) -> str:
+        # the second seat's clock is behind the first claim; the first run is still in progress
+        overlapping.append(run_claimed(store, second, item, seat("s2"), now=T0, lease=HOUR, idempotency_key="k2"))
+        return ""
+
+    first = InMemoryExecutor(handler=while_first_is_running)
+    ran = run_claimed(store, first, item, seat("s1"), now=T0 + timedelta(milliseconds=5), lease=HOUR,
+                      idempotency_key="k1")
+    check(ran is not None and overlapping == [None], "a seat with a lagging clock must not run an item in progress")
+    check(first.calls == 1 and second.calls == 0, "the work executed exactly once")
+    check(len(store.receipts("w1")) == 1, "exactly one receipt was stored")
+
+
+def check_concurrent_claims_with_skewed_clocks_win_once(factory: WorkStoreFactory) -> None:
+    contenders = 16
+    for attempt in range(10):
+        store = factory()
+        store.submit(work_item())
+        barrier = threading.Barrier(contenders)
+        results: list[ClaimResult] = []
+        errors: list[BaseException] = []
+        guard = threading.Lock()
+
+        def contend(n: int) -> None:
+            try:
+                barrier.wait(timeout=10)
+                # every contender's clock reads a different instant, in no particular arrival order
+                outcome = store.claim("w1", seat(f"s{n}"), now=T0 + timedelta(milliseconds=n), lease=HOUR,
+                                      idempotency_key=f"claim-{attempt}-{n}")
+                with guard:
+                    results.append(outcome)
+            except BaseException as exc:
+                with guard:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=contend, args=(n,)) for n in range(contenders)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        check(not errors, f"claim raised in a worker thread: {errors[:1]}")
+        winners = [r for r in results if r.won]
+        check(len(results) == contenders and len(winners) == 1,
+              f"exactly one claim may win when contenders' clocks disagree, got {len(winners)}")
+
+
 def check_live_lease_blocks_other_seats(factory: WorkStoreFactory) -> None:
     store = factory()
     store.submit(work_item())
@@ -249,6 +317,9 @@ WORK_STORE_CHECKS: dict[str, Callable[[WorkStoreFactory], None]] = {
         check_replayed_claim_is_flagged,
         check_retry_never_executes_twice,
         check_live_lease_blocks_other_seats,
+        check_out_of_order_clocks_cannot_double_win,
+        check_out_of_order_clocks_never_run_twice,
+        check_concurrent_claims_with_skewed_clocks_win_once,
         check_expired_lease_can_be_reclaimed,
         check_only_the_holder_can_release,
         check_duplicate_receipt_recorded_once,

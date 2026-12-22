@@ -6,10 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ._validation import require_amount, require_currency, require_text, require_utc
 from .principal import Principal, PrincipalKind
+
+
+# scope -> id of the owner of the workspace that scope belongs to (None if unknown)
+WorkspaceOwnerOf = Callable[[str], "str | None"]
 
 
 class ApprovalKind(StrEnum):
@@ -27,9 +31,12 @@ class Grant:
     approval: message id, delegating grant id or policy id). `max_amount`, when
     set, needs a currency. An OWNER approval needs an OWNER approver, a
     POLICY_AUTOMATION approval a SERVICE approver, and nobody approves their
-    own grant. Scopes are "/"-separated paths: a grant covers its scope and
-    everything beneath it. Products build OWNER grants only through
-    `owner_grant_from_origin`.
+    own grant. An OWNER approval is bound to a workspace: `workspace_owner_id`
+    (the owner of the workspace the scope belongs to, as resolved by the product)
+    must be set and equal the approver, so an owner of one workspace cannot be
+    the approver of a grant in another. Scopes are "/"-separated paths: a grant
+    covers its scope and everything beneath it. Products build OWNER grants only
+    through `owner_grant_from_origin`.
     """
 
     id: str
@@ -44,6 +51,7 @@ class Grant:
     idempotency_key: str
     max_amount: Decimal | None = None
     currency: str | None = None
+    workspace_owner_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("id", "principal_id", "action", "scope", "basis", "idempotency_key"):
@@ -60,6 +68,8 @@ class Grant:
             raise ValueError("a principal cannot approve its own grant")
         if self.approval_kind is ApprovalKind.OWNER and self.approver.kind is not PrincipalKind.OWNER:
             raise ValueError("an owner approval needs an OWNER approver")
+        if self.approval_kind is ApprovalKind.OWNER and self.workspace_owner_id != self.approver.id:
+            raise ValueError("an owner approval must come from the owner of the grant's workspace")
         if self.approval_kind is ApprovalKind.POLICY_AUTOMATION and self.approver.kind is not PrincipalKind.SERVICE:
             raise ValueError("a policy-automation approval needs a SERVICE approver")
         if self.max_amount is not None:
@@ -101,6 +111,7 @@ def decide(
     now: datetime,
     amount: Decimal | None = None,
     currency: str | None = None,
+    workspace_owner_of: WorkspaceOwnerOf | None = None,
 ) -> PolicyDecision:
     """Allow only if one grant covers this exact request right now; otherwise deny with a reason.
 
@@ -109,6 +120,10 @@ def decide(
     holds (a limited grant needs the request to state an amount in its currency).
     A request that differs from what was approved — another action, another scope,
     a larger amount — is simply not covered. The default is deny.
+
+    With `workspace_owner_of` (scope -> current owner id, or None), an OWNER-approved
+    grant also stops counting once its approver is no longer the owner of the
+    workspace its scope belongs to, e.g. after ownership changed.
     """
     require_utc(now, "now")
     if amount is not None and (not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0):
@@ -117,7 +132,7 @@ def decide(
     for grant in grants:
         if grant.principal_id != principal_id:
             continue
-        reason = _mismatch(grant, action, scope, now, amount, currency)
+        reason = _mismatch(grant, action, scope, now, amount, currency, workspace_owner_of)
         if reason is None:
             return PolicyDecision(allowed=True, reason=f"covered by grant {grant.id}", grant_id=grant.id)
         reasons.append(f"grant {grant.id}: {reason}")
@@ -125,12 +140,24 @@ def decide(
 
 
 def _mismatch(
-    grant: Grant, action: str, scope: str, now: datetime, amount: Decimal | None, currency: str | None
+    grant: Grant,
+    action: str,
+    scope: str,
+    now: datetime,
+    amount: Decimal | None,
+    currency: str | None,
+    workspace_owner_of: WorkspaceOwnerOf | None,
 ) -> str | None:
     if now < grant.valid_from:
         return "not yet valid"
     if now >= grant.valid_until:
         return "expired"
+    if (
+        workspace_owner_of is not None
+        and grant.approval_kind is ApprovalKind.OWNER
+        and workspace_owner_of(grant.scope) != grant.approver.id
+    ):
+        return f"approver {grant.approver.id} is not the owner of the grant's workspace"
     if action != grant.action:
         return f"covers action {grant.action!r}, not {action!r}"
     if not scope_covers(grant.scope, scope):

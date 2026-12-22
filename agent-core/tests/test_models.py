@@ -33,7 +33,8 @@ SERVICE = Principal(id="svc", kind=PrincipalKind.SERVICE, verified_via="hmac")
 
 def grant(**kw):
     base = dict(id="g", principal_id="a", action="x", scope="s", valid_from=T0, valid_until=T0 + timedelta(hours=1),
-                approver=OWNER, approval_kind=ApprovalKind.OWNER, basis="m", idempotency_key="k")
+                approver=OWNER, approval_kind=ApprovalKind.OWNER, basis="m", idempotency_key="k",
+                workspace_owner_id="o")
     base.update(kw)
     return Grant(**base)
 
@@ -68,6 +69,10 @@ def test_grant_invariants():
         grant(approver=Principal(id="a", kind=PrincipalKind.OWNER, verified_via="s"), principal_id="a")
     with pytest.raises(ValueError, match="OWNER approver"):
         grant(approver=Principal(id="b", kind=PrincipalKind.AGENT, verified_via="s"))
+    with pytest.raises(ValueError, match="owner of the grant's workspace"):
+        grant(workspace_owner_id=None)
+    with pytest.raises(ValueError, match="owner of the grant's workspace"):
+        grant(workspace_owner_id="someone-else")  # approver "o" is not that workspace's owner
     with pytest.raises(ValueError, match="SERVICE"):
         grant(approval_kind=ApprovalKind.POLICY_AUTOMATION)
     with pytest.raises(ValueError):

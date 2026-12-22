@@ -18,7 +18,7 @@ from .memory import (
     Visibility,
 )
 from .origin import ApprovalRefused, Origin, owner_approval_decision, owner_grant_from_origin
-from .policy import ApprovalKind, Grant, PolicyDecision, decide, scope_covers
+from .policy import ApprovalKind, Grant, PolicyDecision, WorkspaceOwnerOf, decide, scope_covers
 from .principal import Principal, PrincipalKind
 from .roles import RoleSpec, Seat, SeatKind
 from .work import (
@@ -70,6 +70,7 @@ __all__ = [
     "Visibility",
     "WorkItem",
     "WorkStore",
+    "WorkspaceOwnerOf",
     "decide",
     "owner_approval_decision",
     "owner_grant_from_origin",

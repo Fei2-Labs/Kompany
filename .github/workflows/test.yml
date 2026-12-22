@@ -57,6 +57,8 @@ jobs:
       - name: Run tests
         working-directory: agent-core
         run: python -m pytest tests -q
+      - name: Test the boundary check
+        run: python -m pytest scripts/test_check_agent_core_boundary.py -q
 
   secret-scan:
     runs-on: ubuntu-latest

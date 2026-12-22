@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from ._validation import require_text, require_utc
-from .policy import ApprovalKind, Grant, PolicyDecision
+from .policy import ApprovalKind, Grant, PolicyDecision, WorkspaceOwnerOf
 from .principal import Principal, PrincipalKind
 
 
@@ -49,11 +49,13 @@ class ApprovalRefused(ValueError):
         self.decision = decision
 
 
-def owner_approval_decision(origin: Origin) -> PolicyDecision:
-    """Allow an owner approval only for a direct message authored by the owner.
+def owner_approval_decision(origin: Origin, *, scope: str, workspace_owner_of: WorkspaceOwnerOf) -> PolicyDecision:
+    """Allow an owner approval only for a direct message from the owner of `scope`'s workspace.
 
     A relayed message never qualifies, whoever authored it and whoever relayed it:
     the relay is not the owner, and the owner cannot be impersonated by forwarding.
+    Being an owner is not enough: the author must be the owner of the workspace the
+    scope belongs to, as resolved by `workspace_owner_of` (unknown scope: refused).
     """
     if origin.is_relayed:
         names = ", ".join(p.id for p in origin.relayers)
@@ -62,7 +64,14 @@ def owner_approval_decision(origin: Origin) -> PolicyDecision:
         )
     if origin.author.kind is not PrincipalKind.OWNER:
         return PolicyDecision(allowed=False, reason=f"author {origin.author.id} is not the owner")
-    return PolicyDecision(allowed=True, reason="direct message from the owner")
+    owner_id = workspace_owner_of(scope)
+    if owner_id is None:
+        return PolicyDecision(allowed=False, reason=f"no workspace owner is known for scope {scope!r}")
+    if owner_id != origin.author.id:
+        return PolicyDecision(
+            allowed=False, reason=f"author {origin.author.id} is not the owner of the workspace for scope {scope!r}"
+        )
+    return PolicyDecision(allowed=True, reason="direct message from the workspace owner")
 
 
 def owner_grant_from_origin(
@@ -75,14 +84,16 @@ def owner_grant_from_origin(
     valid_from: datetime,
     valid_until: datetime,
     idempotency_key: str,
+    workspace_owner_of: WorkspaceOwnerOf,
     max_amount: Decimal | None = None,
     currency: str | None = None,
 ) -> Grant:
     """Build an OWNER-approved grant from a message, or raise `ApprovalRefused`.
 
-    The only sanctioned way to turn a message into an owner approval.
+    The only sanctioned way to turn a message into an owner approval; the grant is
+    bound to the workspace owner who sent it.
     """
-    decision = owner_approval_decision(origin)
+    decision = owner_approval_decision(origin, scope=scope, workspace_owner_of=workspace_owner_of)
     if not decision.allowed:
         raise ApprovalRefused(decision)
     return Grant(
@@ -98,4 +109,5 @@ def owner_grant_from_origin(
         idempotency_key=idempotency_key,
         max_amount=max_amount,
         currency=currency,
+        workspace_owner_id=origin.author.id,
     )

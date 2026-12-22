@@ -28,7 +28,7 @@ idempotency key.
 | `RoleSpec` / `Seat` | `RoleSpec`, `Seat`, `SeatKind` | a seat binds a role to a native, external or human actor |
 | `WorkItem` + `Claim` + `Receipt` | `WorkItem`, `Claim`, `Receipt`, `ClaimResult`, `WorkStore`, `InMemoryWorkStore`, `run_claimed` | claim **before** execution; one winner; lease expiry; only the holder releases; a receipt is recorded once |
 | `Grant` / `PolicyDecision` | `Grant`, `ApprovalKind`, `PolicyDecision`, `decide`, `scope_covers` | default deny; expired, out-of-scope or changed requests are not covered |
-| `Origin` | `Origin`, `owner_approval_decision`, `owner_grant_from_origin`, `ApprovalRefused` | a relayed message never becomes an owner approval |
+| `Origin` | `Origin`, `owner_approval_decision`, `owner_grant_from_origin`, `ApprovalRefused` | a relayed message never becomes an owner approval; an owner approves only inside their own workspace |
 | `MemoryRecord` + `MemoryStore` | `MemoryRecord`, `MemoryScope`, `ScopeKind`, `Provenance`, `Visibility`, `MemoryStore`, `InMemoryMemoryStore` | recall never returns a record outside the caller's scopes |
 | `EvidenceEvent` + `MetricPolicy` | `EvidenceEvent`, `EvidenceOutcome`, `MetricPolicy`, `MetricResult`, `MetricStatus` | zero samples is `unknown`, never a pass |
 | `CostEvent` + `CostSink` | `CostEvent`, `CostSink`, `InMemoryCostSink` | a duplicate cost is recorded once |
@@ -68,16 +68,16 @@ def test_file_memory_store(name, tmp_path):
 
 | Registry | Factory returns | Covers |
 |---|---|---|
-| `WORK_STORE_CHECKS` | a fresh `WorkStore` | concurrent claim wins once (real threads), lease expiry, release, duplicate receipt once, claim-before-execution, a retry never re-runs the work |
+| `WORK_STORE_CHECKS` | a fresh `WorkStore` | concurrent claim wins once (real threads), lease expiry, release, duplicate receipt once, claim-before-execution, a retry never re-runs the work, skewed or out-of-order caller clocks cannot double-win |
 | `MEMORY_STORE_CHECKS` | a fresh `MemoryStore` | out-of-scope memory never returned, private visibility, idempotent put |
 | `COST_SINK_CHECKS` | a fresh `CostSink` | duplicate cost recorded once (also under threads) |
 | `EXECUTOR_CHECKS` | an `ExecutorAdapter` | receipt matches item, claim and holder; key stable per claim |
-| `GRANT_CHECKS` | *(none)* — `decide=` | expired grant refused, out-of-scope refused, changed request not covered |
-| `ORIGIN_CHECKS` | *(none)* — `owner_grant=` | relay never becomes owner approval |
+| `GRANT_CHECKS` | *(none)* — `decide_fn=` | expired grant refused, out-of-scope refused, changed request not covered, owner grant dies when ownership changes |
+| `ORIGIN_CHECKS` | *(none)* — `owner_grant=` | relay never becomes owner approval; cross-workspace owner approval refused |
 | `METRIC_CHECKS` | *(none)* — `evaluate=` | zero samples is unknown, hard failures, duplicates counted once |
 
 Rule contracts run against the reference functions by default; call
-`GRANT_CHECKS[name](decide=my_decide)` to test your own implementation.
+`GRANT_CHECKS[name](decide_fn=my_decide)` to test your own implementation (a custom `decide` must accept the `workspace_owner_of=` keyword).
 
 An implementation's concurrency guarantee has to hold in the implementation (a unique
 constraint, a transaction, a file lock), not only in the kit: the work-store check races
@@ -95,6 +95,7 @@ not in the table above, open an issue on #167 first rather than adding it.
 pip install "./agent-core[test]"   # from the repository root
 python -m pytest agent-core/tests -q
 python scripts/check_agent_core_boundary.py
+python -m pytest scripts/test_check_agent_core_boundary.py -q
 ```
 
 Contributions are covered by the repository CLA ([CONTRIBUTING](../CONTRIBUTING.md)).

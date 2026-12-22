@@ -60,8 +60,14 @@ class Claim:
             raise ValueError("Claim.expires_at must be after Claim.leased_at")
 
     def is_live(self, now: datetime) -> bool:
+        """True until the lease expires, whatever `now` the asker's clock reports.
+
+        Deliberately ignores `leased_at`: callers' clocks are not synchronised, so a
+        caller whose `now` is slightly before this claim was made must still see it
+        as held. Treating it as dead would let a second seat win the same item.
+        """
         require_utc(now, "now")
-        return self.leased_at <= now < self.expires_at
+        return now < self.expires_at
 
 
 class ReceiptOutcome(StrEnum):
@@ -123,6 +129,8 @@ class WorkStore(Protocol):
     other seats and an expired one can be reclaimed; only the holder releases;
     an item with a SUCCEEDED receipt cannot be claimed again; a receipt needs a
     claim made by its holder; receipts and submissions are idempotent by key.
+    A claim blocks every other seat until it is released, completed or its lease
+    expires, whatever `now` each caller passes (clocks are not synchronised).
     Replaying a claim's key returns that claim only while it is still the live
     claim of an uncompleted item (flagged `replayed`); after that the key is spent.
     """

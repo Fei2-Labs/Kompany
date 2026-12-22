@@ -66,6 +66,18 @@ def check_private_memory_is_author_only(factory: MemoryStoreFactory) -> None:
           "a private record is hidden from other readers even inside its scope")
 
 
+def check_private_memory_never_leaks_across_scopes(factory: MemoryStoreFactory) -> None:
+    store = factory()
+    for n, scope in enumerate((WORKSPACE, PROJECT, OTHER_PROJECT, ROLE, AGENT)):
+        store.put(_record(f"priv{n}", scope, author="a1", visibility=Visibility.PRIVATE))
+    for n, held in enumerate((WORKSPACE, PROJECT, OTHER_PROJECT, ROLE, AGENT)):
+        found = store.recall(scopes={held}, reader_id="a1")
+        check(_ids(found) == {f"m-priv{n}"},
+              f"being the author does not widen scope: holding {held} must recall only its own records")
+    check(len(store.recall(scopes=set(), reader_id="a1")) == 0, "an author with no scopes recalls nothing, not even their own")
+    check(_ids(store.recall(scopes={PROJECT}, reader_id="a2")) == set(), "other readers see no private records")
+
+
 def check_recall_filters_orders_and_limits(factory: MemoryStoreFactory) -> None:
     store = factory()
     for n in range(5):
@@ -87,6 +99,7 @@ MEMORY_STORE_CHECKS: dict[str, Callable[[MemoryStoreFactory], None]] = {
         check_put_is_idempotent,
         check_out_of_scope_memory_is_never_returned,
         check_private_memory_is_author_only,
+        check_private_memory_never_leaks_across_scopes,
         check_recall_filters_orders_and_limits,
     )
 }

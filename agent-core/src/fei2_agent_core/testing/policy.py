@@ -19,8 +19,14 @@ Decide = Callable[..., PolicyDecision]
 OwnerGrantFromOrigin = Callable[..., Grant]
 
 OWNER = principal("owner-1", PrincipalKind.OWNER)
+OTHER_OWNER = principal("owner-2", PrincipalKind.OWNER)  # owns workspace w2, not w1
 AGENT = "agent-1"
 SCOPE = "workspace:w1/project:p1"
+
+
+def _owner_of(scope: str) -> str | None:
+    """Scope -> workspace owner, as a product would resolve it from its own data."""
+    return {"workspace:w1": "owner-1", "workspace:w2": "owner-2"}.get(scope.split("/")[0])
 
 
 def _grant(**overrides) -> Grant:
@@ -28,6 +34,7 @@ def _grant(**overrides) -> Grant:
         id="g1", principal_id=AGENT, action="spend", scope=SCOPE, valid_from=T0,
         valid_until=T0 + 24 * HOUR, approver=OWNER, approval_kind=ApprovalKind.OWNER,
         basis="msg-1", idempotency_key="g-key", max_amount=Decimal("100"), currency="USD",
+        workspace_owner_id="owner-1",
     )
     fields.update(overrides)
     return Grant(**fields)
@@ -92,7 +99,7 @@ def check_relay_never_becomes_owner_approval(
     member = principal("member-1", PrincipalKind.MEMBER)
     fields = dict(
         grant_id="g1", principal_id=AGENT, action="spend", scope=SCOPE, valid_from=T0,
-        valid_until=T0 + HOUR, idempotency_key="g-key",
+        valid_until=T0 + HOUR, idempotency_key="g-key", workspace_owner_of=_owner_of,
     )
 
     def origin(author, *relayers) -> Origin:
@@ -102,6 +109,7 @@ def check_relay_never_becomes_owner_approval(
     check(direct.approval_kind is ApprovalKind.OWNER and direct.approver == OWNER,
           "a direct message from the owner yields an owner approval")
     check(direct.basis == "msg-1", "the grant records the message it came from")
+    check(direct.workspace_owner_id == "owner-1", "the grant records the workspace owner who approved it")
     refused = {
         "owner message relayed by a bot": origin(OWNER, relay),
         "owner message relayed through two hops": origin(OWNER, member, relay),
@@ -118,6 +126,46 @@ def check_relay_never_becomes_owner_approval(
             raise AssertionError(f"{label} must never produce an owner approval")
 
 
+def check_owner_approval_is_bound_to_the_workspace(
+    owner_grant: OwnerGrantFromOrigin = owner_grant_from_origin,
+) -> None:
+    fields = dict(
+        grant_id="g1", principal_id=AGENT, action="spend", valid_from=T0, valid_until=T0 + HOUR,
+        idempotency_key="g-key", workspace_owner_of=_owner_of,
+    )
+
+    def message(author) -> Origin:
+        return Origin(message_id="msg-1", author=author, received_at=T0)
+
+    check(owner_grant(message(OTHER_OWNER), scope="workspace:w2/project:p1", **fields).approver == OTHER_OWNER,
+          "an owner can approve inside their own workspace")
+    for label, scope in (
+        ("another workspace's project", "workspace:w1/project:p1"),
+        ("another workspace's root", "workspace:w1"),
+        ("a workspace nobody owns", "workspace:w9/project:p1"),
+    ):
+        try:
+            owner_grant(message(OTHER_OWNER), scope=scope, **fields)
+        except ApprovalRefused as exc:
+            check(exc.decision.reason and not exc.decision.allowed, f"{label}: refusal needs a reason")
+        else:
+            raise AssertionError(f"the owner of workspace w2 must not approve for {label}")
+
+
+def check_owner_grant_dies_when_ownership_changes(decide_fn: Decide = decide) -> None:
+    grant = _grant()
+    check(_ask(decide_fn, [grant], workspace_owner_of=_owner_of).allowed, "the current owner's grant is honoured")
+    transferred = lambda scope: "owner-3"  # noqa: E731
+    decision = _ask(decide_fn, [grant], workspace_owner_of=transferred)
+    check(not decision.allowed and decision.reason, "an owner grant is refused once its approver no longer owns the workspace")
+    unknown = lambda scope: None  # noqa: E731
+    check(not _ask(decide_fn, [grant], workspace_owner_of=unknown).allowed, "no known owner means no owner approval")
+    delegated = _grant(approver=principal("deputy", PrincipalKind.MEMBER), approval_kind=ApprovalKind.DELEGATION,
+                       workspace_owner_id=None, basis="grant:g0")
+    check(_ask(decide_fn, [delegated], workspace_owner_of=transferred).allowed,
+          "only OWNER approvals are tied to the workspace owner; delegations stand on their own basis")
+
+
 GRANT_CHECKS: dict[str, Callable[..., None]] = {
     fn.__name__.removeprefix("check_"): fn
     for fn in (
@@ -126,8 +174,10 @@ GRANT_CHECKS: dict[str, Callable[..., None]] = {
         check_expired_grant_is_refused,
         check_out_of_scope_request_is_refused,
         check_changed_request_is_not_covered,
+        check_owner_grant_dies_when_ownership_changes,
     )
 }
 ORIGIN_CHECKS: dict[str, Callable[..., None]] = {
     "relay_never_becomes_owner_approval": check_relay_never_becomes_owner_approval,
+    "owner_approval_is_bound_to_the_workspace": check_owner_approval_is_bound_to_the_workspace,
 }
