@@ -45,7 +45,10 @@ Run these once per developer machine before the first
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo install tauri-cli --version "^2.0"
 
-# 2. Python build deps for the sidecar
+# 2. Python build deps for the sidecar. fei2-agent-core (shared core,
+#    ADR-0012) goes first: kompany depends on it and it is not on a package
+#    index yet. PyInstaller bundles it from this environment.
+python -m pip install ./agent-core
 python -m pip install -e 'kompany[api,desktop]'
 
 # 3. Platform-specific system packages

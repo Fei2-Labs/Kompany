@@ -9,6 +9,9 @@ from typing import Any, Type, TypeVar
 import yaml
 from pydantic import BaseModel
 
+from fei2_agent_core import RoleSpec
+
+from kompany.agents.role_spec import docstring_summary, role_spec_from_soul
 from kompany.llm.client import LLMClient, LLMResponse
 
 T = TypeVar("T", bound=BaseModel)
@@ -37,6 +40,22 @@ class BaseAgent(ABC):
         self.settings = settings
         self.cost_accumulated: float = 0.0
         self.soul: dict = load_soul(self.role)
+
+    @property
+    def role_spec(self) -> RoleSpec:
+        """This agent's role as the shared core's ``RoleSpec`` (ADR-0012).
+
+        Pure view over the soul and class attributes; Kompany-specific soul
+        fields (tier, personality, debate behavior, allowed tools) are not part
+        of it. Subagents have no soul YAML, so their one-line mission is the
+        first paragraph of the class docstring.
+        """
+        return role_spec_from_soul(
+            self.soul or {},
+            role=self.role,
+            title=self.display_name,
+            mission=docstring_summary(type(self)),
+        )
 
     def soul_context(self) -> str:
         """Build personality context from soul.yaml for injection into prompts."""

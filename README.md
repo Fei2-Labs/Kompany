@@ -209,6 +209,10 @@ python3 -m venv .venv
 source .venv/bin/activate   # macOS/Linux
 # .venv\Scripts\activate    # Windows
 
+# Install the shared core first (kompany depends on fei2-agent-core, which
+# lives in this repo under agent-core/ and is not on a package index yet)
+pip install ../agent-core
+
 # Install the package
 pip install -e .
 
@@ -903,6 +907,7 @@ custom_llm:
 cd kompany
 python3 -m venv .venv          # first time only
 source .venv/bin/activate
+pip install ../agent-core         # shared core (fei2-agent-core), from this checkout
 pip install -e ".[api,mcp,dev]"   # api extra is required: API tests import fastapi
 python -m pytest tests/ -v
 ```

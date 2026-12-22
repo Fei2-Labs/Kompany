@@ -19,11 +19,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      # kompany depends on fei2-agent-core (ADR-0012). It is not published yet, so
+      # install it from this checkout first; the wheel directory below lets the
+      # release-compat tests, which pip-install a built kompany wheel into a
+      # scratch venv, resolve it the same way.
       - name: Install
-        working-directory: kompany
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[api,mcp,dev]"
+          pip install ./agent-core
+          pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/agent-core-wheels" ./agent-core
+          echo "PIP_FIND_LINKS=$RUNNER_TEMP/agent-core-wheels" >> "$GITHUB_ENV"
+          pip install -e "./kompany[api,mcp,dev]"
       - name: Run tests
         working-directory: kompany
         run: python -m pytest tests/ -q

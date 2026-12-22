@@ -8,6 +8,10 @@
 #
 # Requires:
 #   * Python 3.11+ with the project installed in the current venv
+#   * `pip install ../agent-core` BEFORE `pip install '.[api,desktop]'`:
+#     kompany depends on fei2-agent-core (ADR-0012), which is not on a package
+#     index yet. PyInstaller follows kompany's imports into it, so installing
+#     it in the build env is what bundles it.
 #   * `pip install '.[api,desktop]'` (pyinstaller + uvicorn + fastapi)
 #
 # Notes:
@@ -70,6 +74,12 @@ echo "    output: ${DIST_ROOT}/${BINARY_NAME}/"
 if ! python -c "import PyInstaller" >/dev/null 2>&1; then
   echo "error: PyInstaller is not installed in the current Python env." >&2
   echo "       Install with: pip install '.[api,desktop]'" >&2
+  exit 2
+fi
+
+if ! python -c "import fei2_agent_core" >/dev/null 2>&1; then
+  echo "error: fei2-agent-core is not installed in the current Python env." >&2
+  echo "       Install with: pip install ../agent-core   (before '.[api,desktop]')" >&2
   exit 2
 fi
 
