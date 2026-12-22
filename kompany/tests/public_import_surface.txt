@@ -1,0 +1,118 @@
+# Public import-surface snapshot (guards downstream code: plugin packages, kompany-pro).
+#
+# Consumed by tests/test_public_import_surface.py. One entry per line:
+#
+#   [section]              starts a section
+#   <module>:<name>        `from <module> import <name>` must work
+#                          (<name> may also be a submodule of <module>)
+#   <module>               `import <module>` must work
+#   <free text>            entry-point group / discover() kind, per section
+#
+# Removing or renaming anything listed here breaks installed plugins. Do not
+# edit this file to make the test pass: keep the old path importable (shim /
+# re-export) and add the new one. Only drop an entry together with a
+# coordinated plugin release and a plugin-contract major bump (ADR-0002).
+# New entries are welcome; they only ever tighten the guard.
+#
+# Provenance:
+#   [plugin-api], [entry-point-groups], [discover-kinds]
+#       kompany/src/kompany/plugins/__init__.py (__all__, ENTRY_POINT_GROUPS),
+#       plugins/contract.py, plugins/loader.py, docs/context/plugin-contract.md
+#   [kompany-pro]
+#       every `kompany` import (top-level and function-local) and every
+#       "kompany.*" patch-target string found with an AST scan of src/ and
+#       tests/ in Fei2-Labs/kompany-pro @ 368cc2c (chore: bump Kompany Pro to
+#       0.1.9). Names with a leading underscore are private but relied on
+#       by Pro; they are listed so a rename needs a shim too.
+
+[plugin-api]
+kompany.plugins:__contract_version__
+kompany.plugins:ENTRY_POINT_GROUPS
+kompany.plugins:AgentSoul
+kompany.plugins:AutonomyTier
+kompany.plugins:BooleanQuestion
+kompany.plugins:ChoiceQuestion
+kompany.plugins:CostEstimate
+kompany.plugins:Integration
+kompany.plugins:Judgment
+kompany.plugins:JudgmentProvider
+kompany.plugins:OutwardExecutor
+kompany.plugins:Question
+kompany.plugins:ScoreQuestion
+kompany.plugins:SideEffect
+kompany.plugins:Template
+kompany.plugins:Tool
+kompany.plugins:ToolContext
+kompany.plugins:Workflow
+kompany.plugins:discover
+kompany.plugins:registered
+kompany.plugins:contract
+kompany.plugins:loader
+kompany.plugins.contract:AgentSoul
+kompany.plugins.contract:AutonomyTier
+kompany.plugins.contract:BooleanQuestion
+kompany.plugins.contract:ChoiceQuestion
+kompany.plugins.contract:CostEstimate
+kompany.plugins.contract:Integration
+kompany.plugins.contract:Judgment
+kompany.plugins.contract:JudgmentProvider
+kompany.plugins.contract:OutwardExecutor
+kompany.plugins.contract:Question
+kompany.plugins.contract:ScoreQuestion
+kompany.plugins.contract:SideEffect
+kompany.plugins.contract:Template
+kompany.plugins.contract:Tool
+kompany.plugins.contract:ToolContext
+kompany.plugins.contract:Workflow
+kompany.plugins.loader:discover
+kompany.plugins.loader:registered
+
+# Entry-point groups a plugin package declares under [project.entry-points."<group>"].
+# Each must stay in ENTRY_POINT_GROUPS and must still be scanned by discover().
+[entry-point-groups]
+kompany.workflows
+kompany.souls
+kompany.integrations
+kompany.templates
+kompany.tools
+kompany.outward
+kompany.judgment
+
+# Keys of the dict returned by discover(); plugins and their tests index it.
+[discover-kinds]
+workflow
+soul
+integration
+template
+tool
+outward_executor
+judgment
+
+[kompany-pro]
+kompany.channels.outbox:OutboxStore
+kompany.channels.outbox:enqueue_outward
+kompany.core.engine:KompanyEngine
+kompany.core.event_hub:get_event_hub
+kompany.core.harness.env_scrub:scrubbed_env
+kompany.core.step_executor:ExecutorContext
+kompany.core.step_executor:default_step_executor
+kompany.core.tool_actions:build_tool_context
+kompany.core.tool_actions:execute_approved_tool_action
+kompany.core.workflow_runner:WorkflowRunner
+kompany.integrations:browser
+kompany.integrations.browser:BrowserEngageInput
+kompany.integrations.browser:BrowserEngageOutput
+kompany.integrations.browser:BrowserEngageTool
+kompany.integrations.browser:BrowserFeedTool
+kompany.integrations.browser:BrowserIntegration
+kompany.integrations.browser:BrowserMetricsTool
+kompany.integrations.browser:BrowserPostTool
+kompany.integrations.browser:_map_exit_status
+kompany.integrations.browser:_run_script
+kompany.state.artifacts:changed_json_paths
+kompany.state.documents:DocumentImmutable
+kompany.state.documents:DocumentStatus
+kompany.state.models:ApprovalRequest
+kompany.state.models:ApprovalStatus
+kompany.state.models:Decision
+kompany.state.models:_short_id
