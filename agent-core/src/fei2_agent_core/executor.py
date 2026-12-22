@@ -71,13 +71,15 @@ def run_claimed(
 ) -> Receipt | None:
     """Claim `item` for `seat`, and only if that succeeds, execute and record the receipt.
 
-    Returns None when the claim was lost, in which case the adapter is never called.
-    If the adapter raises, the claim is left to expire so the item can be reclaimed.
+    Returns None, without calling the adapter, when the claim was lost or the call
+    is only a replay of an earlier claim (a retry with the same key never runs the
+    work a second time; the lease is what recovers a run that died). If the adapter
+    raises, the claim is left to expire so the item can be reclaimed with a new key.
     """
     if adapter.kind is not seat.kind:
         raise ValueError(f"a {adapter.kind} adapter cannot run a {seat.kind} seat")
     result = store.claim(item.id, seat, now=now, lease=lease, idempotency_key=idempotency_key)
-    if result.claim is None:
+    if result.claim is None or result.replayed:
         return None
     receipt = adapter.execute(item, result.claim)
     store.record_receipt(receipt)

@@ -68,7 +68,7 @@ def test_file_memory_store(name, tmp_path):
 
 | Registry | Factory returns | Covers |
 |---|---|---|
-| `WORK_STORE_CHECKS` | a fresh `WorkStore` | concurrent claim wins once (real threads), lease expiry, release, duplicate receipt once, claim-before-execution |
+| `WORK_STORE_CHECKS` | a fresh `WorkStore` | concurrent claim wins once (real threads), lease expiry, release, duplicate receipt once, claim-before-execution, a retry never re-runs the work |
 | `MEMORY_STORE_CHECKS` | a fresh `MemoryStore` | out-of-scope memory never returned, private visibility, idempotent put |
 | `COST_SINK_CHECKS` | a fresh `CostSink` | duplicate cost recorded once (also under threads) |
 | `EXECUTOR_CHECKS` | an `ExecutorAdapter` | receipt matches item, claim and holder; key stable per claim |

@@ -85,6 +85,49 @@ def check_same_idempotency_key_replays_the_claim(factory: WorkStoreFactory) -> N
     check(not stolen.won, "another seat cannot reuse a claim's idempotency key")
 
 
+def check_spent_idempotency_key_cannot_replay(factory: WorkStoreFactory) -> None:
+    store = factory()
+    store.submit(work_item("w1"))
+    store.submit(work_item("w2"))
+    store.claim("w1", seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    expired = store.claim("w1", seat("s1"), now=T0 + HOUR, lease=HOUR, idempotency_key="k1")
+    check(not expired.won, "replaying a key after its lease expired must not hand back the dead claim")
+    check(store.claim("w1", seat("s2"), now=T0 + HOUR, lease=HOUR, idempotency_key="k2").won,
+          "another seat takes the item once the lease has expired")
+    check(not store.claim("w1", seat("s1"), now=T0 + HOUR, lease=HOUR, idempotency_key="k1").won,
+          "a superseded claim cannot be replayed while another seat holds the item")
+    done = store.claim("w2", seat("s1"), now=T0, lease=HOUR, idempotency_key="k3").claim
+    store.record_receipt(_receipt(done))
+    check(not store.claim("w2", seat("s1"), now=T0, lease=HOUR, idempotency_key="k3").won,
+          "replaying the claim of a completed item must not win")
+
+
+def check_replayed_claim_is_flagged(factory: WorkStoreFactory) -> None:
+    store = factory()
+    store.submit(work_item())
+    first = store.claim("w1", seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    again = store.claim("w1", seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    check(not first.replayed and again.replayed, "only the second attempt is a replay")
+
+
+def check_retry_never_executes_twice(factory: WorkStoreFactory) -> None:
+    store = factory()
+    item = work_item()
+    store.submit(item)
+    executor = InMemoryExecutor()
+    first = run_claimed(store, executor, item, seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    retry = run_claimed(store, executor, item, seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    check(first is not None and retry is None, "a retry with the same key must not run the work again")
+    check(executor.calls == 1, "the work executed exactly once")
+    # also when the first run is still in progress: replay of a live, uncompleted claim
+    store2 = factory()
+    store2.submit(item)
+    store2.claim("w1", seat("s1"), now=T0, lease=HOUR, idempotency_key="k1")
+    again = InMemoryExecutor()
+    check(run_claimed(store2, again, item, seat("s1"), now=T0, lease=HOUR, idempotency_key="k1") is None
+          and again.calls == 0, "a retry while the first attempt may still be running must not execute")
+
+
 def check_live_lease_blocks_other_seats(factory: WorkStoreFactory) -> None:
     store = factory()
     store.submit(work_item())
@@ -202,6 +245,9 @@ WORK_STORE_CHECKS: dict[str, Callable[[WorkStoreFactory], None]] = {
         check_unknown_work_item_cannot_be_claimed,
         check_concurrent_claim_wins_once,
         check_same_idempotency_key_replays_the_claim,
+        check_spent_idempotency_key_cannot_replay,
+        check_replayed_claim_is_flagged,
+        check_retry_never_executes_twice,
         check_live_lease_blocks_other_seats,
         check_expired_lease_can_be_reclaimed,
         check_only_the_holder_can_release,

@@ -52,6 +52,16 @@ class IgnoresExpiry(InMemoryWorkStore):
         return self._claims.get(claim_id) if claim_id else None
 
 
+class ReplaysSpentClaims(InMemoryWorkStore):
+    """Hands back the original claim for a known key without checking it is still live."""
+
+    def claim(self, work_item_id, holder, *, now, lease, idempotency_key):
+        previous = self._claim_keys.get(idempotency_key)
+        if previous is not None:
+            return ClaimResult(claim=previous, reason="replayed")
+        return super().claim(work_item_id, holder, now=now, lease=lease, idempotency_key=idempotency_key)
+
+
 class LeakyMemory(InMemoryMemoryStore):
     def recall(self, *, scopes, reader_id, text="", limit=20):
         return tuple(self._records.values())
@@ -78,6 +88,11 @@ def test_duplicate_receipts_are_caught():
 
 def test_leases_that_never_expire_are_caught():
     _fails(WORK_STORE_CHECKS["expired_lease_can_be_reclaimed"], IgnoresExpiry)
+
+
+def test_replaying_a_spent_claim_is_caught():
+    _fails(WORK_STORE_CHECKS["spent_idempotency_key_cannot_replay"], ReplaysSpentClaims)
+    _fails(WORK_STORE_CHECKS["retry_never_executes_twice"], ReplaysSpentClaims)
 
 
 def test_scope_leak_is_caught():

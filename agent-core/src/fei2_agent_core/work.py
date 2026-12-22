@@ -96,10 +96,15 @@ class Receipt:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClaimResult:
-    """Outcome of a claim attempt: `claim` is set exactly when the caller won."""
+    """Outcome of a claim attempt: `claim` is set exactly when the caller won.
+
+    `replayed` is True when the win is an idempotent replay of an earlier claim
+    (same key, same seat, still live) rather than newly acquired execution rights.
+    """
 
     claim: Claim | None
     reason: str
+    replayed: bool = False
 
     @property
     def won(self) -> bool:
@@ -118,6 +123,8 @@ class WorkStore(Protocol):
     other seats and an expired one can be reclaimed; only the holder releases;
     an item with a SUCCEEDED receipt cannot be claimed again; a receipt needs a
     claim made by its holder; receipts and submissions are idempotent by key.
+    Replaying a claim's key returns that claim only while it is still the live
+    claim of an uncompleted item (flagged `replayed`); after that the key is spent.
     """
 
     def submit(self, item: WorkItem) -> bool:
@@ -166,11 +173,6 @@ class InMemoryWorkStore:
         if lease <= timedelta(0):
             raise ValueError("lease must be positive")
         with self._lock:
-            previous = self._claim_keys.get(idempotency_key)
-            if previous is not None:
-                if previous.work_item_id == work_item_id and previous.holder.id == holder.id:
-                    return ClaimResult(claim=previous, reason="replayed")
-                return ClaimResult(claim=None, reason="idempotency key belongs to another claim")
             if work_item_id not in self._items:
                 return ClaimResult(claim=None, reason="unknown work item")
             if any(
@@ -178,6 +180,13 @@ class InMemoryWorkStore:
                 for r in self._receipts.values()
             ):
                 return ClaimResult(claim=None, reason="work item already completed")
+            previous = self._claim_keys.get(idempotency_key)
+            if previous is not None:
+                if previous.work_item_id != work_item_id or previous.holder.id != holder.id:
+                    return ClaimResult(claim=None, reason="idempotency key belongs to another claim")
+                if self._live_claim(work_item_id, now) != previous:
+                    return ClaimResult(claim=None, reason="claim is no longer live; use a new idempotency key")
+                return ClaimResult(claim=previous, reason="replayed", replayed=True)
             current = self._live_claim(work_item_id, now)
             if current is not None:
                 return ClaimResult(claim=None, reason=f"held by seat {current.holder.id}")
