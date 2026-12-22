@@ -92,6 +92,7 @@ include = [
     "src/kompany/web_ui/**/*.ttf",
     "src/kompany/board_ui/dist/**/*",
     "tests/**/*.py",
+    "tests/public_import_surface.txt",
     "README.md",
     "pyproject.toml",
 ]
