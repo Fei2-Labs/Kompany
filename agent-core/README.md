@@ -16,8 +16,9 @@ role under **the same rules**, and each rule is built, fixed and secured once.
 pip install fei2-agent-core
 ```
 
-Python 3.11+, no runtime dependencies. Status: **alpha (0.1.x)** — the API may still
-change between minor versions until 1.0; pin `fei2-agent-core>=0.1,<0.2`.
+Python 3.11+, no runtime dependencies. Status: **alpha (0.2.x)** — the API may still
+change between minor versions until 1.0; pin `fei2-agent-core>=0.2,<0.3`.
+Kompany depends on it (ADR-0012, phase 3); Keel adopts it in phase 4.
 
 ## What is in the package
 
@@ -37,14 +38,55 @@ idempotency key.
 | `MemoryRecord` + `MemoryStore` | `MemoryRecord`, `MemoryScope`, `ScopeKind`, `Provenance`, `Visibility`, `MemoryStore`, `InMemoryMemoryStore` | recall never returns a record outside the caller's scopes |
 | `EvidenceEvent` + `MetricPolicy` | `EvidenceEvent`, `EvidenceOutcome`, `MetricPolicy`, `MetricResult`, `MetricStatus` | zero samples is `unknown`, never a pass |
 | `CostEvent` + `CostSink` | `CostEvent`, `CostSink`, `InMemoryCostSink` | a duplicate cost is recorded once |
-| `ExecutorAdapter` | `ExecutorAdapter`, `InMemoryExecutor` | receipts are attributed to the claim and keyed by it |
+| `ExecutorAdapter` | `ExecutorAdapter`, `InMemoryExecutor`, `CliHarnessExecutor` | receipts are attributed to the claim and keyed by it |
 
-The concept list is the one in ADR-0012, and nothing else.
+The concept list is the one in ADR-0012, and nothing else. `fei2_agent_core.harness` (below) is
+the CLI-harness half of `ExecutorAdapter`, not a new concept.
+
+## CLI harness runners
+
+`fei2_agent_core.harness` drives the Claude Code, Codex and opencode CLIs as headless
+agent sessions: spawn the CLI in its own process group inside a workspace, stream its JSONL
+events as normalized `HarnessEvent`s, enforce a wall-clock timeout and an external budget
+cap, and return a `HarnessResult` (final text, session id for resume, files changed, tokens,
+cost, permission denials). Standard library only; the CLIs themselves are the user's to install.
+
+```python
+from fei2_agent_core.harness import ClaudeCodeRunner, HarnessCaps
+
+result = ClaudeCodeRunner(model="sonnet").start(
+    "Fix the failing test", workspace, HarnessCaps(budget_cap_usd=2.0, max_turns=30)
+)
+```
+
+| Names | What |
+|---|---|
+| `HarnessRunner`, `HarnessCaps`, `HarnessEvent`, `HarnessResult`, `HandoffBrief` | the protocol and its frozen, keyword-only dataclasses (`HarnessEvent.kind` is validated) |
+| `ClaudeCodeRunner`, `CodexRunner`, `OpencodeRunner` | the three vehicles; `resume(session_id, …)` continues a session |
+| `BudgetMeter`, `RunAbort` | external budget enforcement; the consumer's kill switch (raise it from `on_event`) |
+| `protect_root`, `assert_workspace_safe` | the host registers source trees a harness session must never target (process-wide); every runner enforces it |
+| `git_files_changed`, `snapshot_changes`, `changes_since` | diff evidence: what *this* run touched |
+| `CliHarnessExecutor` | an `ExecutorAdapter` that runs a runner for a claimed `WorkItem` and returns a `Receipt` |
+
+Things the host supplies, because the core has no product knowledge: **pricing**
+(`CodexRunner(model, cost_estimator=…)` — codex reports tokens, never USD, and a silent zero
+would disable the budget cap, so the estimator is required) and **protected roots**
+(`protect_root(path)`; the core protects nothing by default). **Cost booking stays with the
+host:** a runner only *reports* cost on its `HarnessResult` (`cost_usd`, `cost_is_estimate`);
+`CliHarnessExecutor(on_result=…)` hands that result to the host, which books it through its own
+ledger. The receipt carries no cost.
+
+`CliHarnessExecutor` maps `exit_status == "success"` to a SUCCEEDED receipt (detail: the final
+text); any other status, or a runner that raises (missing binary, refused workspace), to a FAILED
+receipt so the item can be claimed again. Its `kind` is `SeatKind.NATIVE` by default (the product
+launches the CLI itself); pass `SeatKind.EXTERNAL` when the CLI stands in for a third-party agent.
 
 ## What stays in the products
 
-**Kompany:** ticker, `ProjectRunner`, harness executor, `engine_parts`, ledger, revenue
-projects, debates, soul content, SQLite schema.
+**Kompany:** ticker, `ProjectRunner`, harness executor (`harness_execution`: caps,
+selection, outcome mapping, cost booking), the native runner and its tools, `engine_parts`,
+ledger, revenue projects, debates, soul content, SQLite schema. Its CLI runners moved here
+in 0.2.0; the old `kompany.core.harness.*` paths remain as import shims.
 
 **Keel:** PM tools, artifacts, project templates, memory-layer content and SOPs.
 

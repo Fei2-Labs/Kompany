@@ -20,10 +20,11 @@ dependencies = [
     "pyyaml>=6.0",
     "cryptography>=50.0",
     "keyring>=25.0",
-    # Shared agent core (ADR-0012), published on PyPI (first release 0.1.0). Until
+    # Shared agent core (ADR-0012), published on PyPI. 0.2.0 adds the CLI harness
+    # runners (fei2_agent_core.harness), which Kompany imports through shims. Until
     # that release exists, install it from ../agent-core first (see CONTRIBUTING).
     # Pre-1.0, so the range stops at the next minor, like the plugin pins.
-    "fei2-agent-core>=0.1,<0.2",
+    "fei2-agent-core>=0.2,<0.3",
 ]
 
 [project.optional-dependencies]

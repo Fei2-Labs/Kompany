@@ -24,6 +24,9 @@
 #       tests/ in Fei2-Labs/kompany-pro @ 368cc2c (chore: bump Kompany Pro to
 #       0.1.9). Names with a leading underscore are private but relied on
 #       by Pro; they are listed so a rename needs a shim too.
+#       Also listed here: the `kompany.core.harness.*` paths whose code moved to
+#       fei2-agent-core 0.2 (ADR-0012, #167 phase 3.2), each kept importable as a
+#       shim. Kompany itself relies on them; Pro may too.
 
 [plugin-api]
 kompany.plugins:__contract_version__
@@ -116,3 +119,39 @@ kompany.state.models:ApprovalRequest
 kompany.state.models:ApprovalStatus
 kompany.state.models:Decision
 kompany.state.models:_short_id
+
+# Harness paths moved to fei2-agent-core 0.2 (shims; ADR-0012).
+kompany.core.harness:BudgetMeter
+kompany.core.harness:ClaudeCodeRunner
+kompany.core.harness:CodexRunner
+kompany.core.harness:OpencodeRunner
+kompany.core.harness:RunAbort
+kompany.core.harness:HarnessCaps
+kompany.core.harness:HarnessEvent
+kompany.core.harness:HarnessResult
+kompany.core.harness:HarnessRunner
+kompany.core.harness:HandoffBrief
+kompany.core.harness:assert_workspace_safe
+kompany.core.harness.budget:BudgetMeter
+kompany.core.harness.claude_code_runner:ClaudeCodeRunner
+kompany.core.harness.codex_runner:CodexRunner
+kompany.core.harness.codex_runner:estimate_turn_cost
+kompany.core.harness.opencode_runner:OpencodeRunner
+kompany.core.harness.opencode_runner:RESTRICTIVE_PERMISSION
+kompany.core.harness.protocol:HarnessCaps
+kompany.core.harness.protocol:HarnessEvent
+kompany.core.harness.protocol:HarnessResult
+kompany.core.harness.protocol:HarnessRunner
+kompany.core.harness.protocol:HandoffBrief
+kompany.core.harness.runner_utils:DEFAULT_TIMEOUT_SECONDS
+kompany.core.harness.runner_utils:RunAbort
+kompany.core.harness.runner_utils:emit_event
+kompany.core.harness.runner_utils:run_streaming
+kompany.core.harness.runner_utils:scrubbed_env
+kompany.core.harness.safety:assert_workspace_safe
+kompany.core.harness.safety:kompany_source_root
+kompany.core.harness.workspace:changes_since
+kompany.core.harness.workspace:ensure_workspace
+kompany.core.harness.workspace:git_files_changed
+kompany.core.harness.workspace:is_runner_artifact
+kompany.core.harness.workspace:snapshot_changes
