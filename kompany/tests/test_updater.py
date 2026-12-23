@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kompany.core.agent_tools.net_guard import BlockedURL
 from kompany.core.engine import KompanyEngine
 from kompany.core.updater import feed, install, pipeline
 from kompany.core.updater.state import load_state, save_state
@@ -82,6 +83,16 @@ def fake_run_factory(report_version="0.1.6", fail_pip=False):
     return run, calls
 
 
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    """Resolve only the hosts FakeGitHub serves, to a public address: no test may touch real DNS.
+
+    Unknown hosts resolve to nothing, so the SSRF guard blocks them loudly.
+    """
+    monkeypatch.setattr("kompany.core.agent_tools.net_guard._resolve",
+                        lambda host: ["140.82.112.5"] if host == "api.github.com" else [])
+
+
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path / "data"))
@@ -118,6 +129,14 @@ def test_feed_latest_and_download_verifies_sha(tmp_path):
     with pytest.raises(feed.FeedError, match="allowlisted"):
         feed.latest_release("evil", fetch=gh)
     assert feed.parse_version("v0.1.6") > feed.parse_version("0.1.5") and feed.parse_version("0.2.0+local") == (0, 2, 0)
+
+
+def test_feed_still_blocks_a_non_public_resolution(monkeypatch):
+    gh = FakeGitHub()
+    monkeypatch.setattr("kompany.core.agent_tools.net_guard._resolve", lambda host: ["127.0.0.2"])
+    with pytest.raises(BlockedURL, match="non-public address 127.0.0.2"):
+        feed.latest_release("kompany", fetch=gh)
+    assert gh.calls == []
 
 
 def test_attestation_skipped_without_gh(tmp_path, monkeypatch):

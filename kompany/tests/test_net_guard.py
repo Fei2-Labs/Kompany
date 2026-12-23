@@ -36,6 +36,18 @@ def test_dns_to_private_is_blocked():
         check_url("https://nx.example", resolver=_resolver({}))
 
 
+def test_non_public_resolution_message_names_the_address():
+    with pytest.raises(BlockedURL, match=r"host 'rebind\.example' resolves to non-public address 127\.0\.0\.2") as exc:
+        check_url("https://rebind.example", resolver=_resolver({"rebind.example": ["127.0.0.2"]}))
+    assert "unparsable" not in str(exc.value)
+
+
+def test_unparsable_resolution_message_is_distinct():
+    with pytest.raises(BlockedURL, match=r"host 'weird\.example' resolved to an unparsable address 'not-an-ip'") as exc:
+        check_url("https://weird.example", resolver=_resolver({"weird.example": ["not-an-ip"]}))
+    assert "non-public" not in str(exc.value)
+
+
 def test_fetch_with_guard_rechecks_every_redirect(monkeypatch):
     monkeypatch.setattr("kompany.core.agent_tools.net_guard._resolve", lambda h: ["93.184.216.34"])
     hops = iter([
