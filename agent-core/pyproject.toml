@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fei2-agent-core"
-version = "0.3.0"
-description = "Shared agent-harness contracts: roles, work claims, grants, memory, evidence, cost, executor adapters and LLM providers"
+version = "0.4.0"
+description = "Shared agent-harness contracts: roles, work claims, grants, approval policy, tool context, memory, evidence, cost, executor adapters and LLM providers"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

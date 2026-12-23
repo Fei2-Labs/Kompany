@@ -291,7 +291,7 @@ def test_judgment_abc_is_part_of_the_plugin_contract():
 
     assert ExportedProvider is JudgmentProvider
     assert "kompany.judgment" in ENTRY_POINT_GROUPS
-    assert __contract_version__ == "1.3.0"
+    assert __contract_version__ == "1.4.0"
 
 
 def test_loader_knows_the_judgment_kind():

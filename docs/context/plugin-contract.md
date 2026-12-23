@@ -1,6 +1,6 @@
 # Plugin Contract
 
-Status: v1.3.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
+Status: v1.4.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
 
 The plugin contract is the stable Core↔Pro integration surface, defined in `kompany.plugins.*`. Pro / community packages register contributions via Python entry points and pin a Core version range in their `pyproject.toml`.
 
@@ -109,6 +109,16 @@ Three rules a provider author must know:
 - **A judgment observes; it never acts.** Implementations must be side-effect free with respect to company state, and should answer all questions in one round trip (questions in one call are independent and cannot see each other's answers).
 
 The seam was landed ahead of any provider so the surface is public API before the OSS announcement, and initially had no consumer. As of 2026-09-25 it has exactly one: the founder-tunable auto-approve check (`core/engine_parts/surfaces.py::_auto_approve_eligible`, via `core/approval_judgment.py`) consults it to (only) turn an already-eligible auto-approve into a hold — see [ADR-0011](../adr/0011-approval-routing-first-judgment-consumer.md). A test (`test_only_the_signed_off_consumer_imports_the_seam`) allow-lists that one consumer by name; wiring a second is a separate, founder-signed decision the same way this one was.
+
+## 1.4.0 additions (additive, 2026-12-23)
+
+| Surface | Addition | Purpose |
+|---|---|---|
+| `kompany.plugins.core_context.as_core_context(ctx)` | returns the shared core's generic `fei2_agent_core.ToolContext` (a `BasicToolContext`) for a plugin `ToolContext`: `run_id`, `workspace_id` (= `company_id`), `project_id`, and `cost_sink` / `memory` = `None`, `grants` = `()` | A tool written against the core's context (ADR-0012, phase 3 step 4) can be given one from a Kompany `ToolContext`. Kompany books spend through its own ledger and does not yet expose core-typed cost, memory or grant seams, so those read as absent; tools must tolerate that, as with every optional `ToolContext` seam. |
+
+**`ToolContext` itself is unchanged.** Not a field, property or method is added: its class namespace is exactly 1.1.0's, so the import path, every field's name, type and default, the positional constructor order, `dataclasses.fields()`, `isinstance`, instance attribute assignment and plugin subclasses (including subclasses that declare a field named `grants`, `memory`, `cost_sink` or `workspace_id`, with or without a `default_factory`) all behave as before. Nothing is removed or renamed, and no plugin needs to change.
+
+Why an adapter and not the class: a dataclass base would put its fields before `run_id` and change positional construction and `fields()` order; and read-only properties on the class (the first attempt) broke plugins — a subclass with a `default_factory` field of the same name hit the inherited property, and `ctx.memory = store` raised `AttributeError`. A free function leaves the plugin class's namespace alone.
 
 ## Workspace artifacts — the evolution lane (2026-09-07)
 

@@ -2,6 +2,20 @@
 
 from __future__ import annotations
 
+from fei2_agent_core import ApprovalThresholds, RiskTier, decide_approval
+
+# Kompany's names for the core's risk tiers (ADR-0012). "master" is the founder
+# deciding before anything happens; "ceo" proceeds on its own and the founder is
+# told afterwards ("notify-after" in decision-governance). An unknown tier
+# is treated as the most conservative one.
+_APPROVAL_TIERS = {
+    "auto": RiskTier.AUTO,
+    "ceo": RiskTier.NOTIFY_AFTER,
+    "master": RiskTier.APPROVE_BEFORE,
+}
+# Tool autonomy tiers (plugins.contract.AutonomyTier): only "auto" runs inline.
+_TOOL_TIERS = {"auto": RiskTier.AUTO}
+
 
 class AutonomyGate:
     """Checks whether a directive needs Master approval."""
@@ -14,15 +28,14 @@ class AutonomyGate:
 
     def check(self, approval_tier: str, estimated_cost: float | None) -> bool:
         """Return True if the action can proceed without Master approval."""
-        if approval_tier == "master":
-            return False
-        if approval_tier == "auto":
-            cost = estimated_cost or 0
-            return cost <= self.thresholds["auto"]
-        if approval_tier == "ceo":
-            cost = estimated_cost or 0
-            return cost <= self.thresholds["ceo"]
-        return False
+        tier = _APPROVAL_TIERS.get(approval_tier, RiskTier.APPROVE_BEFORE)
+        thresholds = ApprovalThresholds(
+            auto_max_cost=self.thresholds["auto"],
+            notify_max_cost=self.thresholds["ceo"],
+        )
+        return decide_approval(
+            tier, estimated_cost=estimated_cost, thresholds=thresholds
+        ).allowed
 
     def check_tool(
         self,
@@ -38,13 +51,22 @@ class AutonomyGate:
         real cost NEVER auto-executes — ``configured_auto`` (e.g. a
         tool_authorization policy set to auto) cannot override it.
         """
-        if side_effect == "spend" or (estimated_cost_usd or 0.0) > 0:
-            return False  # no auto-pay, ever
-        if side_effect != "read":
-            # v1: side-effecting tools always go through the approval
-            # queue. Founder-tunable auto-approve rules come later (#4).
-            return False
-        return autonomy_tier == "auto"
+        paid = side_effect == "spend" or (estimated_cost_usd or 0.0) > 0
+        # v1: side-effecting tools always go through the approval queue.
+        # Founder-tunable auto-approve rules come later (#4).
+        tier = (
+            _TOOL_TIERS.get(autonomy_tier, RiskTier.APPROVE_BEFORE)
+            if side_effect == "read"
+            else RiskTier.APPROVE_BEFORE
+        )
+        # A tool's cost is already ruled out above (``paid``), so the tier's
+        # cost limit never applies here.
+        return decide_approval(
+            tier,
+            estimated_cost=0,
+            thresholds=ApprovalThresholds(auto_max_cost=0, notify_max_cost=0),
+            paid=paid,
+        ).allowed
 
     def check_rules(
         self,

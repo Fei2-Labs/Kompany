@@ -10,7 +10,7 @@
 #   * Python 3.11+ with the project installed in the current venv
 #   * `pip install ../agent-core` BEFORE `pip install '.[api,desktop]'`:
 #     kompany depends on fei2-agent-core (ADR-0012), which is published on PyPI
-#     (>=0.3; the checkout is the dev source). Kompany's harness runners and LLM
+#     (>=0.4; the checkout is the dev source). Kompany's harness runners and LLM
 #     providers live in it and are reached through import shims, so the bundle
 #     needs the whole package: `--collect-all fei2_agent_core` below. The core
 #     imports its model SDKs (anthropic, openai) lazily inside the provider that
