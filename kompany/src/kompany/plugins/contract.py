@@ -12,7 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel
 
@@ -32,8 +32,6 @@ from kompany.core.judgment import (  # noqa: F401 — contract re-export
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from fei2_agent_core import CostSink, Grant, MemoryStore
 
 
 # ---------------------------------------------------------------------------
@@ -103,13 +101,6 @@ class ToolContext:
     audit events, propagate the active run id, look up credentials by
     Integration id. Concrete attribute set is intentionally narrow — add
     fields here when a new contract minor bumps.
-
-    Contract 1.4.0: this class satisfies the shared core's generic
-    ``fei2_agent_core.ToolContext`` protocol *structurally* (ADR-0012), through
-    the read-only properties at the end of the class — not by inheriting from
-    it. The fields, their order, their defaults and the constructor are exactly
-    what 1.1.0 shipped; a dataclass base class would have put its fields first
-    and changed positional construction and ``dataclasses.fields()``.
     """
 
     run_id: str
@@ -135,28 +126,6 @@ class ToolContext:
     """Append-only decision journal."""
     events: Any = None  # kompany.core.event_hub.EventHub
     """Process-local pub/sub for live UI feeds (``publish(type, payload)``)."""
-
-    # --- contract 1.4.0 additions: read-only views, not fields. They map this
-    # context onto the core's generic ``ToolContext`` so a core-aware tool can
-    # run here. Kompany books spend through its own ledger and does not yet
-    # expose core-typed cost, memory or grant seams, so those read as "absent",
-    # which core-aware tools must already tolerate. ---
-    @property
-    def workspace_id(self) -> str | None:
-        """The core's name for ``company_id``."""
-        return self.company_id
-
-    @property
-    def cost_sink(self) -> CostSink | None:
-        return None
-
-    @property
-    def memory(self) -> MemoryStore | None:
-        return None
-
-    @property
-    def grants(self) -> Sequence[Grant]:
-        return ()
 
 
 # ---------------------------------------------------------------------------

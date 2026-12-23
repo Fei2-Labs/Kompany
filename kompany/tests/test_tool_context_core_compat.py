@@ -1,7 +1,8 @@
-"""The plugin ``ToolContext`` stays exactly as 1.1.0 shipped it and also satisfies the core's.
+"""The plugin ``ToolContext`` stays exactly as 1.1.0 shipped it; the core view is built beside it.
 
 ADR-0012 phase 3 step 4 (contract 1.4.0). Plugins construct, subclass and read this
-dataclass; the structural link to ``fei2_agent_core.ToolContext`` must not change any of it.
+dataclass and may use any attribute name on it, so nothing may be added to its
+namespace — ``as_core_context`` gives the core's ``ToolContext`` without touching it.
 """
 
 from __future__ import annotations
@@ -9,12 +10,14 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from fei2_agent_core import BasicToolContext
 from fei2_agent_core import ToolContext as CoreToolContext
 from fei2_agent_core.testing import TOOL_CONTEXT_CHECKS
 
 import kompany.plugins
 import kompany.plugins.contract
 from kompany.plugins import ToolContext
+from kompany.plugins.core_context import as_core_context
 
 # (name, type annotation as written, has default, default) — the 1.1.0 shape.
 SHAPE = [
@@ -98,23 +101,64 @@ def test_instances_stay_mutable_comparable_and_isinstance():
     assert set(dataclasses.asdict(ctx)) == {name for name, *_ in SHAPE}
 
 
+def test_the_class_namespace_holds_only_the_fields():
+    public = {k for k in vars(ToolContext) if not k.startswith("_")}
+    assert public == {name for name, _t, has_default, _d in SHAPE if has_default}
+    for name in ("workspace_id", "cost_sink", "memory", "grants", "as_core_context"):
+        assert not hasattr(ToolContext, name), name
+        assert not hasattr(ToolContext("r", 1, 2, 3, 4), name), name
+
+
+@pytest.mark.parametrize("name", ["workspace_id", "cost_sink", "memory", "grants"])
+def test_a_plugin_subclass_may_declare_a_default_factory_field_of_any_name(name):
+    Sub = dataclasses.make_dataclass(
+        "Sub", [(name, list, dataclasses.field(default_factory=list))], bases=(ToolContext,)
+    )
+    ctx, other = Sub("r", 1, 2, 3, 4, "co"), Sub("r", 1, 2, 3, 4)
+    assert getattr(ctx, name) == [] and ctx.company_id == "co"
+    getattr(ctx, name).append(1)
+    assert getattr(other, name) == []  # a per-instance default, not a shared one
+
+
+def test_default_factory_subclass_written_the_usual_way():
+    @dataclasses.dataclass
+    class MyCtx(ToolContext):
+        grants: list = dataclasses.field(default_factory=list)
+        memory: dict = dataclasses.field(default_factory=dict)
+        workspace_id: str = "w"
+        cost_sink: object = None
+
+    ctx = MyCtx("r", 1, 2, 3, 4)
+    assert (ctx.grants, ctx.memory, ctx.workspace_id, ctx.cost_sink) == ([], {}, "w", None)
+
+
+@pytest.mark.parametrize("name", ["workspace_id", "cost_sink", "memory", "grants", "extra"])
+def test_instance_attributes_of_any_name_can_still_be_assigned(name):
+    ctx = ToolContext("r", 1, 2, 3, 4)
+    marker = object()
+    setattr(ctx, name, marker)
+    assert getattr(ctx, name) is marker
+    assert name not in {f.name for f in dataclasses.fields(ctx)}
+
+
 def test_a_plugin_subclass_keeps_working():
     @dataclasses.dataclass
     class MyContext(ToolContext):
         extra: str = "x"
 
     ctx = MyContext("r", 1, 2, 3, 4, "co", extra="e")
-    assert (ctx.company_id, ctx.extra, ctx.workspace_id) == ("co", "e", "co")
+    assert (ctx.company_id, ctx.extra) == ("co", "e")
 
 
-def test_it_satisfies_the_core_tool_context():
+def test_the_core_view():
     ctx = ToolContext("r", 1, 2, 3, 4, company_id="co", project_id="p")
-    assert isinstance(ctx, CoreToolContext)
-    assert (ctx.workspace_id, ctx.project_id, ctx.cost_sink, ctx.memory, ctx.grants) == ("co", "p", None, None, ())
-    ctx.company_id = "other"
-    assert ctx.workspace_id == "other"  # a live view, not a copy
+    view = as_core_context(ctx)
+    assert isinstance(view, BasicToolContext) and isinstance(view, CoreToolContext)
+    assert (view.run_id, view.workspace_id, view.project_id) == ("r", "co", "p")
+    assert (view.cost_sink, view.memory, view.grants) == (None, None, ())
+    assert not isinstance(ctx, CoreToolContext)  # the plugin class itself is untouched
 
 
 @pytest.mark.parametrize("name", TOOL_CONTEXT_CHECKS)
 def test_core_tool_context_contract_kit(name):
-    TOOL_CONTEXT_CHECKS[name](lambda run_id: ToolContext(run_id, None, None, None, None))
+    TOOL_CONTEXT_CHECKS[name](lambda run_id: as_core_context(ToolContext(run_id, None, None, None, None)))

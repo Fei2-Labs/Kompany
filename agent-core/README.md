@@ -49,15 +49,18 @@ action need a human first?". A `RiskTier` is `AUTO` (runs while its cost stays w
 `thresholds.auto_max_cost`), `NOTIFY_AFTER` (runs within `notify_max_cost` and must be reported
 afterwards) or `APPROVE_BEFORE` (always waits). `paid=True` is the hard gate for actions that spend
 real money: it needs approval whatever the tier or threshold. The answer is a `PolicyDecision`
-whose `outcome` (`PolicyOutcome`: `ALLOW`, `ALLOW_THEN_NOTIFY`, `NEEDS_APPROVAL`, `DENY`) tells a
-held action from a refused one; `allowed` is still True only when it may proceed now, so a
-decision built from `allowed` and `reason` alone (as `decide` does) is unchanged. The rule fails
+whose `effective_outcome` (`PolicyOutcome`: `ALLOW`, `ALLOW_THEN_NOTIFY`, `NEEDS_APPROVAL`, `DENY`)
+tells a held action from a refused one; `allowed` is still True only when it may proceed now. The
+`outcome` field stores only what goes beyond the default for `allowed`, so a decision built from
+`allowed` and `reason` alone (as `decide` does) is stored, compared, printed and copied
+(`dataclasses.replace`) exactly as before. The rule fails
 closed on an unknown tier or a cost that is not a number. Which tier a tool or action gets, and
 the thresholds, are the product's policy and stay in the product.
 
 `ToolContext` is the `typing.Protocol` a tool in any host can rely on: `run_id`, `workspace_id`,
 `project_id`, and the optional seams `cost_sink`, `memory` and `grants`. A host's own context
-satisfies it structurally (matching attributes, no base class), so it keeps its own constructor;
+can satisfy it structurally (matching attributes, no base class) or be mapped onto it by an
+adapter, so it keeps its own constructor and attribute namespace;
 `BasicToolContext` is a plain frozen implementation for hosts without one. `TOOL_CONTEXT_CHECKS`
 in the contract kit checks a host's context against it.
 

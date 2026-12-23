@@ -2,6 +2,9 @@
 
 from decimal import Decimal
 
+import dataclasses
+import pickle
+
 import pytest
 
 from fei2_agent_core import (
@@ -20,9 +23,9 @@ LIMITS = ApprovalThresholds(auto_max_cost=5.0, notify_max_cost=50.0)
 
 
 def test_a_plain_decision_keeps_its_meaning():
-    assert PolicyDecision(allowed=True, reason="ok").outcome is PolicyOutcome.ALLOW
+    assert PolicyDecision(allowed=True, reason="ok").effective_outcome is PolicyOutcome.ALLOW
     deny = PolicyDecision(allowed=False, reason="no")
-    assert deny.outcome is PolicyOutcome.DENY and not deny.needs_approval
+    assert deny.effective_outcome is PolicyOutcome.DENY and not deny.needs_approval
     assert PolicyDecision(allowed=True, reason="ok") == PolicyDecision(allowed=True, reason="ok")
 
 
@@ -33,6 +36,29 @@ def test_outcome_must_agree_with_allowed():
         PolicyDecision(allowed=False, reason="no", outcome=PolicyOutcome.ALLOW_THEN_NOTIFY)
     with pytest.raises(ValueError):
         PolicyDecision(allowed=False, reason="wait", outcome=PolicyOutcome.NEEDS_APPROVAL, grant_id="g")
+
+
+def test_replace_flipping_allowed_works_as_in_0_3_0():
+    allow = PolicyDecision(allowed=True, reason="ok", grant_id="g")
+    deny = dataclasses.replace(allow, allowed=False, grant_id=None, reason="revoked")
+    assert deny == PolicyDecision(allowed=False, reason="revoked") and not deny.allowed
+    assert dataclasses.replace(deny, allowed=True, reason="again").effective_outcome is PolicyOutcome.ALLOW
+    held = decide_approval(RiskTier.APPROVE_BEFORE, estimated_cost=0, thresholds=LIMITS)
+    assert dataclasses.replace(held, reason="again").needs_approval
+    with pytest.raises(ValueError):
+        dataclasses.replace(held, allowed=True)  # an explicit outcome still has to agree
+
+
+def test_decisions_built_the_0_3_0_way_compare_print_and_pickle_unchanged():
+    plain = PolicyDecision(allowed=True, reason="covered by grant g", grant_id="g")
+    assert plain == PolicyDecision(allowed=True, reason="covered by grant g", grant_id="g", outcome=PolicyOutcome.ALLOW)
+    assert hash(plain) == hash(PolicyDecision(allowed=True, reason="covered by grant g", grant_id="g"))
+    assert repr(plain) == "PolicyDecision(allowed=True, reason='covered by grant g', grant_id='g')"
+    assert pickle.loads(pickle.dumps(plain)) == plain
+    assert "needs_approval" in repr(decide_approval(RiskTier.APPROVE_BEFORE, estimated_cost=0, thresholds=LIMITS))
+    held = decide_approval(RiskTier.APPROVE_BEFORE, estimated_cost=0, thresholds=LIMITS)
+    assert pickle.loads(pickle.dumps(held)) == held
+    assert held != PolicyDecision(allowed=False, reason=held.reason)  # held is not the same answer as denied
 
 
 @pytest.mark.parametrize(
@@ -55,7 +81,7 @@ def test_outcome_must_agree_with_allowed():
 )
 def test_decide_approval(tier, cost, paid, outcome):
     decision = decide_approval(tier, estimated_cost=cost, thresholds=LIMITS, paid=paid)
-    assert decision.outcome is outcome
+    assert decision.effective_outcome is outcome
     assert decision.allowed == (outcome is not PolicyOutcome.NEEDS_APPROVAL)
     assert decision.reason and decision.grant_id is None
 

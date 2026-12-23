@@ -91,19 +91,23 @@ class PolicyOutcome(StrEnum):
 _ALLOWING = frozenset({PolicyOutcome.ALLOW, PolicyOutcome.ALLOW_THEN_NOTIFY})
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
 class PolicyDecision:
     """The answer to "may this happen?".
 
     `allowed` is True only when the action may proceed without a human decision
     now. `outcome` says why not when it is False: a DENY is refused, NEEDS_APPROVAL
     waits for a human, and ALLOW_THEN_NOTIFY proceeds but must be reported
-    afterwards. Left unset, `outcome` is ALLOW or DENY, so a decision built from
-    `allowed` and `reason` alone (as `decide` does) keeps its meaning.
+    afterwards. Read the answer through `effective_outcome`: `outcome` itself holds
+    only what was set beyond the default for `allowed` and is None otherwise (an
+    explicit ALLOW or DENY is stored as None), so a decision built from `allowed`
+    and `reason` alone (as `decide` does) is stored, compared, printed and copied
+    exactly as in 0.3.0 — including `dataclasses.replace(d, allowed=...)`, which
+    re-derives the default instead of tripping over a stale one.
 
-    Invariants: always carries a non-empty reason, `outcome` agrees with `allowed`,
-    and a deny or an approval-wait never names a grant; an allow from `decide`
-    names the covering grant.
+    Invariants: always carries a non-empty reason, `effective_outcome` agrees with
+    `allowed`, and a deny or an approval-wait never names a grant; an allow from
+    `decide` names the covering grant.
     """
 
     allowed: bool
@@ -113,18 +117,31 @@ class PolicyDecision:
 
     def __post_init__(self) -> None:
         require_text(self.reason, "PolicyDecision.reason")
-        if self.outcome is None:
-            object.__setattr__(self, "outcome", PolicyOutcome.ALLOW if self.allowed else PolicyOutcome.DENY)
-        elif not isinstance(self.outcome, PolicyOutcome):
-            raise ValueError("PolicyDecision.outcome must be a PolicyOutcome")
-        if (self.outcome in _ALLOWING) != self.allowed:
-            raise ValueError("PolicyDecision.outcome must agree with PolicyDecision.allowed")
+        if self.outcome is not None:
+            if not isinstance(self.outcome, PolicyOutcome):
+                raise ValueError("PolicyDecision.outcome must be a PolicyOutcome")
+            if (self.outcome in _ALLOWING) != self.allowed:
+                raise ValueError("PolicyDecision.outcome must agree with PolicyDecision.allowed")
+            if self.outcome is self._default_outcome():
+                object.__setattr__(self, "outcome", None)
         if not self.allowed and self.grant_id is not None:
             raise ValueError("a deny does not name a grant")
 
+    def _default_outcome(self) -> PolicyOutcome:
+        return PolicyOutcome.ALLOW if self.allowed else PolicyOutcome.DENY
+
+    @property
+    def effective_outcome(self) -> PolicyOutcome:
+        """What a product must do with this decision."""
+        return self.outcome if self.outcome is not None else self._default_outcome()
+
     @property
     def needs_approval(self) -> bool:
-        return self.outcome is PolicyOutcome.NEEDS_APPROVAL
+        return self.effective_outcome is PolicyOutcome.NEEDS_APPROVAL
+
+    def __repr__(self) -> str:
+        shown = f"allowed={self.allowed!r}, reason={self.reason!r}, grant_id={self.grant_id!r}"
+        return f"PolicyDecision({shown})" if self.outcome is None else f"PolicyDecision({shown}, outcome={self.outcome!r})"
 
 
 def scope_covers(granted: str, requested: str) -> bool:
