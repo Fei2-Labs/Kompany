@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fei2-agent-core"
-version = "0.0.1"
+version = "0.1.0"
 description = "Shared agent-harness contracts: roles, work claims, grants, memory, evidence, cost and executor adapters"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,16 +12,26 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 # Zero runtime dependencies by design (ADR-0012): stdlib only.
 dependencies = []
+keywords = ["agents", "ai-agents", "contracts", "grants", "memory", "work-claims"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 
 [project.urls]
-Repository = "https://github.com/Fei2-Labs/Kompany/tree/main/agent-core"
+Homepage = "https://github.com/Fei2-Labs/Kompany/tree/main/agent-core"
+Repository = "https://github.com/Fei2-Labs/Kompany"
+Issues = "https://github.com/Fei2-Labs/Kompany/issues"
 Tracking = "https://github.com/Fei2-Labs/Kompany/issues/167"
+Decision = "https://github.com/Fei2-Labs/Kompany/blob/main/docs/adr/0012-shared-agent-core.md"
+Changelog = "https://github.com/Fei2-Labs/Kompany/releases?q=agent-core-v"
 
 [project.optional-dependencies]
 # Test-only. The contract kit in fei2_agent_core.testing needs no test runner.
