@@ -2,14 +2,17 @@
 
 Harness sessions must never target Kompany's own source repo — a vehicle
 given the engine's checkout as its workspace could rewrite the engine that
-is running it. Extracted from ``claude_code_runner`` so all vehicle
-adapters enforce the identical check.
+is running it. The check itself lives in ``fei2_agent_core.harness.safety``
+(ADR-0012); this module tells it which tree is Kompany's and keeps the old
+import path (``assert_workspace_safe``, ``kompany_source_root``) working.
 """
 
 from __future__ import annotations
 
 import functools
 from pathlib import Path
+
+from fei2_agent_core.harness.safety import assert_workspace_safe, protect_root
 
 
 @functools.lru_cache(maxsize=1)
@@ -27,13 +30,10 @@ def kompany_source_root() -> Path:
     return pkg_dir
 
 
-def assert_workspace_safe(workspace: Path) -> None:
-    """Constitution guard: harness must never target Kompany's own repo."""
-    ws = Path(workspace).resolve()
-    root = kompany_source_root()
-    if ws.is_relative_to(root) or root.is_relative_to(ws):
-        raise ValueError(
-            f"refusing harness run: workspace {ws} overlaps the Kompany "
-            f"source tree at {root} (constitution: harness sessions must "
-            "never target Kompany's own source repo)"
-        )
+protect_root(
+    kompany_source_root(),
+    label="the Kompany source tree",
+    reason="constitution: harness sessions must never target Kompany's own source repo",
+)
+
+__all__ = ["assert_workspace_safe", "kompany_source_root"]

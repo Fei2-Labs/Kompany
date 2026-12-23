@@ -10,8 +10,9 @@
 #   * Python 3.11+ with the project installed in the current venv
 #   * `pip install ../agent-core` BEFORE `pip install '.[api,desktop]'`:
 #     kompany depends on fei2-agent-core (ADR-0012), which is published on PyPI
-#     from 0.1.0 (the checkout is the dev source). PyInstaller follows kompany's imports into it, so installing
-#     it in the build env is what bundles it.
+#     (>=0.2; the checkout is the dev source). Kompany's harness runners live in
+#     it and are reached through import shims, so the bundle needs the whole
+#     package: `--collect-all fei2_agent_core` below.
 #   * `pip install '.[api,desktop]'` (pyinstaller + uvicorn + fastapi)
 #
 # Notes:
@@ -105,6 +106,7 @@ python -m PyInstaller \
   --specpath "${BUILD_ROOT}" \
   --collect-all kompany \
   --copy-metadata kompany \
+  --collect-all fei2_agent_core \
   --collect-all anthropic \
   --collect-all openai \
   --collect-all cryptography \

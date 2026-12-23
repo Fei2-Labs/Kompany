@@ -12,6 +12,7 @@ resume — keeps working.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -196,7 +197,10 @@ def execute_harness_task(
                 error=str(abort),
             )
 
-        run_result.files_changed = changes_since(workspace, before, run_result.files_changed)
+        run_result = dataclasses.replace(
+            run_result,
+            files_changed=changes_since(workspace, before, run_result.files_changed),
+        )
         booked = _book_cost(engine, runner, task, project, run_result)
         if run_result.session_id:
             engine.projects.set_task_harness_session(
