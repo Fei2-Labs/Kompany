@@ -4,7 +4,9 @@
 Fails if
   * fei2_agent_core (source or tests) imports anything from `kompany`;
   * fei2_agent_core source imports anything outside the standard library
-    (it has zero runtime dependencies);
+    (it has zero runtime dependencies) — except the model SDKs in OPTIONAL_EXTRAS,
+    which may be imported only lazily (inside a function) and only while the
+    pyproject declares the matching optional extra;
   * the core's pyproject declares runtime dependencies.
 
 The dependency points one way only: `kompany` may import `fei2_agent_core`
@@ -30,6 +32,12 @@ CORE_PKG = "fei2_agent_core"
 
 DYNAMIC_IMPORTERS = {"import_module", "__import__"}
 
+# Third-party SDKs the core may import lazily, mapped to the optional extra that
+# provides them (`pip install fei2-agent-core[<extra>]`). Adding a name here is a
+# deliberate, reviewed act: it is the whole list of things the base install can
+# need at runtime when a provider is used.
+OPTIONAL_EXTRAS = {"anthropic": "anthropic", "openai": "openai"}
+
 
 def _dynamic_import_name(call: ast.Call) -> str | None:
     """The literal module name of importlib.import_module(...) / __import__(...), else None."""
@@ -45,14 +53,25 @@ def _dynamic_import_name(call: ast.Call) -> str | None:
 
 def imported_modules(path: Path) -> list[tuple[int, str]]:
     """(line, top-level module) for every absolute import in a file."""
-    found: list[tuple[int, str]] = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    return [(line, top) for line, top, _lazy in _imports(path)]
+
+
+def _imports(path: Path) -> list[tuple[int, str, bool]]:
+    """(line, top-level module, imported inside a function) for every absolute import."""
+    found: list[tuple[int, str, bool]] = []
+
+    def visit(node: ast.AST, in_function: bool) -> None:
         if isinstance(node, ast.Call) and (dynamic := _dynamic_import_name(node)):
-            found.append((node.lineno, dynamic.split(".")[0]))
+            found.append((node.lineno, dynamic.split(".")[0], in_function))
         elif isinstance(node, ast.Import):
-            found += [(node.lineno, alias.name.split(".")[0]) for alias in node.names]
+            found.extend((node.lineno, alias.name.split(".")[0], in_function) for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            found.append((node.lineno, node.module.split(".")[0]))
+            found.append((node.lineno, node.module.split(".")[0], in_function))
+        inner = in_function or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        for child in ast.iter_child_nodes(node):
+            visit(child, inner)
+
+    visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), False)
     return found
 
 
@@ -65,15 +84,28 @@ def check(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     rel = lambda p: p.relative_to(root)  # noqa: E731
 
+    project = tomllib.loads((core / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    declared_extras = set(project.get("optional-dependencies", {}))
+
     for path in python_files(core):
         in_src = "src" in path.relative_to(core).parts[:1]
-        for line, top in imported_modules(path):
+        for line, top, lazy in _imports(path):
             if top == "kompany":
                 errors.append(f"{rel(path)}:{line}: the core must not import kompany")
+            elif in_src and top in OPTIONAL_EXTRAS:
+                if not lazy:
+                    errors.append(
+                        f"{rel(path)}:{line}: '{top}' must be imported lazily (inside the provider "
+                        "that uses it), never at module level — the base install has no SDKs"
+                    )
+                if OPTIONAL_EXTRAS[top] not in declared_extras:
+                    errors.append(
+                        f"{rel(path)}:{line}: '{top}' needs the optional extra "
+                        f"'{OPTIONAL_EXTRAS[top]}' declared in agent-core/pyproject.toml"
+                    )
             elif in_src and top != CORE_PKG and top not in sys.stdlib_module_names:
                 errors.append(f"{rel(path)}:{line}: non-stdlib import '{top}' in the core (zero runtime dependencies)")
 
-    project = tomllib.loads((core / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if project.get("dependencies"):
         errors.append(f"agent-core/pyproject.toml: runtime dependencies must be empty, got {project['dependencies']}")
     return errors
@@ -85,7 +117,7 @@ def main() -> int:
         print(f"BOUNDARY VIOLATION: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"ok: {CORE_PKG} is stdlib-only and independent of kompany")
+    print(f"ok: {CORE_PKG} is stdlib-only (model SDKs only as lazy optional extras) and independent of kompany")
     return 0
 
 

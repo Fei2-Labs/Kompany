@@ -64,6 +64,47 @@ jobs:
       - name: Run tests
         working-directory: agent-core
         run: python -m pytest tests -q
+      # The base install is the product: prove, in a venv holding nothing but the
+      # core, that every module imports without the model SDKs and that using a
+      # provider without its extra fails with the install hint.
+      - name: Prove the base install works without the model SDKs
+        run: |
+          python -m venv "$RUNNER_TEMP/core-only"
+          "$RUNNER_TEMP/core-only/bin/python" -m pip install --quiet ./agent-core
+          "$RUNNER_TEMP/core-only/bin/python" - <<'PY'
+          import importlib, importlib.util, pkgutil, sys
+          from importlib.metadata import distributions
+
+          extra = sorted(d.metadata["Name"] for d in distributions()
+                         if d.metadata["Name"].lower() not in {"fei2-agent-core", "pip", "setuptools", "wheel"})
+          assert not extra, f"base install pulled in {extra}"
+          for sdk in ("anthropic", "openai"):
+              assert importlib.util.find_spec(sdk) is None, f"{sdk} is installed in the core-only venv"
+
+          import fei2_agent_core
+          for mod in pkgutil.walk_packages(fei2_agent_core.__path__, "fei2_agent_core."):
+              importlib.import_module(mod.name)
+          assert "anthropic" not in sys.modules and "openai" not in sys.modules
+
+          from fei2_agent_core.llm import (AnthropicProvider, EchoProvider, MissingExtraError,
+                                           OpenAICompatibleProvider, ProviderRequest)
+          assert EchoProvider().complete(ProviderRequest(model="m", prompt="hi")).text == "Echo: hi"
+          request = ProviderRequest(model="m", prompt="hi")
+          for provider, extra_name in ((AnthropicProvider(api_key="k"), "anthropic"),
+                                       (OpenAICompatibleProvider(api_key="k"), "openai")):
+              try:
+                  provider.complete(request)
+              except MissingExtraError as exc:
+                  assert f"pip install 'fei2-agent-core[{extra_name}]'" in str(exc), exc
+              else:
+                  raise SystemExit(f"{extra_name} provider ran without its extra")
+          print("base install ok:", fei2_agent_core.__version__)
+          PY
+      - name: Run the LLM tests with the extras installed
+        working-directory: agent-core
+        run: |
+          pip install ".[test,anthropic,openai]"
+          python -m pytest tests/test_llm.py -q -rs
       - name: Test the boundary check
         run: python -m pytest scripts/test_check_agent_core_boundary.py -q
 

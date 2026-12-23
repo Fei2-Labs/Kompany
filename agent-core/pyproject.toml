@@ -4,15 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fei2-agent-core"
-version = "0.2.0"
-description = "Shared agent-harness contracts: roles, work claims, grants, memory, evidence, cost and executor adapters"
+version = "0.3.0"
+description = "Shared agent-harness contracts: roles, work claims, grants, memory, evidence, cost, executor adapters and LLM providers"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-# Zero runtime dependencies by design (ADR-0012): stdlib only.
+# Zero runtime dependencies by design (ADR-0012): stdlib only. The model SDKs are
+# optional extras below, imported lazily inside the provider that uses them.
 dependencies = []
-keywords = ["agents", "ai-agents", "contracts", "grants", "memory", "work-claims"]
+keywords = ["agents", "ai-agents", "contracts", "grants", "llm-providers", "memory", "work-claims"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -34,6 +35,9 @@ Decision = "https://github.com/Fei2-Labs/Kompany/blob/main/docs/adr/0012-shared-
 Changelog = "https://github.com/Fei2-Labs/Kompany/releases?q=agent-core-v"
 
 [project.optional-dependencies]
+# Model SDKs for fei2_agent_core.llm providers; same ranges Kompany pins.
+anthropic = ["anthropic>=0.40.0"]
+openai = ["openai>=1.40.0"]
 # Test-only. The contract kit in fei2_agent_core.testing needs no test runner.
 test = ["pytest>=8.0"]
 

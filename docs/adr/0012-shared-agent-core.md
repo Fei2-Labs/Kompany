@@ -146,3 +146,20 @@ distribution name **`fei2-agent-core`** is final. The core is published publicly
 `.github/workflows/publish-agent-core.yml`, a manual workflow using PyPI trusted
 publishing. Kompany itself stays GitHub-Release-only (`release.yml` is unchanged). The
 original text above is left as written.
+
+### 2026-12-23 — LLM providers moved in; model SDKs are optional extras
+
+Phase 3 step 3 moves Kompany's model API provider layer into the core
+(`fei2_agent_core.llm`, 0.3.0): the Anthropic, OpenAI / OpenAI-compatible and CLI-backed
+provider transports, the model catalog and pricing table, and the CLI child-environment
+scrub. They are the transport under the "native LLM" `ExecutorAdapter`; no new concept is
+added. `LLMClient`, structured output, the watchdog, cost tracking and OAuth credential
+storage stay in Kompany.
+
+Owner decision: **the core's base install keeps zero runtime dependencies.** The model SDKs
+are optional extras (`fei2-agent-core[anthropic]`, `[openai]`, same version ranges as
+Kompany), imported lazily inside the provider that uses them; using a provider without its
+extra fails with a `pip install 'fei2-agent-core[...]'` message. The boundary check allows
+exactly those two SDKs, only inside functions, only while the extra is declared. Decision §5
+("no dependency on … any database, or on any UI") is unchanged; the wording "stdlib only"
+now means *at import time and in the base install*. The original text above is left as written.
