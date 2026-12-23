@@ -76,3 +76,38 @@ def test_non_literal_and_relative_dynamic_imports_are_not_flagged(tmp_path):
 def test_runtime_dependencies_are_caught(tmp_path):
     root = make_tree(tmp_path, pyproject='[project]\nname = "x"\ndependencies = ["requests"]\n')
     assert any("runtime dependencies" in e for e in boundary.check(root))
+
+
+EXTRAS_PYPROJECT = (
+    '[project]\nname = "x"\ndependencies = []\n'
+    '[project.optional-dependencies]\nanthropic = ["anthropic>=0.40.0"]\nopenai = ["openai>=1.40.0"]\n'
+)
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "def f():\n    import anthropic\n",
+        "def f():\n    from openai import OpenAI\n",
+        "import importlib\ndef f():\n    importlib.import_module('openai')\n",
+        "class P:\n    def go(self):\n        import anthropic\n",
+    ],
+)
+def test_lazy_optional_sdk_imports_are_allowed_when_the_extra_is_declared(tmp_path, src):
+    assert boundary.check(make_tree(tmp_path, core_src=src, pyproject=EXTRAS_PYPROJECT)) == []
+
+
+@pytest.mark.parametrize("src", ["import anthropic\n", "from openai import OpenAI\n", "class P:\n    import openai\n"])
+def test_module_level_sdk_imports_are_caught(tmp_path, src):
+    errors = boundary.check(make_tree(tmp_path, core_src=src, pyproject=EXTRAS_PYPROJECT))
+    assert len(errors) == 1 and "imported lazily" in errors[0]
+
+
+def test_lazy_sdk_import_without_a_declared_extra_is_caught(tmp_path):
+    errors = boundary.check(make_tree(tmp_path, core_src="def f():\n    import openai\n"))
+    assert len(errors) == 1 and "optional extra 'openai'" in errors[0]
+
+
+def test_other_third_party_imports_stay_banned_even_lazily(tmp_path):
+    errors = boundary.check(make_tree(tmp_path, core_src="def f():\n    import requests\n", pyproject=EXTRAS_PYPROJECT))
+    assert len(errors) == 1 and "non-stdlib" in errors[0]

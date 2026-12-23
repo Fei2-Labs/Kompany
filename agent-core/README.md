@@ -13,11 +13,13 @@ role under **the same rules**, and each rule is built, fixed and secured once.
 ## Install
 
 ```bash
-pip install fei2-agent-core
+pip install fei2-agent-core                    # base install: no dependencies
+pip install "fei2-agent-core[anthropic]"       # + the Anthropic SDK, for AnthropicProvider
+pip install "fei2-agent-core[openai]"          # + the OpenAI SDK, for OpenAICompatibleProvider
 ```
 
-Python 3.11+, no runtime dependencies. Status: **alpha (0.2.x)** — the API may still
-change between minor versions until 1.0; pin `fei2-agent-core>=0.2,<0.3`.
+Python 3.11+, **no runtime dependencies** in the base install. Status: **alpha (0.3.x)** — the
+API may still change between minor versions until 1.0; pin `fei2-agent-core>=0.3,<0.4`.
 Kompany depends on it (ADR-0012, phase 3); Keel adopts it in phase 4.
 
 ## What is in the package
@@ -41,7 +43,8 @@ idempotency key.
 | `ExecutorAdapter` | `ExecutorAdapter`, `InMemoryExecutor`, `CliHarnessExecutor` | receipts are attributed to the claim and keyed by it |
 
 The concept list is the one in ADR-0012, and nothing else. `fei2_agent_core.harness` (below) is
-the CLI-harness half of `ExecutorAdapter`, not a new concept.
+the CLI-harness half of `ExecutorAdapter`, and `fei2_agent_core.llm` the native-LLM half (the
+provider transports under it) — not new concepts.
 
 ## CLI harness runners
 
@@ -81,12 +84,54 @@ text); any other status, or a runner that raises (missing binary, refused worksp
 receipt so the item can be claimed again. Its `kind` is `SeatKind.NATIVE` by default (the product
 launches the CLI itself); pass `SeatKind.EXTERNAL` when the CLI stands in for a third-party agent.
 
+## LLM providers
+
+`fei2_agent_core.llm` sends one request to a model API or a local agent CLI and returns text, tool
+calls and token usage. It is the transport only: retries, watchdogs, structured output and cost
+booking belong to the host.
+
+```python
+from fei2_agent_core.llm import AnthropicProvider, ProviderRequest, estimate_cost
+
+provider = AnthropicProvider(api_key=key)           # or client=<an existing anthropic.Anthropic>
+resp = provider.complete(ProviderRequest(model="claude-sonnet-4-20250514", system="Be brief.", prompt="Hi"))
+usd = estimate_cost(resp.model, resp.usage.input_tokens, resp.usage.output_tokens)
+```
+
+| Names | What |
+|---|---|
+| `LLMProvider` | the protocol: `name`, `supports_native_tools`, `complete(request)`, `complete_with_tools(request)` |
+| `ProviderRequest`, `ProviderResponse`, `Usage`, `ToolSpec`, `ToolCallRequest` | stdlib dataclasses; `Usage` is input/output tokens as the provider reported them |
+| `AnthropicProvider`, `OpenAICompatibleProvider` | API providers (OpenAI, Gemini, GLM, Kimi, any compatible proxy, the ChatGPT-subscription route via `chatgpt_oauth_client`); native tool use |
+| `ClaudeCodeProvider`, `CodexCliProvider`, `OpencodeCliProvider` | one-shot CLI providers on the user's saved subscription login; no tool use (`complete_with_tools` raises `ValueError`) |
+| `EchoProvider` | deterministic fake for tests: `Echo: <prompt>`, word-count usage, records `calls` |
+| `Provider`, `detect_provider`, `provider_supports_native_tools` | provider ids and model-id routing by prefix (`claude-code:`, `codex:`, `gpt-`, …) |
+| `estimate_cost`, `resolve_cost`, `ModelPricing`, `PRICING` (`fei2_agent_core.llm.models`) | the model catalog and per-token prices, so a host can turn `Usage` into a `CostEvent` amount |
+| `is_quota_error` | rate-limit / quota classification that works for SDK errors and CLI error text alike |
+
+**The SDKs are optional extras, imported lazily.** Importing `fei2_agent_core` or
+`fei2_agent_core.llm` never imports `anthropic` or `openai`; the provider that needs one imports it
+when first used, and without it raises `MissingExtraError` (an `ImportError`) saying
+``pip install 'fei2-agent-core[anthropic]'`` / ``[openai]``. CLI providers and `EchoProvider` need no
+SDK. CI proves this in a venv with only the core installed (and the boundary check allows only
+`anthropic` / `openai`, only inside functions, only while the extra is declared).
+
+**Credentials are inputs.** Providers take an `api_key`, a ready SDK `client`, or an OAuth access
+token; the core never reads a host's credential store or `KOMPANY_*` environment. The CLI providers
+scrub secrets from the child environment (`fei2_agent_core.llm.env_scrub`); a host registers extra
+variables to drop with `drop_env_vars`.
+
+**Cost is not booked here.** A provider returns `Usage`; the host prices it and books it through its
+own ledger (`CostSink`). Cache-token counts are not part of `Usage` (no provider reads them today).
+
 ## What stays in the products
 
 **Kompany:** ticker, `ProjectRunner`, harness executor (`harness_execution`: caps,
 selection, outcome mapping, cost booking), the native runner and its tools, `engine_parts`,
-ledger, revenue projects, debates, soul content, SQLite schema. Its CLI runners moved here
-in 0.2.0; the old `kompany.core.harness.*` paths remain as import shims.
+ledger, revenue projects, debates, soul content, SQLite schema, `LLMClient` (structured output,
+silent-run watchdog and retry, model fallback), the cost tracker / ledger / preview, and OAuth
+credential storage. Its CLI runners moved here in 0.2.0 and its LLM providers in 0.3.0; the old
+`kompany.core.harness.*` and `kompany.llm.*` paths remain as import shims.
 
 **Keel:** PM tools, artifacts, project templates, memory-layer content and SOPs.
 

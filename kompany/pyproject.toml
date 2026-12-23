@@ -20,11 +20,13 @@ dependencies = [
     "pyyaml>=6.0",
     "cryptography>=50.0",
     "keyring>=25.0",
-    # Shared agent core (ADR-0012), published on PyPI. 0.2.0 adds the CLI harness
-    # runners (fei2_agent_core.harness), which Kompany imports through shims. Until
-    # that release exists, install it from ../agent-core first (see CONTRIBUTING).
+    # Shared agent core (ADR-0012), published on PyPI. 0.2.0 added the CLI harness
+    # runners (fei2_agent_core.harness), 0.3.0 the LLM providers (fei2_agent_core.llm);
+    # Kompany imports both through shims. The core's base install has no dependencies:
+    # the [anthropic,openai] extras bring the model SDKs its providers import lazily.
+    # Until 0.3.0 is on PyPI, install it from ../agent-core first (see CONTRIBUTING).
     # Pre-1.0, so the range stops at the next minor, like the plugin pins.
-    "fei2-agent-core>=0.2,<0.3",
+    "fei2-agent-core[anthropic,openai]>=0.3,<0.4",
 ]
 
 [project.optional-dependencies]

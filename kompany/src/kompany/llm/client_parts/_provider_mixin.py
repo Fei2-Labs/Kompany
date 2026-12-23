@@ -1,68 +1,74 @@
-"""Provider dispatch mixin for LLMClient."""
+"""Provider dispatch mixin for LLMClient.
+
+The provider transports live in ``fei2_agent_core.llm`` (ADR-0012): this mixin keeps
+what is Kompany's — settings / OAuth-store lookups, client caching on the
+``LLMClient``, provider routing, and conversion of the core's
+:class:`~fei2_agent_core.llm.ProviderResponse` into :class:`LLMResponse`. The ``_call_*``
+method names and signatures are unchanged (tests and plugins call or replace them).
+"""
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
-import anthropic
+from fei2_agent_core.llm import (
+    NATIVE_TOOL_PROVIDERS as _NATIVE_TOOL_PROVIDERS,
+    AnthropicProvider,
+    ClaudeCodeProvider,
+    CodexCliProvider,
+    OpencodeCliProvider,
+    OpenAICompatibleProvider,
+    ProviderRequest,
+    ProviderResponse,
+    anthropic_block_to_dict as _anthropic_block_to_dict,
+    chatgpt_oauth_client,
+    is_quota_error,
+    make_anthropic_client,
+    make_openai_client,
+    oauth_model_name,
+    provider_supports_native_tools,
+)
+from fei2_agent_core.llm.openai_provider import (
+    CHATGPT_OAUTH_DEFAULT_HEADERS as _CHATGPT_OAUTH_DEFAULT_HEADERS,
+)
 
 from kompany.llm.claude_code import (
     DEFAULT_TIMEOUT_SECONDS as CLAUDE_CODE_DEFAULT_TIMEOUT,
-    run_claude_code,
+    SILENT_TIMEOUT_HINT as CLAUDE_CODE_SILENT_TIMEOUT_HINT,
 )
 from kompany.llm.cli_providers import (
     DEFAULT_TIMEOUT_SECONDS as CLI_DEFAULT_TIMEOUT,
-    run_cli_completion,
 )
 from kompany.llm.providers import Provider, PROVIDER_BASE_URLS, detect_provider
 from kompany.llm.client_parts._types import (
     LLMResponse,
-    ToolCallRequest,
     ToolSpec,
 )
 
 log = logging.getLogger(__name__)
 
-# Providers whose wire protocol supports NATIVE tool_use (function
-# calling). CLI vehicles (claude_code / codex / opencode) shell out
-# one-shot and expose no ``tools=`` knob — they are EXCLUDED and keep
-# their existing text path. Gemini's OpenAI-compat shim accepts
-# ``tools=`` in current SDKs, so it is included with the other
-# OpenAI-compatible endpoints; a Custom proxy is trusted to be
-# OpenAI-faithful (it already proxies chat.completions).
-_NATIVE_TOOL_PROVIDERS: frozenset[Provider] = frozenset({
-    Provider.ANTHROPIC,
-    Provider.OPENAI,
-    Provider.GEMINI,
-    Provider.GLM,
-    Provider.KIMI,
-    Provider.CUSTOM,
-    # OAuth-subscription path (06-16-agentic-chat-engine P3): the Codex
-    # backend is itself a tool-calling agent runtime, so native tool_use
-    # is intact over the OAuth bearer token (research §2).
-    Provider.CHATGPT_OAUTH,
-})
-
-# Hidden attribution headers the native Codex route expects (research §2:
-# "originator, version, User-Agent attached only on that native Codex
-# route"). TODO(verify-live): exact header names/values are from OpenClaw
-# docs, NOT confirmed against OpenAI; override via
-# KOMPANY_CHATGPT_OAUTH_ORIGINATOR / _VERSION if a live login needs it.
-_CHATGPT_OAUTH_DEFAULT_HEADERS = {
-    "originator": "codex_cli_rs",
-    "User-Agent": "kompany-codex-oauth",
-}
+__all__ = [
+    "ProviderMixin",
+    "provider_supports_native_tools",
+    "_NATIVE_TOOL_PROVIDERS",
+    "_CHATGPT_OAUTH_DEFAULT_HEADERS",
+    "_anthropic_block_to_dict",
+]
 
 
-def provider_supports_native_tools(provider: Provider) -> bool:
-    """Capability flag: can this provider do native tool_use?
-
-    The CEO/agentic loop calls this to decide between native tool_use
-    and the legacy JSON-injection fallback. CLI providers return False.
-    """
-    return provider in _NATIVE_TOOL_PROVIDERS
+def _to_llm_response(resp: ProviderResponse) -> LLMResponse:
+    """The core's provider response as Kompany's LLMResponse (cost is booked later)."""
+    return LLMResponse(
+        text=resp.text,
+        input_tokens=resp.usage.input_tokens,
+        output_tokens=resp.usage.output_tokens,
+        cost_usd=0.0,
+        model=resp.model,
+        tool_calls=list(resp.tool_calls),
+        stop_reason=resp.stop_reason,
+        raw_assistant_message=resp.raw_assistant_message,
+    )
 
 
 class ProviderMixin:
@@ -76,30 +82,24 @@ class ProviderMixin:
       - self.provider_error_handler
     """
 
-    def _get_anthropic_client(self) -> anthropic.Anthropic:
+    def _get_anthropic_client(self) -> Any:
         """Lazy-init the Anthropic client."""
         if self._anthropic_client is None:
-            self._anthropic_client = anthropic.Anthropic(
-                api_key=self.settings.anthropic_api_key
+            self._anthropic_client = make_anthropic_client(
+                self.settings.anthropic_api_key
             )
         return self._anthropic_client
 
     def _get_openai_client(self, provider: Provider) -> Any:
         """Lazy-init an OpenAI-compatible client for the given provider."""
         if provider not in self._openai_clients:
-            import openai
-
             api_key = self.settings.get_api_key_for_provider(provider.value)
             if provider == Provider.CUSTOM:
                 base_url = self.settings.custom_base_url
             else:
                 base_url = PROVIDER_BASE_URLS.get(provider)
 
-            kwargs: dict[str, Any] = {"api_key": api_key}
-            if base_url:
-                kwargs["base_url"] = base_url
-
-            self._openai_clients[provider] = openai.OpenAI(**kwargs)
+            self._openai_clients[provider] = make_openai_client(api_key, base_url)
         return self._openai_clients[provider]
 
     def _get_chatgpt_oauth_client(self) -> Any:
@@ -113,11 +113,11 @@ class ProviderMixin:
         The host LLMClient must expose ``self.oauth_token_store`` (an
         :class:`~kompany.llm.oauth.token_store.OAuthTokenStore`). The engine
         wires it; when absent we raise a clear error rather than silently
-        falling back to API billing.
+        falling back to API billing. The token store and the
+        ``KOMPANY_CHATGPT_OAUTH_*`` overrides are Kompany's; the core only
+        receives the resolved token / base URL / header values.
         """
         import os
-
-        import openai
 
         store = getattr(self, "oauth_token_store", None)
         if store is None:
@@ -131,23 +131,13 @@ class ProviderMixin:
             raise RuntimeError(
                 "not logged in to ChatGPT/Codex — run `kompany auth openai`."
             )
-        base_url = (
-            os.environ.get("KOMPANY_CHATGPT_OAUTH_BASE_URL")
-            or PROVIDER_BASE_URLS.get(Provider.CHATGPT_OAUTH)
-        )
-        headers = dict(_CHATGPT_OAUTH_DEFAULT_HEADERS)
-        originator = os.environ.get("KOMPANY_CHATGPT_OAUTH_ORIGINATOR")
-        if originator:
-            headers["originator"] = originator
-        version = os.environ.get("KOMPANY_CHATGPT_OAUTH_VERSION")
-        if version:
-            headers["version"] = version
         # A fresh client per access token keeps the bearer current after a
         # refresh (the access token rotates; caching would pin a stale one).
-        return openai.OpenAI(
-            api_key=access_token,
-            base_url=base_url,
-            default_headers=headers,
+        return chatgpt_oauth_client(
+            access_token,
+            base_url=os.environ.get("KOMPANY_CHATGPT_OAUTH_BASE_URL") or None,
+            originator=os.environ.get("KOMPANY_CHATGPT_OAUTH_ORIGINATOR"),
+            version=os.environ.get("KOMPANY_CHATGPT_OAUTH_VERSION"),
         )
 
     def _oauth_model_name(self, model: str) -> str:
@@ -156,9 +146,7 @@ class ProviderMixin:
         The prefix is a Kompany routing marker; the backend wants the plain
         model name (e.g. ``gpt-5``).
         """
-        if model.lower().startswith("chatgpt-oauth:"):
-            return model.split(":", 1)[1] or model
-        return model
+        return oauth_model_name(model)
 
     def _resolve_provider(self, model: str) -> Provider:
         """Determine which provider to use for a model.
@@ -202,21 +190,7 @@ class ProviderMixin:
         return Provider.ANTHROPIC
 
     def _is_quota_error(self, error: Exception) -> bool:
-        status_code = getattr(error, "status_code", None)
-        if status_code == 429:
-            return True
-        text = str(error).lower().replace("_", "-")
-        return any(
-            marker in text
-            for marker in (
-                "rate limit",
-                "rate-limit",
-                "quota",
-                "insufficient-quota",
-                "too many requests",
-                "resource exhausted",
-            )
-        )
+        return is_quota_error(error)
 
     def _handle_provider_error(
         self,
@@ -281,64 +255,46 @@ class ProviderMixin:
         self, model: str, system: str, prompt: str, max_tokens: int
     ) -> LLMResponse:
         """Call the Anthropic API."""
-        client = self._get_anthropic_client()
-        response = client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return LLMResponse(
-            text=response.content[0].text,
-            input_tokens=response.usage.input_tokens,
-            output_tokens=response.usage.output_tokens,
-            cost_usd=0.0,
-            model=model,
-        )
+        provider = AnthropicProvider(client=self._get_anthropic_client())
+        return _to_llm_response(provider.complete(ProviderRequest(
+            model=model, system=system, prompt=prompt, max_tokens=max_tokens,
+        )))
 
     def _call_claude_code(
         self, model: str, system: str, prompt: str, max_tokens: int
     ) -> LLMResponse:
         """Call the locally installed ``claude`` CLI in headless mode.
 
-        Subprocess mechanics live in :mod:`kompany.llm.claude_code`.
+        Subprocess mechanics live in :mod:`fei2_agent_core.llm.claude_code`.
         ``max_tokens`` is accepted for signature parity with the other
         providers but not forwarded — the CLI's print mode has no
         max-tokens knob.
         """
         timeout = self.silent_timeout_seconds or CLAUDE_CODE_DEFAULT_TIMEOUT
-        text, input_tokens, output_tokens = run_claude_code(
-            model, system, prompt, timeout
+        provider = ClaudeCodeProvider(
+            timeout_seconds=timeout,
+            silent_timeout_hint=CLAUDE_CODE_SILENT_TIMEOUT_HINT,
         )
-        return LLMResponse(
-            text=text,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cost_usd=0.0,
-            model=model,
-        )
+        return _to_llm_response(provider.complete(ProviderRequest(
+            model=model, system=system, prompt=prompt, timeout_seconds=timeout,
+        )))
 
     def _call_cli_provider(
         self, provider: Provider, model: str, system: str, prompt: str
     ) -> LLMResponse:
         """Call a locally installed agent CLI (codex / opencode) one-shot.
 
-        Subprocess mechanics live in :mod:`kompany.llm.cli_providers`.
+        Subprocess mechanics live in :mod:`fei2_agent_core.llm.cli_providers`.
         Like ``_call_claude_code`` there's no max-tokens knob — the CLIs
         don't expose one in single-shot mode.
         """
-        cli = "codex" if provider == Provider.CODEX_CLI else "opencode"
         timeout = self.silent_timeout_seconds or CLI_DEFAULT_TIMEOUT
-        text, input_tokens, output_tokens = run_cli_completion(
-            cli, model, system, prompt, timeout
-        )
-        return LLMResponse(
-            text=text,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cost_usd=0.0,
-            model=model,
-        )
+        cli_provider = (
+            CodexCliProvider if provider == Provider.CODEX_CLI else OpencodeCliProvider
+        )(timeout_seconds=timeout)
+        return _to_llm_response(cli_provider.complete(ProviderRequest(
+            model=model, system=system, prompt=prompt, timeout_seconds=timeout,
+        )))
 
     def _call_openai_compatible(
         self,
@@ -351,23 +307,10 @@ class ProviderMixin:
         """Call an OpenAI-compatible API (OpenAI, Gemini, GLM, Kimi, custom,
         chatgpt-oauth)."""
         client, model = self._openai_client_for(provider, model)
-        response = client.chat.completions.create(
-            model=model,
-            max_tokens=max_tokens,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-        )
-        choice = response.choices[0].message
-        usage = response.usage
-        return LLMResponse(
-            text=choice.content or "",
-            input_tokens=usage.prompt_tokens if usage else 0,
-            output_tokens=usage.completion_tokens if usage else 0,
-            cost_usd=0.0,
-            model=model,
-        )
+        transport = OpenAICompatibleProvider(client=client, name=provider.value)
+        return _to_llm_response(transport.complete(ProviderRequest(
+            model=model, system=system, prompt=prompt, max_tokens=max_tokens,
+        )))
 
     # ------------------------------------------------------------------
     # native tool_use (06-16-agentic-chat-engine P1)
@@ -414,55 +357,14 @@ class ProviderMixin:
         ``messages`` is a provider-native multi-turn list (user /
         assistant / tool_result content blocks). The caller threads the
         prior assistant message + ``tool_result`` user message between
-        turns; we just translate tools and read ``tool_use`` blocks out.
+        turns; the core provider translates tools and reads ``tool_use``
+        blocks out.
         """
-        client = self._get_anthropic_client()
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "max_tokens": max_tokens,
-            "system": system,
-            "messages": messages,
-            "tools": [t.to_anthropic() for t in tools],
-        }
-        if tool_choice in ("required", "any"):
-            kwargs["tool_choice"] = {"type": "any"}
-        elif tool_choice == "auto":
-            kwargs["tool_choice"] = {"type": "auto"}
-        response = client.messages.create(**kwargs)
-
-        text_parts: list[str] = []
-        tool_calls: list[ToolCallRequest] = []
-        for block in response.content:
-            btype = getattr(block, "type", None)
-            if btype == "text":
-                text_parts.append(getattr(block, "text", "") or "")
-            elif btype == "tool_use":
-                tool_calls.append(
-                    ToolCallRequest(
-                        call_id=block.id,
-                        name=block.name,
-                        arguments=dict(block.input or {}),
-                    )
-                )
-        # Serialize the assistant turn so the caller can replay it verbatim
-        # before appending the tool_result user message (Anthropic requires
-        # the assistant tool_use turn to precede its tool_result).
-        assistant_msg = {
-            "role": "assistant",
-            "content": [
-                _anthropic_block_to_dict(b) for b in response.content
-            ],
-        }
-        return LLMResponse(
-            text="".join(text_parts),
-            input_tokens=response.usage.input_tokens,
-            output_tokens=response.usage.output_tokens,
-            cost_usd=0.0,
-            model=model,
-            tool_calls=tool_calls,
-            stop_reason=response.stop_reason,
-            raw_assistant_message=assistant_msg,
-        )
+        provider = AnthropicProvider(client=self._get_anthropic_client())
+        return _to_llm_response(provider.complete_with_tools(ProviderRequest(
+            model=model, system=system, max_tokens=max_tokens,
+            messages=messages, tools=tools, tool_choice=tool_choice,
+        )))
 
     def _call_openai_compatible_tools(
         self,
@@ -478,85 +380,11 @@ class ProviderMixin:
 
         ``messages`` already includes the system message at index 0 when
         the caller built the list, but to keep the caller provider-neutral
-        we prepend ``system`` here if it isn't already present.
+        the core provider prepends ``system`` if it isn't already present.
         """
         client, model = self._openai_client_for(provider, model)
-        full_messages: list[dict[str, Any]] = []
-        if not (messages and messages[0].get("role") == "system"):
-            full_messages.append({"role": "system", "content": system})
-        full_messages.extend(messages)
-
-        response = client.chat.completions.create(
-            model=model,
-            max_tokens=max_tokens,
-            messages=full_messages,
-            tools=[t.to_openai() for t in tools],
-            tool_choice=tool_choice,
-        )
-        choice = response.choices[0].message
-        usage = response.usage
-        tool_calls: list[ToolCallRequest] = []
-        for tc in getattr(choice, "tool_calls", None) or []:
-            raw_args = getattr(tc.function, "arguments", "") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except (ValueError, TypeError):
-                args = {}
-            tool_calls.append(
-                ToolCallRequest(
-                    call_id=tc.id,
-                    name=tc.function.name,
-                    arguments=args,
-                )
-            )
-        # Replay the assistant message verbatim on the next turn so the
-        # tool_call ids line up with the role:"tool" results.
-        assistant_msg: dict[str, Any] = {
-            "role": "assistant",
-            "content": choice.content or "",
-        }
-        if tool_calls:
-            assistant_msg["tool_calls"] = [
-                {
-                    "id": tc.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.name,
-                        "arguments": json.dumps(tc.arguments),
-                    },
-                }
-                for tc in tool_calls
-            ]
-        return LLMResponse(
-            text=choice.content or "",
-            input_tokens=usage.prompt_tokens if usage else 0,
-            output_tokens=usage.completion_tokens if usage else 0,
-            cost_usd=0.0,
-            model=model,
-            tool_calls=tool_calls,
-            stop_reason=getattr(response.choices[0], "finish_reason", None),
-            raw_assistant_message=assistant_msg,
-        )
-
-
-def _anthropic_block_to_dict(block: Any) -> dict[str, Any]:
-    """Convert an Anthropic content block (SDK object) to a plain dict.
-
-    Used to replay the assistant turn back into the next request without
-    depending on the SDK's serialization. Falls back to ``model_dump``
-    when available.
-    """
-    btype = getattr(block, "type", None)
-    if btype == "text":
-        return {"type": "text", "text": getattr(block, "text", "") or ""}
-    if btype == "tool_use":
-        return {
-            "type": "tool_use",
-            "id": block.id,
-            "name": block.name,
-            "input": dict(block.input or {}),
-        }
-    dump = getattr(block, "model_dump", None)
-    if callable(dump):
-        return dump()
-    return {"type": btype}
+        transport = OpenAICompatibleProvider(client=client, name=provider.value)
+        return _to_llm_response(transport.complete_with_tools(ProviderRequest(
+            model=model, system=system, max_tokens=max_tokens,
+            messages=messages, tools=tools, tool_choice=tool_choice,
+        )))

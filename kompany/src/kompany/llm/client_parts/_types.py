@@ -9,6 +9,10 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+# ToolSpec / ToolCallRequest are provider-interface types: they live in the core
+# (ADR-0012) and are re-exported here so every old import path keeps working.
+from fei2_agent_core.llm.types import ToolCallRequest, ToolSpec  # noqa: F401
+
 # Default silent-run timeout. Engine overrides via the ``llm_silent_timeout_seconds``
 # field from ``company_config``. Kept module-level so unit tests can monkeypatch.
 DEFAULT_LLM_SILENT_TIMEOUT_SECONDS = 90
@@ -34,54 +38,6 @@ class _SilentTimeoutMarker(BaseException):
         super().__init__("silent_timeout")
         self.future = future
         self.event_id = event_id
-
-
-@dataclass
-class ToolSpec:
-    """Provider-neutral tool definition (06-16-agentic-chat-engine P1).
-
-    A single description of a callable tool that each provider mixin
-    translates to its own wire format (Anthropic ``tools=`` / OpenAI
-    ``tools=[{"type":"function",...}]``). ``parameters`` is a JSON-schema
-    object describing the tool's arguments.
-    """
-
-    name: str
-    description: str
-    parameters: dict[str, Any] = field(default_factory=lambda: {
-        "type": "object", "properties": {}
-    })
-
-    def to_anthropic(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.parameters or {"type": "object", "properties": {}},
-        }
-
-    def to_openai(self) -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters or {"type": "object", "properties": {}},
-            },
-        }
-
-
-@dataclass
-class ToolCallRequest:
-    """One tool invocation the model asked for, provider-normalized.
-
-    ``call_id`` is the provider's correlation id (Anthropic ``tool_use``
-    block id / OpenAI ``tool_call`` id) that the matching result must
-    echo back so the next turn is well-formed.
-    """
-
-    call_id: str
-    name: str
-    arguments: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

@@ -1,23 +1,26 @@
 """Local ``claude`` CLI provider — headless ``-p`` mode, subscription auth.
 
-The claude_code provider shells out to the locally installed Claude Code
-CLI instead of calling an API. The CLI carries the founder's Claude
-subscription auth, so no ANTHROPIC_API_KEY is required. Model ids look
-like ``claude-code:sonnet``; the suffix after ``:`` is passed to
-``claude --model``.
-
-This module owns only the subprocess mechanics. Cost recording stays in
-:class:`kompany.llm.client.LLMClient` (single entry point — see
-the internal design spec).
+The subprocess mechanics moved to ``fei2_agent_core.llm.claude_code`` (ADR-0012); this
+module keeps the old import path and the Kompany-specific parts: the
+``KOMPANY_CLI_TIMEOUT_SECONDS`` default and the timeout hint that names Kompany's own
+knobs. Cost recording stays in :class:`kompany.llm.client.LLMClient`.
 """
 
 from __future__ import annotations
 
-import json
+import json  # noqa: F401 — kept: callers/tests reach ``claude_code.json`` / ``.subprocess``
 import os
-import subprocess
+import subprocess  # noqa: F401
 
-from kompany.llm.cli_env import cli_child_env
+from fei2_agent_core.llm.claude_code import run_claude_code as _core_run_claude_code
+
+from kompany.llm.cli_env import cli_child_env  # noqa: F401 — kept for old ``claude_code.cli_child_env`` users
+
+# Completes the core's "no output at all — …" timeout message with Kompany's knobs.
+SILENT_TIMEOUT_HINT = (
+    "check for stale kompany-mcp/claude processes and raise KOMPANY_CLI_TIMEOUT_SECONDS "
+    "only if calls are legitimately slow"
+)
 
 
 def default_timeout_seconds() -> float:
@@ -45,78 +48,6 @@ def run_claude_code(
     emits non-JSON output — the existing provider-error handling in
     ``LLMClient`` wraps it.
     """
-    cli_model = model.split(":", 1)[1] if ":" in model else "sonnet"
-    cmd = [
-        "claude",
-        "-p",
-        prompt,
-        # --system-prompt (not --append-system-prompt): replaces the CLI's
-        # default system prompt so the founder's personal CLAUDE.md /
-        # output-style customisations can't leak greetings or formatting
-        # into agent replies (they break strict-JSON parsing upstream).
-        "--system-prompt",
-        system,
-        "--model",
-        cli_model,
-        "--output-format",
-        "json",
-        "--max-turns",
-        "1",
-        # Single-shot text completion: with tools enabled the model may
-        # answer via tool_use, which --max-turns 1 turns into an
-        # error_max_turns exit. Disabling tools keeps the reply textual.
-        "--tools",
-        "",
-        # Skip user/project/local settings (output styles, personas):
-        # they rewrite replies and break strict-JSON parsing upstream.
-        "--setting-sources",
-        "",
-    ]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-            # #45/#30: no engine secrets, no nested-harness markers, and an
-            # own session so a wedged child cannot hold our process group.
-            env=cli_child_env("claude"),
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            "claude CLI not found on PATH — install Claude Code or "
-            "switch to an API-key provider"
-        ) from exc
-    except subprocess.TimeoutExpired as exc:
-        tail = ""
-        for stream in (exc.stderr, exc.stdout):
-            if stream:
-                tail = (stream.decode("utf-8", "replace") if isinstance(stream, bytes) else str(stream)).strip()[-400:]
-                if tail:
-                    break
-        raise RuntimeError(
-            f"claude CLI timed out after {timeout:.0f}s (model={cli_model})"
-            + (f"; last output: {tail}" if tail else "; no output at all — check for stale "
-               "kompany-mcp/claude processes and raise KOMPANY_CLI_TIMEOUT_SECONDS only if calls are legitimately slow")
-        ) from exc
-    stderr_tail = (proc.stderr or "").strip()[-500:]
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"claude CLI exited {proc.returncode} "
-            f"(model={cli_model}): {stderr_tail or '(no stderr)'}"
-        )
-    try:
-        payload = json.loads(proc.stdout)
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise RuntimeError(
-            f"claude CLI returned non-JSON output (model={cli_model}): "
-            f"{(proc.stdout or '').strip()[:200] or stderr_tail}"
-        ) from exc
-    usage = payload.get("usage") or {}
-    return (
-        str(payload.get("result", "")),
-        int(usage.get("input_tokens") or 0),
-        int(usage.get("output_tokens") or 0),
+    return _core_run_claude_code(
+        model, system, prompt, timeout, silent_timeout_hint=SILENT_TIMEOUT_HINT
     )
