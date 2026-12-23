@@ -5,9 +5,10 @@ Fails if
   * fei2_agent_core (source or tests) imports anything from `kompany`;
   * fei2_agent_core source imports anything outside the standard library
     (it has zero runtime dependencies);
-  * `kompany` (source or tests) imports `fei2_agent_core` — Kompany adopts the
-    core in phase 3, not before; or
   * the core's pyproject declares runtime dependencies.
+
+The dependency points one way only: `kompany` may import `fei2_agent_core`
+(adopted in phase 3), never the reverse.
 
 Imports are found by parsing, so strings and comments never trigger it. Dynamic
 imports with a literal module name — importlib.import_module("x"), import_module("x"),
@@ -72,11 +73,6 @@ def check(root: Path = ROOT) -> list[str]:
             elif in_src and top != CORE_PKG and top not in sys.stdlib_module_names:
                 errors.append(f"{rel(path)}:{line}: non-stdlib import '{top}' in the core (zero runtime dependencies)")
 
-    for path in python_files(root / "kompany"):
-        for line, top in imported_modules(path):
-            if top == CORE_PKG:
-                errors.append(f"{rel(path)}:{line}: kompany must not import {CORE_PKG} yet (adoption is phase 3)")
-
     project = tomllib.loads((core / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if project.get("dependencies"):
         errors.append(f"agent-core/pyproject.toml: runtime dependencies must be empty, got {project['dependencies']}")
@@ -89,7 +85,7 @@ def main() -> int:
         print(f"BOUNDARY VIOLATION: {error}", file=sys.stderr)
     if errors:
         return 1
-    print(f"ok: {CORE_PKG} is stdlib-only and independent of kompany, and kompany does not import it")
+    print(f"ok: {CORE_PKG} is stdlib-only and independent of kompany")
     return 0
 
 

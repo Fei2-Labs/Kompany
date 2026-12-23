@@ -26,7 +26,9 @@ merged before the CLA is signed. Rationale:
 1. Fork the repository
 2. Create a feature branch: `git checkout -b feature/your-feature`
 3. Set up the dev environment (first time only):
-   `cd kompany && python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[api,mcp,dev]"`
+   `cd kompany && python3 -m venv .venv && source .venv/bin/activate && pip install ../agent-core && pip install -e ".[api,mcp,dev]"`
+   (`kompany` depends on the shared core in `agent-core/`, which is published on
+   PyPI as 0.1.0 and later, so install it from the checkout **first** to develop against it.)
 4. Make your changes
 5. Run tests: `cd kompany && source .venv/bin/activate && python -m pytest tests/ -v`
 6. Commit with a clear message

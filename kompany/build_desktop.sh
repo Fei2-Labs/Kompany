@@ -10,7 +10,9 @@
 #
 # Prereqs:
 #   * Rust toolchain + tauri-cli: `cargo install tauri-cli --version "^2.0"`
-#   * Python venv with `pip install '.[api,desktop]'` (PyInstaller, etc.)
+#   * Python venv with `pip install ../agent-core` then
+#     `pip install '.[api,desktop]'` (PyInstaller, etc.) — kompany depends on
+#     fei2-agent-core, which build_sidecar.sh bundles from that venv
 #   * On macOS: Xcode command-line tools
 #   * On Linux: see docs/context/distribution.md for the apt-get list
 #   * On Windows: WebView2 runtime ships with Win11; install on Win10

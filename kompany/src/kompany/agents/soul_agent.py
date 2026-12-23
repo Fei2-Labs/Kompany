@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from fei2_agent_core import RoleSpec
+
 from kompany.agents.base import BaseAgent
+from kompany.agents.role_spec import role_spec_from_soul
 
 if TYPE_CHECKING:
     from kompany.config.settings import KompanySettings
@@ -154,6 +157,12 @@ class SoulAgent(BaseAgent):
 
     def system_prompt(self) -> str:
         return self._cached_system_prompt
+
+    @property
+    def role_spec(self) -> RoleSpec:
+        # No docstring fallback: this class's docstring describes the runtime,
+        # not the role. Mission comes from the soul's own mission/description.
+        return role_spec_from_soul(self.soul, role=self.role, title=self.display_name)
 
     @property
     def allowed_tools(self) -> tuple[str, ...]:

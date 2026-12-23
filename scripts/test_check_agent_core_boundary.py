@@ -53,18 +53,9 @@ def test_core_importing_kompany_is_caught(tmp_path, line, where):
     assert len(errors) == 1 and "must not import kompany" in errors[0]
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "import fei2_agent_core",
-        "from fei2_agent_core.testing import WORK_STORE_CHECKS",
-        "import importlib\nimportlib.import_module('fei2_agent_core.work')",
-        "__import__('fei2_agent_core')",
-    ],
-)
-def test_kompany_importing_the_core_is_caught(tmp_path, line):
-    errors = boundary.check(make_tree(tmp_path, kompany_src=line + "\n"))
-    assert len(errors) == 1 and "must not import fei2_agent_core" in errors[0]
+def test_kompany_may_import_the_core(tmp_path):
+    kompany_src = "from fei2_agent_core import RoleSpec\nimport importlib\nimportlib.import_module('fei2_agent_core.work')\n"
+    assert boundary.check(make_tree(tmp_path, kompany_src=kompany_src)) == []
 
 
 @pytest.mark.parametrize("line", ["import requests", "importlib.import_module('requests')", "__import__('yaml')"])
