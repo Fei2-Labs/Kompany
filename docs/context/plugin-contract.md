@@ -1,6 +1,6 @@
 # Plugin Contract
 
-Status: v1.3.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
+Status: v1.4.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
 
 The plugin contract is the stable Core↔Pro integration surface, defined in `kompany.plugins.*`. Pro / community packages register contributions via Python entry points and pin a Core version range in their `pyproject.toml`.
 
@@ -109,6 +109,14 @@ Three rules a provider author must know:
 - **A judgment observes; it never acts.** Implementations must be side-effect free with respect to company state, and should answer all questions in one round trip (questions in one call are independent and cannot see each other's answers).
 
 The seam was landed ahead of any provider so the surface is public API before the OSS announcement, and initially had no consumer. As of 2026-09-25 it has exactly one: the founder-tunable auto-approve check (`core/engine_parts/surfaces.py::_auto_approve_eligible`, via `core/approval_judgment.py`) consults it to (only) turn an already-eligible auto-approve into a hold — see [ADR-0011](../adr/0011-approval-routing-first-judgment-consumer.md). A test (`test_only_the_signed_off_consumer_imports_the_seam`) allow-lists that one consumer by name; wiring a second is a separate, founder-signed decision the same way this one was.
+
+## 1.4.0 additions (additive, 2026-12-23)
+
+| Surface | Addition | Purpose |
+|---|---|---|
+| `ToolContext` | read-only properties `workspace_id` (= `company_id`), `cost_sink`, `memory`, `grants` | `ToolContext` now satisfies the shared core's generic `fei2_agent_core.ToolContext` protocol (ADR-0012, phase 3 step 4), so a tool written against the core's context runs in Kompany. They are properties, **not fields**: the import path, every field's name, type and default, the positional constructor order, `dataclasses.fields()` and `isinstance` are exactly 1.1.0's. Kompany books spend through its own ledger and does not yet expose core-typed cost, memory or grant seams, so `cost_sink` and `memory` are `None` and `grants` is `()`; tools must tolerate that, as with every optional `ToolContext` seam. |
+
+Nothing is removed or renamed, and no plugin needs to change. The structural route was chosen over a shared base class on purpose: a dataclass base would put its fields before `run_id`, which changes positional construction and `fields()` order, and cannot hold Kompany's required fields after the core's defaulted ones.
 
 ## Workspace artifacts — the evolution lane (2026-09-07)
 

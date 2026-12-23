@@ -24,6 +24,7 @@ from fei2_agent_core.testing import (
     WORK_STORE_CHECKS,
 )
 from fei2_agent_core.evidence import MetricPolicy, MetricResult, MetricStatus
+from fei2_agent_core.approval import decide_approval
 from fei2_agent_core.policy import PolicyDecision, decide
 
 
@@ -150,6 +151,34 @@ def test_grant_rules_catch_a_rule_that_ignores_expiry():
 
     _fails(GRANT_CHECKS["expired_grant_is_refused"], always_allow)
     _fails(GRANT_CHECKS["changed_request_is_not_covered"], always_allow)
+
+
+def test_approval_rules_catch_a_paid_gate_that_a_threshold_can_override():
+    from fei2_agent_core.testing import APPROVAL_CHECKS
+
+    def lets_paid_through(tier, *, paid=False, **rest):
+        return decide_approval(tier, **rest)
+
+    def ignores_cost(tier, *, estimated_cost, thresholds, paid=False):
+        return decide_approval(tier, estimated_cost=0, thresholds=thresholds, paid=paid)
+
+    def allows_everything(tier, **rest):
+        return PolicyDecision(allowed=True, reason="yes")
+
+    _fails(APPROVAL_CHECKS["paid_action_never_runs_without_approval"], lets_paid_through)
+    _fails(APPROVAL_CHECKS["cost_above_the_tier_limit_needs_approval"], ignores_cost)
+    _fails(APPROVAL_CHECKS["approve_before_always_needs_approval"], allows_everything)
+    _fails(APPROVAL_CHECKS["unknown_tier_fails_closed"], allows_everything)
+
+
+def test_tool_context_checks_catch_a_context_missing_a_seam():
+    from fei2_agent_core.testing import TOOL_CONTEXT_CHECKS
+
+    class Bare:
+        def __init__(self, run_id):
+            self.run_id = run_id
+
+    _fails(TOOL_CONTEXT_CHECKS["context_satisfies_the_core_protocol"], Bare)
 
 
 def test_owner_rules_catch_cross_workspace_approval():

@@ -2,15 +2,17 @@
 
 import pytest
 
-from fei2_agent_core import InMemoryCostSink, InMemoryExecutor, InMemoryMemoryStore, InMemoryWorkStore
+from fei2_agent_core import BasicToolContext, InMemoryCostSink, InMemoryExecutor, InMemoryMemoryStore, InMemoryWorkStore
 from fei2_agent_core.roles import SeatKind
 from fei2_agent_core.testing import (
+    APPROVAL_CHECKS,
     COST_SINK_CHECKS,
     EXECUTOR_CHECKS,
     GRANT_CHECKS,
     MEMORY_STORE_CHECKS,
     METRIC_CHECKS,
     ORIGIN_CHECKS,
+    TOOL_CONTEXT_CHECKS,
     WORK_STORE_CHECKS,
 )
 
@@ -49,3 +51,13 @@ def test_origin_rules(name):
 @pytest.mark.parametrize("name", METRIC_CHECKS)
 def test_metric_rules(name):
     METRIC_CHECKS[name]()
+
+
+@pytest.mark.parametrize("name", APPROVAL_CHECKS)
+def test_approval_rules(name):
+    APPROVAL_CHECKS[name]()
+
+
+@pytest.mark.parametrize("name", TOOL_CONTEXT_CHECKS)
+def test_tool_context(name):
+    TOOL_CONTEXT_CHECKS[name](lambda run_id: BasicToolContext(run_id=run_id))

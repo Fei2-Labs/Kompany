@@ -79,22 +79,52 @@ class Grant:
             raise ValueError("Grant.currency needs Grant.max_amount")
 
 
+class PolicyOutcome(StrEnum):
+    """What a product must do with a `PolicyDecision`."""
+
+    ALLOW = "allow"  # proceed
+    ALLOW_THEN_NOTIFY = "allow_then_notify"  # proceed, then tell the owner afterwards
+    NEEDS_APPROVAL = "needs_approval"  # hold until a human approves; not refused outright
+    DENY = "deny"  # refused
+
+
+_ALLOWING = frozenset({PolicyOutcome.ALLOW, PolicyOutcome.ALLOW_THEN_NOTIFY})
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PolicyDecision:
     """The answer to "may this happen?".
 
-    Invariant: always carries a non-empty reason, and a deny never names a grant;
-    an allow from `decide` names the covering grant.
+    `allowed` is True only when the action may proceed without a human decision
+    now. `outcome` says why not when it is False: a DENY is refused, NEEDS_APPROVAL
+    waits for a human, and ALLOW_THEN_NOTIFY proceeds but must be reported
+    afterwards. Left unset, `outcome` is ALLOW or DENY, so a decision built from
+    `allowed` and `reason` alone (as `decide` does) keeps its meaning.
+
+    Invariants: always carries a non-empty reason, `outcome` agrees with `allowed`,
+    and a deny or an approval-wait never names a grant; an allow from `decide`
+    names the covering grant.
     """
 
     allowed: bool
     reason: str
     grant_id: str | None = None
+    outcome: PolicyOutcome | None = None
 
     def __post_init__(self) -> None:
         require_text(self.reason, "PolicyDecision.reason")
+        if self.outcome is None:
+            object.__setattr__(self, "outcome", PolicyOutcome.ALLOW if self.allowed else PolicyOutcome.DENY)
+        elif not isinstance(self.outcome, PolicyOutcome):
+            raise ValueError("PolicyDecision.outcome must be a PolicyOutcome")
+        if (self.outcome in _ALLOWING) != self.allowed:
+            raise ValueError("PolicyDecision.outcome must agree with PolicyDecision.allowed")
         if not self.allowed and self.grant_id is not None:
             raise ValueError("a deny does not name a grant")
+
+    @property
+    def needs_approval(self) -> bool:
+        return self.outcome is PolicyOutcome.NEEDS_APPROVAL
 
 
 def scope_covers(granted: str, requested: str) -> bool:

@@ -10,12 +10,14 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Callable
 
+from ..approval import ApprovalThresholds, RiskTier, decide_approval
 from ..origin import ApprovalRefused, Origin, owner_grant_from_origin
-from ..policy import ApprovalKind, Grant, PolicyDecision, decide
+from ..policy import ApprovalKind, Grant, PolicyDecision, PolicyOutcome, decide
 from ..principal import PrincipalKind
 from ._fixtures import HOUR, T0, check, principal
 
 Decide = Callable[..., PolicyDecision]
+DecideApproval = Callable[..., PolicyDecision]
 OwnerGrantFromOrigin = Callable[..., Grant]
 
 OWNER = principal("owner-1", PrincipalKind.OWNER)
@@ -166,6 +168,54 @@ def check_owner_grant_dies_when_ownership_changes(decide_fn: Decide = decide) ->
           "only OWNER approvals are tied to the workspace owner; delegations stand on their own basis")
 
 
+THRESHOLDS = ApprovalThresholds(auto_max_cost=5, notify_max_cost=50)
+
+
+def _tier(decide_fn: DecideApproval, tier, cost, **extra) -> PolicyDecision:
+    return decide_fn(tier, estimated_cost=cost, thresholds=THRESHOLDS, **extra)
+
+
+def check_approve_before_always_needs_approval(decide_fn: DecideApproval = decide_approval) -> None:
+    for cost in (None, 0, 0.01, 1000):
+        decision = _tier(decide_fn, RiskTier.APPROVE_BEFORE, cost)
+        check(not decision.allowed and decision.outcome is PolicyOutcome.NEEDS_APPROVAL,
+              f"an approve-before action costing {cost!r} must wait for approval")
+        check(decision.reason and decision.grant_id is None, "the hold must carry a reason and no grant")
+
+
+def check_cost_within_the_tier_limit_proceeds(decide_fn: DecideApproval = decide_approval) -> None:
+    for tier, limit, outcome in (
+        (RiskTier.AUTO, 5, PolicyOutcome.ALLOW),
+        (RiskTier.NOTIFY_AFTER, 50, PolicyOutcome.ALLOW_THEN_NOTIFY),
+    ):
+        for cost in (None, 0, limit):
+            decision = _tier(decide_fn, tier, cost)
+            check(decision.allowed and decision.outcome is outcome,
+                  f"a {tier.value} action costing {cost!r} is within its limit and must proceed")
+
+
+def check_cost_above_the_tier_limit_needs_approval(decide_fn: DecideApproval = decide_approval) -> None:
+    for tier, limit in ((RiskTier.AUTO, 5), (RiskTier.NOTIFY_AFTER, 50)):
+        for cost in (limit + 0.01, limit * 10, float("inf"), float("nan")):
+            decision = _tier(decide_fn, tier, cost)
+            check(not decision.allowed and decision.outcome is PolicyOutcome.NEEDS_APPROVAL and decision.reason,
+                  f"a {tier.value} action costing {cost!r} is above its limit and must need approval")
+    check(_tier(decide_fn, RiskTier.AUTO, 5.01).needs_approval, "the tier limits are independent of each other")
+
+
+def check_paid_action_never_runs_without_approval(decide_fn: DecideApproval = decide_approval) -> None:
+    for tier in RiskTier:
+        for cost in (None, 0, 1):
+            decision = _tier(decide_fn, tier, cost, paid=True)
+            check(not decision.allowed and decision.outcome is PolicyOutcome.NEEDS_APPROVAL,
+                  f"a paid {tier.value} action costing {cost!r} must never run without approval")
+
+
+def check_unknown_tier_fails_closed(decide_fn: DecideApproval = decide_approval) -> None:
+    for tier in ("unknown", "", None):
+        check(not _tier(decide_fn, tier, 0).allowed, f"tier {tier!r} is not a risk tier and must not be allowed")
+
+
 GRANT_CHECKS: dict[str, Callable[..., None]] = {
     fn.__name__.removeprefix("check_"): fn
     for fn in (
@@ -180,4 +230,14 @@ GRANT_CHECKS: dict[str, Callable[..., None]] = {
 ORIGIN_CHECKS: dict[str, Callable[..., None]] = {
     "relay_never_becomes_owner_approval": check_relay_never_becomes_owner_approval,
     "owner_approval_is_bound_to_the_workspace": check_owner_approval_is_bound_to_the_workspace,
+}
+APPROVAL_CHECKS: dict[str, Callable[..., None]] = {
+    fn.__name__.removeprefix("check_"): fn
+    for fn in (
+        check_approve_before_always_needs_approval,
+        check_cost_within_the_tier_limit_proceeds,
+        check_cost_above_the_tier_limit_needs_approval,
+        check_paid_action_never_runs_without_approval,
+        check_unknown_tier_fails_closed,
+    )
 }

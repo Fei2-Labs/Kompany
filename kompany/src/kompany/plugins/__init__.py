@@ -56,7 +56,7 @@ from kompany.plugins.contract import (
 )
 from kompany.plugins.loader import discover, registered
 
-__contract_version__ = "1.3.0"
+__contract_version__ = "1.4.0"
 
 ENTRY_POINT_GROUPS = (
     "kompany.workflows",

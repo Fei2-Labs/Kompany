@@ -163,3 +163,12 @@ extra fails with a `pip install 'fei2-agent-core[...]'` message. The boundary ch
 exactly those two SDKs, only inside functions, only while the extra is declared. Decision §5
 ("no dependency on … any database, or on any UI") is unchanged; the wording "stdlib only"
 now means *at import time and in the base install*. The original text above is left as written.
+
+### 2026-12-23 — approval policy and a generic tool context moved in
+
+Phase 3 step 4 (core 0.4.0) adds two things the products share, both inside existing concepts:
+
+- **Approval tiers as policy** (`Grant` / `PolicyDecision`). `decide_approval(tier, estimated_cost, thresholds, paid)` takes a risk tier (`auto` / `notify-after` / `approve-before`) and returns a `PolicyDecision`. `PolicyDecision` gains an optional `outcome` (`allow`, `allow_then_notify`, `needs_approval`, `deny`) so "held for a human" is distinguishable from "refused"; it defaults from `allowed`, so existing decisions are unchanged. Kompany's `AutonomyGate` delegates to it and keeps every public method and boolean result; founder rules (`check_rules`) and Kompany's tier names (`auto` / `ceo` / `master`) stay in Kompany, mapped onto the core tiers. Keel uses the same function for `code_run`, file writes and external actions in phase 4.
+- **A generic tool context.** The core defines `ToolContext` as a `typing.Protocol` (run id, workspace id, project id, optional `CostSink`, `MemoryStore`, grants). Kompany's plugin `ToolContext` satisfies it structurally through read-only properties rather than by inheriting from it: a dataclass base would put its fields first and change the positional constructor and `dataclasses.fields()` order that plugins depend on. This is an additive plugin-contract minor (1.4.0), with the old shape kept as the Consequences above require; see `docs/context/plugin-contract.md` "1.4.0 additions".
+
+The original text above is left as written.

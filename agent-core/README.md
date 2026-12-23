@@ -18,8 +18,8 @@ pip install "fei2-agent-core[anthropic]"       # + the Anthropic SDK, for Anthro
 pip install "fei2-agent-core[openai]"          # + the OpenAI SDK, for OpenAICompatibleProvider
 ```
 
-Python 3.11+, **no runtime dependencies** in the base install. Status: **alpha (0.3.x)** — the
-API may still change between minor versions until 1.0; pin `fei2-agent-core>=0.3,<0.4`.
+Python 3.11+, **no runtime dependencies** in the base install. Status: **alpha (0.4.x)** — the
+API may still change between minor versions until 1.0; pin `fei2-agent-core>=0.4,<0.5`.
 Kompany depends on it (ADR-0012, phase 3); Keel adopts it in phase 4.
 
 ## What is in the package
@@ -35,12 +35,31 @@ idempotency key.
 | `Principal` | `Principal`, `PrincipalKind` | a verified actor; only an OWNER principal can be an owner approver |
 | `RoleSpec` / `Seat` | `RoleSpec`, `Seat`, `SeatKind` | a seat binds a role to a native, external or human actor |
 | `WorkItem` + `Claim` + `Receipt` | `WorkItem`, `Claim`, `Receipt`, `ClaimResult`, `WorkStore`, `InMemoryWorkStore`, `run_claimed` | claim **before** execution; one winner; lease expiry; only the holder releases; a receipt is recorded once |
-| `Grant` / `PolicyDecision` | `Grant`, `ApprovalKind`, `PolicyDecision`, `decide`, `scope_covers` | default deny; expired, out-of-scope or changed requests are not covered |
+| `Grant` / `PolicyDecision` | `Grant`, `ApprovalKind`, `PolicyDecision`, `PolicyOutcome`, `decide`, `scope_covers`, `RiskTier`, `ApprovalThresholds`, `decide_approval`, `ToolContext`, `BasicToolContext` | default deny; expired, out-of-scope or changed requests are not covered; a risk tier plus a cost threshold says "proceed" or "needs approval"; a paid action never runs without approval |
 | `Origin` | `Origin`, `owner_approval_decision`, `owner_grant_from_origin`, `ApprovalRefused` | a relayed message never becomes an owner approval; an owner approves only inside their own workspace |
 | `MemoryRecord` + `MemoryStore` | `MemoryRecord`, `MemoryScope`, `ScopeKind`, `Provenance`, `Visibility`, `MemoryStore`, `InMemoryMemoryStore` | recall never returns a record outside the caller's scopes |
 | `EvidenceEvent` + `MetricPolicy` | `EvidenceEvent`, `EvidenceOutcome`, `MetricPolicy`, `MetricResult`, `MetricStatus` | zero samples is `unknown`, never a pass |
 | `CostEvent` + `CostSink` | `CostEvent`, `CostSink`, `InMemoryCostSink` | a duplicate cost is recorded once |
 | `ExecutorAdapter` | `ExecutorAdapter`, `InMemoryExecutor`, `CliHarnessExecutor` | receipts are attributed to the claim and keyed by it |
+
+## Approval policy and the tool context
+
+`decide_approval(tier, estimated_cost=, thresholds=, paid=)` is the pure rule behind "does this
+action need a human first?". A `RiskTier` is `AUTO` (runs while its cost stays within
+`thresholds.auto_max_cost`), `NOTIFY_AFTER` (runs within `notify_max_cost` and must be reported
+afterwards) or `APPROVE_BEFORE` (always waits). `paid=True` is the hard gate for actions that spend
+real money: it needs approval whatever the tier or threshold. The answer is a `PolicyDecision`
+whose `outcome` (`PolicyOutcome`: `ALLOW`, `ALLOW_THEN_NOTIFY`, `NEEDS_APPROVAL`, `DENY`) tells a
+held action from a refused one; `allowed` is still True only when it may proceed now, so a
+decision built from `allowed` and `reason` alone (as `decide` does) is unchanged. The rule fails
+closed on an unknown tier or a cost that is not a number. Which tier a tool or action gets, and
+the thresholds, are the product's policy and stay in the product.
+
+`ToolContext` is the `typing.Protocol` a tool in any host can rely on: `run_id`, `workspace_id`,
+`project_id`, and the optional seams `cost_sink`, `memory` and `grants`. A host's own context
+satisfies it structurally (matching attributes, no base class), so it keeps its own constructor;
+`BasicToolContext` is a plain frozen implementation for hosts without one. `TOOL_CONTEXT_CHECKS`
+in the contract kit checks a host's context against it.
 
 The concept list is the one in ADR-0012, and nothing else. `fei2_agent_core.harness` (below) is
 the CLI-harness half of `ExecutorAdapter`, and `fei2_agent_core.llm` the native-LLM half (the
@@ -164,6 +183,8 @@ def test_file_memory_store(name, tmp_path):
 | `MEMORY_STORE_CHECKS` | a fresh `MemoryStore` | out-of-scope memory never returned, private visibility, idempotent put |
 | `COST_SINK_CHECKS` | a fresh `CostSink` | duplicate cost recorded once (also under threads) |
 | `EXECUTOR_CHECKS` | an `ExecutorAdapter` | receipt matches item, claim and holder; key stable per claim |
+| `APPROVAL_CHECKS` | *(none)* — `decide_fn=` | approve-before always needs approval, cost within / above the tier limit, a paid action never runs without approval, an unknown tier fails closed |
+| `TOOL_CONTEXT_CHECKS` | `make(run_id)` returning your context | it satisfies the `ToolContext` protocol and reports absent seams as `None` / empty |
 | `GRANT_CHECKS` | *(none)* — `decide_fn=` | expired grant refused, out-of-scope refused, changed request not covered, owner grant dies when ownership changes |
 | `ORIGIN_CHECKS` | *(none)* — `owner_grant=` | relay never becomes owner approval; cross-workspace owner approval refused |
 | `METRIC_CHECKS` | *(none)* — `evaluate=` | zero samples is unknown, hard failures, duplicates counted once |
