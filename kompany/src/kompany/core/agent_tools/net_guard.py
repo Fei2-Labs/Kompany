@@ -69,10 +69,11 @@ def check_url(url: str, *, resolver: Callable[[str], list[str]] | None = None) -
         raise BlockedURL(f"host {host!r} does not resolve")
     for addr in addresses:
         try:
-            if _ip_blocked(ipaddress.ip_address(addr)):
-                raise BlockedURL(f"host {host!r} resolves to non-public address {addr}")
+            ip = ipaddress.ip_address(addr)
         except ValueError:
             raise BlockedURL(f"host {host!r} resolved to an unparsable address {addr!r}") from None
+        if _ip_blocked(ip):
+            raise BlockedURL(f"host {host!r} resolves to non-public address {addr}")
     return url
 
 
