@@ -257,13 +257,20 @@ class WorkflowsMixin:
         if payload.get("effect_applied"):
             return {"status": "already_applied"}
         step_id = str(payload.get("step_id") or "")
-        result = self.run_workflow(
-            str(payload.get("workflow_id")), payload.get("inputs") or {},
-            project_id=payload.get("project_id"), directive_id=payload.get("directive_id"),
-            start_at=step_id, prior_outputs=payload.get("prior_outputs") or {},
-            force_auto={step_id}, resumed_from=request.id,
-            trigger=payload.get("trigger") or None,
-        )
+        trigger = payload.get("trigger") or None
+        from kompany.core.scheduled_workflows import resumed_run_claim
+
+        # A scheduled run keeps its schedule claimed while it resumes, so
+        # the next occurrence cannot start beside it (issue #164).
+        with resumed_run_claim(self, trigger) as claim:
+            result = self.run_workflow(
+                str(payload.get("workflow_id")), payload.get("inputs") or {},
+                project_id=payload.get("project_id"), directive_id=payload.get("directive_id"),
+                start_at=step_id, prior_outputs=payload.get("prior_outputs") or {},
+                force_auto={step_id}, resumed_from=request.id,
+                trigger=trigger,
+            )
+            claim["result"] = result
         self.approvals.update_payload(request.id, {
             "effect_applied": True, "resumed_run_id": result.get("run_id"),
             "resume_status": result.get("status"),

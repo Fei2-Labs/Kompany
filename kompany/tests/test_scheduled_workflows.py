@@ -664,9 +664,33 @@ def test_real_engine_run_records_trigger_and_keeps_the_approval_gate(monkeypatch
     gate2 = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
     assert gate2.payload["step_id"] == "publish" and gate2.payload["trigger"] == trigger
     assert sched.tick(at(22, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
-    # Approving the last gate completes the run, which keeps its trigger.
+    # Approving the last gate resumes the run. While it executes, the card is
+    # already approved; the schedule's claim must still block a new run.
+    during: dict = {}
+    real_get = eng.registry.get
+
+    def get(role, company_state=None):
+        agent = real_get(role, company_state)
+        real_call = agent.call
+
+        def call(prompt, *a, **k):
+            if prompt.startswith("Publish") and not during:
+                during["row"] = rows(eng)[0]["status"]
+                during["actions"] = sched.tick(at(23, 6, 2))
+            return real_call(prompt, *a, **k)
+
+        agent.call = call
+        return agent
+
+    eng.registry.get = get
     eng.approve_request(gate2.id)
-    assert sched.tick(at(23, 6, 2)) == ["scheduled_workflow_started:gated-daily:gated-wf"]
+    assert during["row"] == "running"
+    assert during["actions"][0].startswith("scheduled_workflow_skipped_overlap:gated-daily:")
+    first = rows(eng)[0]
+    assert first["status"] == "completed" and first["lease_until"] is None
+    assert json.loads(first["detail"])["resumed_run_id"]
+    # The run finished: the next occurrence starts normally.
+    assert sched.tick(at(24, 6, 2)) == ["scheduled_workflow_started:gated-daily:gated-wf"]
     resumed = eng.db.execute(
         "SELECT detail FROM audit_log WHERE event_type = 'workflow.completed' ORDER BY id"
     ).fetchone()
@@ -730,4 +754,26 @@ def test_tick_leaves_no_open_transaction_that_would_block_other_processes(tmp_pa
         sched.tick(now)
         assert engine.db.conn.in_transaction is False
     WorkflowScheduler(FakeEngine(tmp_path, []), 300).tick(at(19, 6, 12))
+    assert engine.db.conn.in_transaction is False
+
+
+def test_resumed_run_claim_records_failure_and_ignores_manual_runs(tmp_path):
+    from kompany.core.scheduled_workflows import resumed_run_claim
+
+    engine = FakeEngine(tmp_path, [DAILY])
+    engine.result = {"status": "paused", "approval_id": "a1"}
+    sched = sync_scheduler(engine)
+    sched.tick(at(18, 7))
+    sched.tick(at(19, 6, 2))
+    trigger = engine.runs[0]["trigger"]
+    with resumed_run_claim(engine, None) as holder:  # manual: no-op
+        assert holder == {}
+    assert rows(engine)[0]["status"] == "paused"
+    with pytest.raises(RuntimeError):
+        with resumed_run_claim(engine, trigger):
+            row = rows(engine)[0]
+            assert row["status"] == "running" and row["owner"].startswith("resume:")
+            raise RuntimeError("step crashed")
+    row = rows(engine)[0]
+    assert row["status"] == "failed" and row["lease_until"] is None
     assert engine.db.conn.in_transaction is False

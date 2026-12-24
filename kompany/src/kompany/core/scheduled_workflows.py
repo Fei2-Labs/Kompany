@@ -41,7 +41,8 @@ occurrence: adding config never fires at once.
 
 **Overlap.** If the previous run of the same schedule is still running (or
 any open approval card carries its trigger: the first gate, a revised
-successor card or a later gate), the new occurrence is recorded as
+successor card or a later gate; or an approved card is resuming it, see
+:func:`resumed_run_claim`), the new occurrence is recorded as
 ``skipped_overlap`` and not started. Runs hold a lease in their row that
 the owning process renews every tick; the lease of a process that died
 expires after ``max(900 s, 3 ticks)`` and its row becomes ``abandoned``.
@@ -85,9 +86,10 @@ import re
 import socket
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 from zoneinfo import ZoneInfo
 
 from kompany.core.cron import CronSpec
@@ -602,6 +604,87 @@ class WorkflowScheduler:
 
 
 # ---------------------------------------------------------------------------
+# Resumed runs (approval effect)
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def resumed_run_claim(engine: Any, trigger: Mapping[str, Any] | None) -> Iterator[dict[str, Any]]:
+    """Hold the schedule's claim while an approved scheduled run resumes.
+
+    Approving a ``workflow_step`` card resumes the run synchronously, in
+    whatever process handled the approval, after the card is already
+    ``approved``. Without a claim, the next occurrence could start next to
+    it. This marks the occurrence row ``running`` with a lease renewed by a
+    small thread, then records the final status. The caller stores the run
+    result in ``holder["result"]``. A no-op for manual runs.
+    """
+    holder: dict[str, Any] = {}
+    if not trigger or trigger.get("type") != "schedule":
+        yield holder
+        return
+    db = engine.db
+    key = (str(trigger.get("schedule_id")), str(trigger.get("occurrence")))
+    owner = f"resume:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    lease = timedelta(seconds=MIN_LEASE_SECONDS)
+
+    def _write(sql: str, params: tuple) -> None:
+        with db.locked():
+            db.execute(sql, params)
+            db.commit()
+
+    try:
+        _write(
+            """UPDATE scheduled_workflow_runs
+               SET status = 'running', owner = ?, lease_until = ?, finished_at = NULL
+               WHERE schedule_id = ? AND occurrence_utc = ?""",
+            (owner, _iso(datetime.now(UTC) + lease), *key),
+        )
+    except Exception:  # noqa: BLE001 — never block the approval itself
+        log.exception("scheduled workflow %s: could not claim resumed run", key[0])
+        yield holder
+        return
+    stop = threading.Event()
+
+    def _renew() -> None:
+        while not stop.wait(lease.total_seconds() / 3):
+            try:
+                _write(
+                    """UPDATE scheduled_workflow_runs SET lease_until = ?
+                       WHERE owner = ? AND status = 'running'""",
+                    (_iso(datetime.now(UTC) + lease), owner),
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("scheduled workflow %s: lease renewal failed", key[0])
+
+    renewer = threading.Thread(target=_renew, name=f"scheduled-workflow-resume:{key[0]}", daemon=True)
+    renewer.start()
+    try:
+        yield holder
+    finally:
+        stop.set()
+        result = holder.get("result") or {}
+        failed = [st for st in result.get("steps") or [] if st.get("error")]
+        detail = {
+            "resumed_run_id": result.get("run_id"),
+            "approval_id": result.get("approval_id"),
+            "paused_at": result.get("paused_at"),
+            "total_cost_usd": result.get("total_cost_usd"),
+            "error": _short(failed[0]["error"]) if failed else None,
+        }
+        try:
+            _write(
+                """UPDATE scheduled_workflow_runs
+                   SET status = ?, finished_at = ?, lease_until = NULL, detail = ?
+                   WHERE owner = ?""",
+                (str(result.get("status") or FAILED), _iso(datetime.now(UTC)),
+                 json.dumps({k: v for k, v in detail.items() if v is not None}), owner),
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("scheduled workflow %s: could not record resumed outcome", key[0])
+
+
+# ---------------------------------------------------------------------------
 # Status view (``kompany workflows schedules``)
 # ---------------------------------------------------------------------------
 
@@ -651,4 +734,5 @@ __all__ = [
     "known_workflows",
     "parse_schedule",
     "parse_schedules",
+    "resumed_run_claim",
 ]
