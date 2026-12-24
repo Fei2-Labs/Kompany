@@ -773,7 +773,36 @@ def test_resumed_run_claim_records_failure_and_ignores_manual_runs(tmp_path):
         with resumed_run_claim(engine, trigger):
             row = rows(engine)[0]
             assert row["status"] == "running" and row["owner"].startswith("resume:")
+            from kompany.core.drain import get_drain_registry
+
+            assert get_drain_registry().counts()["workflow_run"] == 1
             raise RuntimeError("step crashed")
     row = rows(engine)[0]
     assert row["status"] == "failed" and row["lease_until"] is None
     assert engine.db.conn.in_transaction is False
+
+
+def test_lease_is_renewed_without_ticks_and_run_counts_for_drain(tmp_path, monkeypatch):
+    """A live run keeps its lease even when its ticker does not tick again
+    (a long advance step), and a deployment drain waits for it."""
+    from kompany.core.drain import get_drain_registry
+
+    monkeypatch.setattr(sw, "MIN_LEASE_SECONDS", 3)  # lease 3 s, renewed every 1 s
+    entries = [{**DAILY, "cron": "* * * * *", "timezone": "UTC"}]
+    engine = FakeEngine(tmp_path, entries)
+    engine.gate = threading.Event()
+    sched = WorkflowScheduler(engine, 1)
+    t0 = datetime.now(UTC)
+    sched.tick(t0 - timedelta(minutes=2))
+    assert sched.tick(t0)[0].startswith("scheduled_workflow_started:")
+    first_lease = rows(engine)[0]["lease_until"]
+    assert get_drain_registry().counts()["workflow_run"] == 1
+    time.sleep(4.5)  # past the original lease, no tick in between
+    other = WorkflowScheduler(FakeEngine(tmp_path, entries), 1)
+    other._renew_and_reap(datetime.now(UTC))  # another process reaping
+    row = rows(engine)[0]
+    assert row["status"] == "running" and row["lease_until"] > first_lease
+    engine.gate.set()
+    sched.wait_idle()
+    assert rows(engine)[0]["status"] == "completed"
+    assert get_drain_registry().counts()["workflow_run"] == 0

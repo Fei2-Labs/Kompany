@@ -44,10 +44,13 @@ any open approval card carries its trigger: the first gate, a revised
 successor card or a later gate; or an approved card is resuming it, see
 :func:`resumed_run_claim`), the new occurrence is recorded as
 ``skipped_overlap`` and not started. Runs hold a lease in their row that
-the owning process renews every tick; the lease of a process that died
+a small thread of the owning process renews every lease/3, independent of
+ticks; the lease of a process that died
 expires after ``max(900 s, 3 ticks)`` and its row becomes ``abandoned``.
 
-**Non-blocking.** The tick only claims and starts. Each run executes on its
+**Non-blocking.** The tick only claims and starts. Running scheduled runs
+count as ``workflow_run`` operations in the drain registry, so
+``ready_for_restart`` waits for them. Each run executes on its
 own daemon thread, so a slow or failing workflow never delays task
 assignment or the other schedules. At most :data:`MAX_CONCURRENT_RUNS`
 scheduled runs execute at once per process; a due occurrence over the cap
@@ -313,6 +316,32 @@ def _short(text: Any, limit: int = 300) -> str:
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
+def _keep_lease(db: Any, lease: timedelta, where: str, params: tuple, name: str) -> threading.Event:
+    """Renew ``lease_until`` of the matching running row(s) every lease/3.
+
+    Runs on its own daemon thread, so the lease of a live run never depends
+    on the ticker reaching its next tick (a long ``advance`` step can hold
+    the tick past the lease). Set the returned event to stop it.
+    """
+    stop = threading.Event()
+
+    def _renew() -> None:
+        while not stop.wait(lease.total_seconds() / 3):
+            try:
+                with db.locked():
+                    db.execute(
+                        f"UPDATE scheduled_workflow_runs SET lease_until = ? "
+                        f"WHERE status = 'running' AND {where}",
+                        (_iso(datetime.now(UTC) + lease), *params),
+                    )
+                    db.commit()
+            except Exception:  # noqa: BLE001 — retried on the next interval
+                log.exception("scheduled workflow lease renewal failed (%s)", name)
+
+    threading.Thread(target=_renew, name=f"scheduled-workflow-lease:{name}", daemon=True).start()
+    return stop
+
+
 class WorkflowScheduler:
     """Claims due occurrences and runs them off the tick thread."""
 
@@ -537,7 +566,15 @@ class WorkflowScheduler:
 
     def run_claimed(self, schedule: Schedule, occurrence: datetime, trigger: dict[str, Any]) -> None:
         """Run one claimed occurrence and record its outcome. Never raises."""
+        from kompany.core.drain import get_drain_registry
+
         status, run_id, detail = FAILED, None, {}
+        keeper = _keep_lease(
+            self.db, self.lease, "schedule_id = ? AND occurrence_utc = ? AND owner = ?",
+            (schedule.id, _iso(occurrence), self.owner), schedule.id,
+        )
+        drain = get_drain_registry().track("workflow_run")
+        drain.__enter__()
         try:
             result = self._engine.run_workflow(
                 schedule.workflow_id,
@@ -562,6 +599,7 @@ class WorkflowScheduler:
                         f"Scheduled workflow {schedule.workflow_id} failed before it ran",
                         schedule, occurrence, {"error": detail["error"]})
         finally:
+            keeper.set()
             try:
                 with self.db.locked():
                     self.db.execute(
@@ -579,6 +617,7 @@ class WorkflowScheduler:
             with self._lock:
                 if self._inflight.get(schedule.id) is threading.current_thread():
                     del self._inflight[schedule.id]
+            drain.__exit__(None, None, None)
 
     # -- audit ---------------------------------------------------------
 
@@ -644,21 +683,11 @@ def resumed_run_claim(engine: Any, trigger: Mapping[str, Any] | None) -> Iterato
         log.exception("scheduled workflow %s: could not claim resumed run", key[0])
         yield holder
         return
-    stop = threading.Event()
+    from kompany.core.drain import get_drain_registry
 
-    def _renew() -> None:
-        while not stop.wait(lease.total_seconds() / 3):
-            try:
-                _write(
-                    """UPDATE scheduled_workflow_runs SET lease_until = ?
-                       WHERE owner = ? AND status = 'running'""",
-                    (_iso(datetime.now(UTC) + lease), owner),
-                )
-            except Exception:  # noqa: BLE001
-                log.exception("scheduled workflow %s: lease renewal failed", key[0])
-
-    renewer = threading.Thread(target=_renew, name=f"scheduled-workflow-resume:{key[0]}", daemon=True)
-    renewer.start()
+    stop = _keep_lease(db, lease, "owner = ?", (owner,), f"resume:{key[0]}")
+    drain = get_drain_registry().track("workflow_run")
+    drain.__enter__()
     try:
         yield holder
     finally:
@@ -682,6 +711,8 @@ def resumed_run_claim(engine: Any, trigger: Mapping[str, Any] | None) -> Iterato
             )
         except Exception:  # noqa: BLE001
             log.exception("scheduled workflow %s: could not record resumed outcome", key[0])
+        finally:
+            drain.__exit__(None, None, None)
 
 
 # ---------------------------------------------------------------------------
