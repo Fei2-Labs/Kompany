@@ -24,6 +24,8 @@ CLI_AUTH_PASSTHROUGH: dict[str, tuple[str, ...]] = {
     "claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
     "opencode": ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"),
     "codex": ("OPENAI_API_KEY", "CODEX_HOME"),
+    # kiro-cli (KiroAcpProvider) logs in through its own config dir, not the environment.
+    "kiro": (),
 }
 
 # Markers that make a child CLI think it is a nested Claude Code session.

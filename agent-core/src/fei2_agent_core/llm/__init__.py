@@ -4,7 +4,7 @@ Standard library only at import time. The model SDKs are optional extras
 (``fei2-agent-core[anthropic]``, ``fei2-agent-core[openai]``), imported lazily inside
 the provider that uses them; using such a provider without its extra raises
 :class:`MissingExtraError` naming the extra to install. CLI-backed providers
-(``claude``, ``codex``, ``opencode``) need no SDK, only the CLI on PATH.
+(``claude``, ``codex``, ``opencode``, ``kiro``) need no SDK, only the CLI on PATH.
 
 A provider never books cost: it returns :class:`Usage`, the host prices it
 (:func:`estimate_cost`) and records it through its own ledger / ``CostSink``.
@@ -18,6 +18,7 @@ from .claude_code import ClaudeCodeProvider
 from .cli_providers import CodexCliProvider, OpencodeCliProvider
 from .echo import EchoProvider
 from .errors import is_quota_error
+from .kiro_acp import KiroAcpProvider, KiroSessionError, KiroToolAttempt
 from .models import ModelPricing, estimate_cost, resolve_cost
 from .openai_provider import (
     OpenAICompatibleProvider,
@@ -48,6 +49,9 @@ __all__ = [
     "ClaudeCodeProvider",
     "CodexCliProvider",
     "EchoProvider",
+    "KiroAcpProvider",
+    "KiroSessionError",
+    "KiroToolAttempt",
     "LLMProvider",
     "MissingExtraError",
     "ModelPricing",

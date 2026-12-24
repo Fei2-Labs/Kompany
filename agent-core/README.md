@@ -126,6 +126,7 @@ usd = estimate_cost(resp.model, resp.usage.input_tokens, resp.usage.output_token
 | `ProviderRequest`, `ProviderResponse`, `Usage`, `ToolSpec`, `ToolCallRequest` | stdlib dataclasses; `Usage` is input/output tokens as the provider reported them |
 | `AnthropicProvider`, `OpenAICompatibleProvider` | API providers (OpenAI, Gemini, GLM, Kimi, any compatible proxy, the ChatGPT-subscription route via `chatgpt_oauth_client`); native tool use |
 | `ClaudeCodeProvider`, `CodexCliProvider`, `OpencodeCliProvider` | one-shot CLI providers on the user's saved subscription login; no tool use (`complete_with_tools` raises `ValueError`) |
+| `KiroAcpProvider` | persistent-session provider over the local `kiro-cli acp` (JSON-RPC subprocess, subscription login); no native tool use, and locked down: tool-less agent, empty trust set, every permission request denied, any tool-call notification aborts the call |
 | `EchoProvider` | deterministic fake for tests: `Echo: <prompt>`, word-count usage, records `calls` |
 | `Provider`, `detect_provider`, `provider_supports_native_tools` | provider ids and model-id routing by prefix (`claude-code:`, `codex:`, `gpt-`, …) |
 | `estimate_cost`, `resolve_cost`, `ModelPricing`, `PRICING` (`fei2_agent_core.llm.models`) | the model catalog and per-token prices, so a host can turn `Usage` into a `CostEvent` amount |
