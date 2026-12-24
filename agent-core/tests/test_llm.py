@@ -15,6 +15,7 @@ from fei2_agent_core.llm import (
     ClaudeCodeProvider,
     CodexCliProvider,
     EchoProvider,
+    KiroAcpProvider,
     LLMProvider,
     MissingExtraError,
     OpencodeCliProvider,
@@ -118,6 +119,7 @@ def test_sdk_smoke_when_the_extras_are_installed():
         ClaudeCodeProvider(),
         CodexCliProvider(),
         OpencodeCliProvider(),
+        KiroAcpProvider(),
     ],
 )
 def test_every_provider_satisfies_the_protocol(provider):
