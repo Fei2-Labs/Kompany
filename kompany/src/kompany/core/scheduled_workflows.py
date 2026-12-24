@@ -40,7 +40,8 @@ skipping normal ticks. A new schedule (or an edited ``cron`` or
 occurrence: adding config never fires at once.
 
 **Overlap.** If the previous run of the same schedule is still running (or
-paused on a pending approval card), the new occurrence is recorded as
+any open approval card carries its trigger: the first gate, a revised
+successor card or a later gate), the new occurrence is recorded as
 ``skipped_overlap`` and not started. Runs hold a lease in their row that
 the owning process renews every tick; the lease of a process that died
 expires after ``max(900 s, 3 ticks)`` and its row becomes ``abandoned``.
@@ -435,22 +436,22 @@ class WorkflowScheduler:
         return cur.rowcount == 1
 
     def _paused_pending(self, schedule: Schedule) -> bool:
-        """Is the schedule's latest run paused on a still-pending approval?"""
-        row = self.db.execute(
-            """SELECT detail FROM scheduled_workflow_runs
-               WHERE schedule_id = ? AND status = 'paused'
-               ORDER BY occurrence_utc DESC LIMIT 1""",
-            (schedule.id,),
-        ).fetchone()
-        if row is None:
-            return False
-        approval_id = (json.loads(row["detail"] or "{}") or {}).get("approval_id")
+        """Is a run of this schedule waiting on an open approval card?
+
+        Looks at every open card, not only the one the run first filed: a
+        revision creates a successor card (payload copied, trigger
+        included) and approving one gate can pause the resumed run at the
+        next gate with a new card. Both carry this schedule's trigger.
+        """
         approvals = getattr(self._engine, "approvals", None)
-        if not approval_id or approvals is None:
+        if approvals is None:
             return False
-        request = approvals.get(approval_id)
-        status = getattr(getattr(request, "status", None), "value", getattr(request, "status", None))
-        return status in ("pending", "snoozed")
+        for status in ("pending", "snoozed"):
+            for request in approvals.list_by_status(status):
+                trigger = (getattr(request, "payload", None) or {}).get("trigger") or {}
+                if trigger.get("type") == "schedule" and trigger.get("schedule_id") == schedule.id:
+                    return True
+        return False
 
     def _start(self, schedule: Schedule, occurrence: datetime, now: datetime) -> str:
         with self._lock:
@@ -515,8 +516,9 @@ class WorkflowScheduler:
                    WHERE status = 'running' AND lease_until <= ?""",
                 (_iso(now), _iso(now)),
             )
-            if live or reaped.rowcount:
-                self.db.commit()
+            # Always commit: the UPDATE opened a write transaction even when
+            # it touched no row, and an open one blocks other processes.
+            self.db.commit()
         if reaped.rowcount:
             log.warning("scheduled workflows: %d run(s) abandoned after lease expiry", reaped.rowcount)
 

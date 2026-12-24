@@ -380,16 +380,23 @@ def test_overlap_is_detected_across_processes_by_live_lease(tmp_path):
 def test_paused_run_waiting_for_approval_counts_as_in_progress(tmp_path):
     engine = FakeEngine(tmp_path, [DAILY])
     engine.result = {"status": "paused", "approval_id": "appr-1", "paused_at": "ship"}
-    status = {"value": "pending"}
-    engine.approvals = SimpleNamespace(get=lambda _id: SimpleNamespace(status=status["value"]))
+    status = {"value": "none"}  # the card exists once the run pauses
+    card = SimpleNamespace(payload={"trigger": {"type": "schedule", "schedule_id": "x-ops-daily"}})
+    other = SimpleNamespace(payload={"trigger": {"type": "schedule", "schedule_id": "someone-else"}})
+    engine.approvals = SimpleNamespace(
+        list_by_status=lambda st: ([card] if st == status["value"] else []) + [other]
+    )
     sched = sync_scheduler(engine)
     sched.tick(at(18, 7))
     sched.tick(at(19, 6, 2))
+    status["value"] = "pending"
     assert rows(engine)[0]["status"] == "paused"
     assert json.loads(rows(engine)[0]["detail"])["approval_id"] == "appr-1"
     assert sched.tick(at(20, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
+    status["value"] = "snoozed"
+    assert sched.tick(at(21, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
     status["value"] = "approved"
-    assert sched.tick(at(21, 6, 2))[0].startswith("scheduled_workflow_started:")
+    assert sched.tick(at(22, 6, 2))[0].startswith("scheduled_workflow_started:")
 
 
 def test_failing_run_is_recorded_and_does_not_stop_other_schedules(tmp_path):
@@ -614,6 +621,8 @@ def test_real_engine_run_records_trigger_and_keeps_the_approval_gate(monkeypatch
             {"id": "draft", "agent_role": "cmo", "prompt_template": "Draft {topic}", "cost_estimate_usd": 0.1},
             {"id": "ship", "agent_role": "ceo", "prompt_template": "Ship? {draft}",
              "cost_estimate_usd": 0.1, "autonomy_tier": "approval"},
+            {"id": "publish", "agent_role": "cmo", "prompt_template": "Publish {ship}",
+             "cost_estimate_usd": 0.1, "autonomy_tier": "approval"},
         ],
     }
     path = tmp_path / "gated.yaml"
@@ -645,10 +654,21 @@ def test_real_engine_run_records_trigger_and_keeps_the_approval_gate(monkeypatch
     assert audit[0]["run_id"] == row["run_id"]
     # Card pending: the next day's occurrence is an overlap, not a second card.
     assert sched.tick(at(20, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
-    # Approving resumes the run, which keeps its trigger.
-    eng.approve_request(card.id)
+    # A revision replaces the card with a successor: still the same run.
+    eng.request_approval_revision(card.id, "smaller launch")
+    successor = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
+    assert successor.id != card.id and successor.payload["trigger"] == trigger
+    assert sched.tick(at(21, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
+    # Approving resumes the run; it pauses again at the next gate, new card.
+    eng.approve_request(successor.id)
+    gate2 = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
+    assert gate2.payload["step_id"] == "publish" and gate2.payload["trigger"] == trigger
+    assert sched.tick(at(22, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
+    # Approving the last gate completes the run, which keeps its trigger.
+    eng.approve_request(gate2.id)
+    assert sched.tick(at(23, 6, 2)) == ["scheduled_workflow_started:gated-daily:gated-wf"]
     resumed = eng.db.execute(
-        "SELECT detail FROM audit_log WHERE event_type = 'workflow.completed'"
+        "SELECT detail FROM audit_log WHERE event_type = 'workflow.completed' ORDER BY id"
     ).fetchone()
     assert json.loads(resumed["detail"])["trigger"] == trigger
     # A manual run carries no trigger.
@@ -698,3 +718,16 @@ def test_cli_schedules_command_lists_entries_and_never_runs(tmp_path, monkeypatc
     res = CliRunner().invoke(app, ["workflows", "schedules"], env={"COLUMNS": "200"})
     assert res.exit_code == 0 and "x-ops-daily" in res.output and "invalid" in res.output
     assert engine.runs == [] and rows(engine) == []
+
+
+def test_tick_leaves_no_open_transaction_that_would_block_other_processes(tmp_path):
+    """Regression: an UPDATE that touches no row still opens a write
+    transaction; left open, it held the SQLite write lock and a second
+    process timed out with 'database is locked'."""
+    engine = FakeEngine(tmp_path, [DAILY])
+    sched = sync_scheduler(engine)
+    for now in (at(18, 7), at(19, 6, 2), at(19, 6, 7)):
+        sched.tick(now)
+        assert engine.db.conn.in_transaction is False
+    WorkflowScheduler(FakeEngine(tmp_path, []), 300).tick(at(19, 6, 12))
+    assert engine.db.conn.in_transaction is False
