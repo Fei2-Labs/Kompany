@@ -20,10 +20,11 @@ Tick actions (PRD D3, strictly bounded, each individually guarded):
    spend safety). Gated by ``daemon_auto_execute``; a project with a
    pending ``project_envelope_topup`` / ``harness_budget_increase``
    approval is skipped — don't grind against a closed gate.
-3b. **Scheduled workflows** — at most one ``scheduled_workflows`` entry
-   from ``config.yaml`` whose cron slot is due runs per tick (issue
-   #164, :mod:`kompany.core.scheduled_workflows`). Same
-   ``daemon_auto_execute`` gate as step 3.
+3b. **Scheduled workflows** — ``scheduled_workflows`` entries from
+   ``config.yaml`` whose cron occurrence is due are claimed and started
+   on background threads (issue #164,
+   :mod:`kompany.core.scheduled_workflows`). Runs before step 3 in the
+   list but never waits for a run. Same ``daemon_auto_execute`` gate.
 4. **Housekeeping** — ``daemon_ticks.prune(keep=500)`` plus the EXISTING
    episodes retention hook (``engine.episodes.trim_to_retention_window``
    with the ``episode_retention_full_count`` config, the same call the
@@ -93,6 +94,11 @@ class Ticker:
         self._stopped = asyncio.Event()
         self.last_tick_at: str | None = None
         self.tick_count: int = 0
+        # Scheduled workflow triggers (issue #164), created on first use.
+        # ``wall_clock`` is injectable like ``clock``; it must return an
+        # aware datetime.
+        self.scheduler: Any = None
+        self.wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC)
         # Ordered tick steps — PRD 3/4 persona intents extend this list.
         self.actions: list[tuple[str, Callable[[], list[str]]]] = [
             ("heartbeat", self._action_heartbeat),
@@ -330,18 +336,23 @@ class Ticker:
         return actions
 
     def _action_scheduled_workflows(self) -> list[str]:
-        """Run at most one workflow whose ``scheduled_workflows`` cron slot is due.
+        """Start the ``scheduled_workflows`` occurrences that are due.
 
         Issue #164: workflows that must run daily/weekly are scheduled by
         the engine itself, not by an external cron calling the CLI. Gated
-        by ``daemon_auto_execute`` like the advance step, since a workflow
-        run spends. See :mod:`kompany.core.scheduled_workflows`.
+        by ``daemon_auto_execute`` like the advance step, since a run
+        spends. Runs execute on their own threads, so this step returns
+        at once and never delays ``advance``. Rules (which occurrence,
+        downtime, DST, overlap, invalid config) live in
+        :mod:`kompany.core.scheduled_workflows`.
         """
         if not self.auto_execute:
             return []
-        from kompany.core.scheduled_workflows import run_due_workflow
+        if self.scheduler is None:
+            from kompany.core.scheduled_workflows import WorkflowScheduler
 
-        return run_due_workflow(self._engine, datetime.now(UTC))
+            self.scheduler = WorkflowScheduler(self._engine, self.tick_interval_seconds)
+        return self.scheduler.tick(self.wall_clock())
 
     def _action_housekeeping(self) -> list[str]:
         """Prune tick history + reuse the existing episodes retention hook."""

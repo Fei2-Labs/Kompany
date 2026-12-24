@@ -1,176 +1,652 @@
-"""Scheduled workflow triggers for the ticker (issue #164).
+"""Scheduled workflow triggers run by the ticker (issue #164).
 
 ``config.yaml`` declares which workflow runs when::
 
     scheduled_workflows:
-      - workflow_id: x-ops-self-update
+      - id: x-ops-daily              # optional but recommended, stable name
+        workflow_id: x-ops-self-update
         cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
-        timezone: Europe/Stockholm   # optional, this is the default
+        timezone: Europe/Stockholm   # required, IANA name
         project_id: xg671610         # optional, passed to run_workflow
-        inputs:                      # optional
+        inputs:                      # optional, plain data
           account_a_project: xg671610
+        catch_up_minutes: 1440       # optional, default 1440 (one day)
         enabled: true                # optional, default true
 
-Each tick, :func:`run_due_workflow` finds the latest cron slot at or before
-now. When that slot is newer than the last slot this schedule fired for,
-it claims the slot in ``company_config`` and calls
-``engine.run_workflow``. A daemon that was down at slot time fires once on
-restart (catch-up), never once per missed slot. A schedule seen for the
-first time is baselined to "now" and waits for its next slot, so adding
-an entry never fires immediately.
+Decisions (each one is tested in ``tests/test_scheduled_workflows.py``):
 
-At most one workflow runs per tick, mirroring the advance step's one task
-per tick bound; another due schedule stays due and runs on a later tick.
-Spend safety is the workflow's own: LLM cost is booked by the agents and
-approval-tier steps still go to the founder's inbox.
+**Which occurrence fires.** An occurrence is a UTC minute (see
+:mod:`kompany.core.cron` for the time-zone and daylight-saving rules).
+Every tick takes, per schedule, the *latest* occurrence at or before now.
+A 300-second tick never lands on 06:00 exactly; the 06:03 tick sees 06:00
+as the latest occurrence and starts it. Occurrences between two ticks of a
+cron finer than the tick interval are coalesced into the latest one: a
+schedule starts at most once per tick.
+
+**Never twice.** Starting an occurrence means inserting its row into
+``scheduled_workflow_runs``, whose primary key is ``(schedule_id,
+occurrence_utc)``. The insert happens before the run, in one SQLite
+statement, so a second ticker (another process on the same data dir), a
+later tick, or a restarted daemon finds the row and does nothing. A run
+that crashes is not retried; the next occurrence is the next chance.
+
+**Downtime.** After downtime only the latest missed occurrence is
+considered, never a burst. It starts if it is at most ``catch_up_minutes``
+old (default one day), else it is recorded as ``skipped_missed``. The
+effective window is never shorter than two tick intervals plus a minute,
+so ``catch_up_minutes: 0`` means "skip what was missed while down" without
+skipping normal ticks. A new schedule (or an edited ``cron`` or
+``timezone``) is baselined when first seen and waits for its next
+occurrence: adding config never fires at once.
+
+**Overlap.** If the previous run of the same schedule is still running (or
+paused on a pending approval card), the new occurrence is recorded as
+``skipped_overlap`` and not started. Runs hold a lease in their row that
+the owning process renews every tick; the lease of a process that died
+expires after ``max(900 s, 3 ticks)`` and its row becomes ``abandoned``.
+
+**Non-blocking.** The tick only claims and starts. Each run executes on its
+own daemon thread, so a slow or failing workflow never delays task
+assignment or the other schedules. At most :data:`MAX_CONCURRENT_RUNS`
+scheduled runs execute at once per process; a due occurrence over the cap
+is deferred to the next tick (``scheduled_workflow_deferred``), oldest
+first.
+
+**Invalid config.** Each entry is validated on every tick: unknown keys,
+missing or unknown ``workflow_id``, bad ``cron``, unknown ``timezone``,
+inputs that are not plain data, unknown input names, duplicate ``id``. A
+bad entry is reported as a ``scheduled_workflow_invalid:<label>:<reason>``
+tick action and a warning log (once per process); the other entries and
+the tick go on. ``kompany workflows schedules`` shows the same report.
+
+**Same checks as a manual run.** The run calls ``engine.run_workflow``,
+the same call ``kompany workflows run`` makes: approval-tier steps file
+inbox cards and pause, LLM cost is booked to the ledger by the agents,
+permission gates apply. No shell is involved. Inputs are data: they must
+be JSON-like scalars, lists and maps with identifier keys, and prompt
+templates substitute them with ``str.format_map``, which never re-reads a
+substituted value as a template.
+
+**Run records.** ``workflow.*`` audit rows and the run result carry
+``trigger: {type: schedule, schedule_id, occurrence, ...}``, also after an
+approval resumes the run. ``scheduled_workflow_runs`` links each
+occurrence to its ``run_id`` and final status.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import logging
-from datetime import datetime, timedelta
-from typing import Any
+import os
+import re
+import socket
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any, Mapping
 from zoneinfo import ZoneInfo
+
+from kompany.core.cron import CronSpec
 
 log = logging.getLogger(__name__)
 
-DEFAULT_TIMEZONE = "Europe/Stockholm"
-# How far back to look for the latest slot. Covers weekly schedules plus a
-# day of slack; a monthly slot older than this simply waits for its next date.
+MAX_CONCURRENT_RUNS = 2
+DEFAULT_CATCH_UP_MINUTES = 24 * 60
+MAX_CATCH_UP_MINUTES = 7 * 24 * 60
+# How far back a tick looks for a missed occurrence (to record it as
+# skipped). Older occurrences are neither run nor recorded.
 LOOKBACK = timedelta(days=8)
-_STATE_KEY_PREFIX = "scheduled_workflow.last_slot."
+MIN_LEASE_SECONDS = 900
+INPUTS_MAX_BYTES = 16 * 1024
+NEXT_OCCURRENCE_HORIZON = timedelta(days=35)
+
+ALLOWED_KEYS = frozenset(
+    {"id", "workflow_id", "cron", "timezone", "project_id", "inputs", "enabled", "catch_up_minutes"}
+)
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+_INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_BASELINE_PREFIX = "scheduled_workflow.baseline."
+
+# Statuses of a row in scheduled_workflow_runs.
+RUNNING = "running"
+SKIPPED_OVERLAP = "skipped_overlap"
+SKIPPED_MISSED = "skipped_missed"
+ABANDONED = "abandoned"
+FAILED = "failed"
 
 
-class CronSpec:
-    """Five-field cron expression: ``*``, numbers, ``a-b``, lists, ``/step``.
+class ScheduleError(ValueError):
+    """One ``scheduled_workflows`` entry is invalid."""
 
-    Day-of-week accepts 0-7 (0 and 7 are Sunday). When both day-of-month
-    and day-of-week are restricted, either one matching is enough (classic
-    cron semantics).
+
+@dataclass(frozen=True)
+class Schedule:
+    id: str
+    workflow_id: str
+    cron: CronSpec
+    timezone: str
+    tz: tzinfo
+    project_id: str | None
+    inputs: dict[str, Any]
+    catch_up: timedelta
+    enabled: bool
+    # Changes when cron or timezone change: re-baselines the schedule.
+    fingerprint: str = field(default="")
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+
+def _check_plain_data(value: Any, path: str, depth: int = 0) -> None:
+    if depth > 8:
+        raise ScheduleError(f"{path} is nested too deeply")
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            _check_plain_data(item, f"{path}[{i}]", depth + 1)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ScheduleError(f"{path} has a non-string key {key!r}")
+            _check_plain_data(item, f"{path}.{key}", depth + 1)
+        return
+    raise ScheduleError(f"{path} must be a string, number, boolean, list or map, not {type(value).__name__}")
+
+
+def _fingerprint(*parts: Any) -> str:
+    blob = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
+def parse_schedule(
+    entry: Any, known_workflows: Mapping[str, frozenset[str]] | None = None
+) -> Schedule:
+    """Validate one entry. ``known_workflows`` maps id → declared input names.
+
+    ``known_workflows=None`` skips the workflow and input-name checks.
     """
-
-    def __init__(self, expr: str):
-        parts = str(expr).split()
-        if len(parts) != 5:
-            raise ValueError(f"cron needs 5 fields, got {expr!r}")
-        self.minutes = _parse_field(parts[0], 0, 59)
-        self.hours = _parse_field(parts[1], 0, 23)
-        self.days = _parse_field(parts[2], 1, 31)
-        self.months = _parse_field(parts[3], 1, 12)
-        self.weekdays = {d % 7 for d in _parse_field(parts[4], 0, 7)}
-        self._days_any = parts[2] == "*"
-        self._weekdays_any = parts[4] == "*"
-
-    def day_matches(self, t: datetime) -> bool:
-        if t.month not in self.months:
-            return False
-        dom = t.day in self.days
-        dow = (t.weekday() + 1) % 7 in self.weekdays  # cron: Sunday = 0
-        if self._days_any or self._weekdays_any:
-            return dom and dow
-        return dom or dow
-
-    def latest_at_or_before(self, now: datetime) -> datetime | None:
-        """Latest matching minute in ``(now - LOOKBACK, now]``, same tz as ``now``."""
-        t = now.replace(second=0, microsecond=0)
-        floor = t - LOOKBACK
-        while t > floor:
-            if not self.day_matches(t):
-                t = t.replace(hour=0, minute=0) - timedelta(minutes=1)
-            elif t.hour not in self.hours:
-                t = t.replace(minute=0) - timedelta(minutes=1)
-            elif t.minute in self.minutes:
-                return t
-            else:
-                t -= timedelta(minutes=1)
-        return None
-
-
-def _parse_field(spec: str, lo: int, hi: int) -> set[int]:
-    values: set[int] = set()
-    for part in spec.split(","):
-        rng, _, step_s = part.partition("/")
-        step = int(step_s) if step_s else 1
-        if rng == "*":
-            start, end = lo, hi
-        elif "-" in rng:
-            a, b = rng.split("-", 1)
-            start, end = int(a), int(b)
-        else:
-            start = int(rng)
-            end = hi if step_s else start
-        if step < 1 or start < lo or end > hi or start > end:
-            raise ValueError(f"cron field {spec!r} out of range {lo}-{hi}")
-        values.update(range(start, end + 1, step))
-    return values
-
-
-def schedule_key(entry: dict[str, Any]) -> str:
-    return str(entry.get("id") or f"{entry.get('workflow_id')}:{entry.get('project_id') or ''}")
-
-
-def _read_state(db: Any, key: str) -> str | None:
-    row = db.execute(
-        "SELECT value FROM company_config WHERE key = ?", (_STATE_KEY_PREFIX + key,)
-    ).fetchone()
-    return row["value"] if row else None
-
-
-def _write_state(db: Any, key: str, value: str) -> None:
-    db.execute(
-        """INSERT INTO company_config (key, value, updated_at)
-           VALUES (?, ?, datetime('now'))
-           ON CONFLICT(key) DO UPDATE SET
-             value = excluded.value,
-             updated_at = datetime('now')""",
-        (_STATE_KEY_PREFIX + key, value),
+    if not isinstance(entry, dict):
+        raise ScheduleError(f"entry must be a map, not {type(entry).__name__}")
+    unknown = sorted(str(k) for k in entry if k not in ALLOWED_KEYS)
+    if unknown:
+        raise ScheduleError(f"unknown key(s) {', '.join(unknown)}")
+    workflow_id = entry.get("workflow_id")
+    if not isinstance(workflow_id, str) or not workflow_id.strip():
+        raise ScheduleError("workflow_id is missing")
+    if known_workflows is not None and workflow_id not in known_workflows:
+        raise ScheduleError(f"unknown workflow {workflow_id!r}")
+    tz_name = entry.get("timezone")
+    if not isinstance(tz_name, str) or not tz_name.strip():
+        raise ScheduleError("timezone is missing (IANA name, e.g. Europe/Stockholm)")
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:  # noqa: BLE001 — ZoneInfoNotFoundError, ValueError on bad paths
+        raise ScheduleError(f"unknown timezone {tz_name!r}") from None
+    try:
+        cron = CronSpec(entry.get("cron"))
+    except ValueError as exc:
+        raise ScheduleError(str(exc)) from None
+    project_id = entry.get("project_id")
+    if project_id is not None and (not isinstance(project_id, str) or not project_id.strip()):
+        raise ScheduleError("project_id must be a non-empty string")
+    inputs = entry.get("inputs")
+    if inputs is None:
+        inputs = {}
+    if not isinstance(inputs, dict):
+        raise ScheduleError("inputs must be a map")
+    for key in inputs:
+        if not isinstance(key, str) or not _INPUT_KEY_RE.match(key):
+            raise ScheduleError(f"input name {key!r} is not an identifier")
+    _check_plain_data(inputs, "inputs")
+    if len(json.dumps(inputs)) > INPUTS_MAX_BYTES:
+        raise ScheduleError(f"inputs are larger than {INPUTS_MAX_BYTES} bytes")
+    declared = (known_workflows or {}).get(workflow_id)
+    if declared:
+        extra = sorted(set(inputs) - declared)
+        if extra:
+            raise ScheduleError(f"workflow {workflow_id!r} has no input(s) {', '.join(extra)}")
+    enabled = entry.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ScheduleError("enabled must be true or false")
+    catch_up = entry.get("catch_up_minutes", DEFAULT_CATCH_UP_MINUTES)
+    if isinstance(catch_up, bool) or not isinstance(catch_up, int) or not 0 <= catch_up <= MAX_CATCH_UP_MINUTES:
+        raise ScheduleError(f"catch_up_minutes must be a whole number 0-{MAX_CATCH_UP_MINUTES}")
+    schedule_id = entry.get("id")
+    if schedule_id is None:
+        schedule_id = f"{workflow_id}@" + _fingerprint(
+            workflow_id, project_id, cron.expr, tz_name, inputs
+        )
+    elif not isinstance(schedule_id, str) or not _ID_RE.match(schedule_id):
+        raise ScheduleError("id must be 1-64 characters: letters, digits, _ . : -")
+    return Schedule(
+        id=schedule_id,
+        workflow_id=workflow_id,
+        cron=cron,
+        timezone=tz_name,
+        tz=tz,
+        project_id=project_id,
+        inputs=copy.deepcopy(inputs),
+        catch_up=timedelta(minutes=catch_up),
+        enabled=enabled,
+        fingerprint=_fingerprint(cron.expr, tz_name),
     )
-    db.commit()
 
 
-def run_due_workflow(engine: Any, now: datetime) -> list[str]:
-    """Run at most one due scheduled workflow. ``now`` must be tz-aware.
+def _label(entry: Any, index: int) -> str:
+    if isinstance(entry, dict) and isinstance(entry.get("id"), str) and _ID_RE.match(entry["id"]):
+        return entry["id"]
+    if isinstance(entry, dict) and isinstance(entry.get("workflow_id"), str):
+        return f"#{index}:{entry['workflow_id'][:64]}"
+    return f"#{index}"
 
-    Returns ticker action strings. A bad entry or a failing run is reported
-    as an action and never raises: one broken schedule must not stop the
-    others or the tick.
+
+def parse_schedules(
+    raw: Any, known_workflows: Mapping[str, frozenset[str]] | None = None
+) -> tuple[list[Schedule], list[tuple[str, str]]]:
+    """Validate the whole ``scheduled_workflows`` value.
+
+    Returns ``(schedules, invalid)``; ``invalid`` is ``[(label, reason)]``.
+    Disabled entries are validated and returned with ``enabled=False``.
     """
-    entries = getattr(engine.settings, "scheduled_workflows", None) or []
-    actions: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
-            continue
-        key = schedule_key(entry)
-        workflow_id = entry.get("workflow_id")
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], [("scheduled_workflows", "must be a list of entries")]
+    schedules: list[Schedule] = []
+    invalid: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(raw):
+        label = _label(entry, index)
         try:
-            if not workflow_id:
-                raise ValueError("workflow_id missing")
-            tz = ZoneInfo(str(entry.get("timezone") or DEFAULT_TIMEZONE))
-            slot = CronSpec(entry.get("cron", "")).latest_at_or_before(now.astimezone(tz))
-        except Exception as exc:  # noqa: BLE001 — bad YAML entry, keep going
-            log.warning("scheduled workflow %s invalid: %s", key, exc)
-            actions.append(f"scheduled_workflow_invalid:{key}")
+            schedule = parse_schedule(entry, known_workflows)
+            if schedule.id in seen:
+                raise ScheduleError(f"duplicate schedule id {schedule.id!r}")
+        except ScheduleError as exc:
+            invalid.append((label, str(exc)))
             continue
-        last = _read_state(engine.db, key)
-        if last is None:
-            # First sight: baseline to now so a new entry waits for its slot.
-            _write_state(engine.db, key, now.isoformat())
-            continue
-        if slot is None or slot <= datetime.fromisoformat(last):
-            continue
-        # Claim before running: a crash mid-run must not re-fire every tick.
-        _write_state(engine.db, key, slot.isoformat())
+        seen.add(schedule.id)
+        schedules.append(schedule)
+    return schedules, invalid
+
+
+def known_workflows() -> dict[str, frozenset[str]] | None:
+    """Registered workflow ids → declared input names. ``None`` if unknown."""
+    from kompany.core import workflows_registry
+
+    try:
+        ids = workflows_registry.list_workflows()
+    except Exception:  # noqa: BLE001 — registry broken: skip the check, runs still fail cleanly
+        log.exception("scheduled workflows: workflow registry unavailable")
+        return None
+    out: dict[str, frozenset[str]] = {}
+    for workflow_id in ids:
         try:
-            result = engine.run_workflow(
-                workflow_id,
-                entry.get("inputs") or {},
-                project_id=entry.get("project_id"),
+            runner = workflows_registry.get(workflow_id)
+            names = frozenset(str(s["name"]) for s in (runner.inputs or []) if s.get("name"))
+        except Exception:  # noqa: BLE001 — a broken workflow still exists; the run reports it
+            names = frozenset()
+        out[workflow_id] = names
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Scheduler
+# ---------------------------------------------------------------------------
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _short(text: Any, limit: int = 300) -> str:
+    s = str(text)
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+class WorkflowScheduler:
+    """Claims due occurrences and runs them off the tick thread."""
+
+    def __init__(self, engine: Any, tick_interval_seconds: int = 300, *, spawn: Any = None):
+        self._engine = engine
+        self.tick_interval_seconds = max(1, int(tick_interval_seconds))
+        self.lease = timedelta(seconds=max(MIN_LEASE_SECONDS, 3 * self.tick_interval_seconds))
+        self.owner = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        self._lock = threading.Lock()
+        self._inflight: dict[str, threading.Thread] = {}
+        self._reported_invalid: set[tuple[str, str]] = set()
+        # Tests pass ``spawn`` to run synchronously or hold a run open.
+        self._spawn = spawn or self._spawn_thread
+
+    @property
+    def db(self) -> Any:
+        return self._engine.db
+
+    # -- public --------------------------------------------------------
+
+    def tick(self, now: datetime) -> list[str]:
+        """One scheduling pass. ``now`` must be timezone-aware. Never raises
+        for a bad entry or a failing run."""
+        raw = getattr(self._engine.settings, "scheduled_workflows", None)
+        self._renew_and_reap(now)
+        if not raw:
+            return []
+        actions: list[str] = []
+        schedules, invalid = parse_schedules(raw, known_workflows())
+        for label, reason in invalid:
+            actions.append(f"scheduled_workflow_invalid:{label}:{reason}")
+            if (label, reason) not in self._reported_invalid:
+                self._reported_invalid.add((label, reason))
+                log.warning("scheduled workflow %s is invalid: %s", label, reason)
+        due: list[tuple[datetime, Schedule]] = []
+        for schedule in schedules:
+            if not schedule.enabled:
+                continue
+            try:
+                occurrence = self._due_occurrence(schedule, now, actions)
+            except Exception:  # noqa: BLE001 — one schedule must not stop the others
+                log.exception("scheduled workflow %s: scheduling failed", schedule.id)
+                actions.append(f"scheduled_workflow_error:{schedule.id}")
+                continue
+            if occurrence is not None:
+                due.append((occurrence, schedule))
+        due.sort(key=lambda item: (item[0], item[1].id))  # oldest first: fair under the cap
+        for occurrence, schedule in due:
+            try:
+                actions.append(self._start(schedule, occurrence, now))
+            except Exception:  # noqa: BLE001
+                log.exception("scheduled workflow %s: start failed", schedule.id)
+                actions.append(f"scheduled_workflow_error:{schedule.id}")
+        return [a for a in actions if a]
+
+    def wait_idle(self, timeout: float = 10.0) -> None:
+        """Join running scheduled runs (tests and orderly shutdown)."""
+        with self._lock:
+            threads = list(self._inflight.values())
+        for thread in threads:
+            thread.join(timeout)
+
+    # -- occurrence selection -----------------------------------------
+
+    def _grace(self, schedule: Schedule) -> timedelta:
+        return max(schedule.catch_up, timedelta(seconds=2 * self.tick_interval_seconds + 60))
+
+    def _baseline(self, schedule: Schedule, now: datetime) -> datetime:
+        key = _BASELINE_PREFIX + schedule.id
+        value = json.dumps({"fingerprint": schedule.fingerprint, "at": _iso(now)})
+        with self.db.locked():
+            row = self.db.execute("SELECT value FROM company_config WHERE key = ?", (key,)).fetchone()
+            stored = json.loads(row["value"]) if row else {}
+            if stored.get("fingerprint") != schedule.fingerprint:
+                # First sight, or cron/timezone changed: start over from now.
+                self.db.execute(
+                    """INSERT INTO company_config (key, value, updated_at)
+                       VALUES (?, ?, datetime('now'))
+                       ON CONFLICT(key) DO UPDATE SET
+                         value = excluded.value, updated_at = excluded.updated_at""",
+                    (key, value),
+                )
+                self.db.commit()
+                stored = {"at": _iso(now)}
+        return datetime.fromisoformat(stored["at"])
+
+    def _row(self, schedule_id: str, occurrence: datetime) -> Any:
+        return self.db.execute(
+            "SELECT * FROM scheduled_workflow_runs WHERE schedule_id = ? AND occurrence_utc = ?",
+            (schedule_id, _iso(occurrence)),
+        ).fetchone()
+
+    def _due_occurrence(self, schedule: Schedule, now: datetime, actions: list[str]) -> datetime | None:
+        baseline = self._baseline(schedule, now)
+        floor = max(baseline, now - LOOKBACK)
+        occurrence = schedule.cron.latest(now, schedule.tz, floor)
+        if occurrence is None or self._row(schedule.id, occurrence) is not None:
+            return None
+        if now - occurrence > self._grace(schedule):
+            if self._record(schedule, occurrence, SKIPPED_MISSED, now, {
+                "reason": "missed while not ticking; older than catch_up_minutes",
+                "late_seconds": int((now - occurrence).total_seconds()),
+            }):
+                actions.append(f"scheduled_workflow_skipped_missed:{schedule.id}:{_iso(occurrence)}")
+                self._audit_skip(schedule, occurrence, SKIPPED_MISSED)
+            return None
+        return occurrence
+
+    # -- claiming ------------------------------------------------------
+
+    def _record(self, schedule: Schedule, occurrence: datetime, status: str, now: datetime,
+                detail: dict[str, Any]) -> bool:
+        with self.db.locked():
+            cur = self.db.execute(
+                """INSERT OR IGNORE INTO scheduled_workflow_runs
+                   (schedule_id, occurrence_utc, workflow_id, status, owner, claimed_at,
+                    finished_at, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (schedule.id, _iso(occurrence), schedule.workflow_id, status, self.owner,
+                 _iso(now), _iso(now), json.dumps(detail)),
             )
-        except Exception as exc:  # reported; the next slot tries again
-            log.exception("scheduled workflow %s failed", key)
-            actions.append(f"scheduled_workflow_failed:{workflow_id}:{type(exc).__name__}")
-            return actions
-        status = (result or {}).get("status", "unknown")
-        actions.append(f"scheduled_workflow_ran:{workflow_id}:{status}")
-        return actions
-    return actions
+            self.db.commit()
+        return cur.rowcount == 1
+
+    def _paused_pending(self, schedule: Schedule) -> bool:
+        """Is the schedule's latest run paused on a still-pending approval?"""
+        row = self.db.execute(
+            """SELECT detail FROM scheduled_workflow_runs
+               WHERE schedule_id = ? AND status = 'paused'
+               ORDER BY occurrence_utc DESC LIMIT 1""",
+            (schedule.id,),
+        ).fetchone()
+        if row is None:
+            return False
+        approval_id = (json.loads(row["detail"] or "{}") or {}).get("approval_id")
+        approvals = getattr(self._engine, "approvals", None)
+        if not approval_id or approvals is None:
+            return False
+        request = approvals.get(approval_id)
+        status = getattr(getattr(request, "status", None), "value", getattr(request, "status", None))
+        return status in ("pending", "snoozed")
+
+    def _start(self, schedule: Schedule, occurrence: datetime, now: datetime) -> str:
+        with self._lock:
+            local_busy = schedule.id in self._inflight
+            at_cap = len(self._inflight) >= MAX_CONCURRENT_RUNS
+        if local_busy or self._paused_pending(schedule):
+            return self._skip_overlap(schedule, occurrence, now)
+        if at_cap:
+            return f"scheduled_workflow_deferred:{schedule.id}"
+        lease_until = _iso(now + self.lease)
+        with self.db.locked():
+            cur = self.db.execute(
+                """INSERT OR IGNORE INTO scheduled_workflow_runs
+                   (schedule_id, occurrence_utc, workflow_id, status, owner, claimed_at, lease_until)
+                   SELECT ?, ?, ?, 'running', ?, ?, ?
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM scheduled_workflow_runs
+                       WHERE schedule_id = ? AND status = 'running' AND lease_until > ?)""",
+                (schedule.id, _iso(occurrence), schedule.workflow_id, self.owner, _iso(now),
+                 lease_until, schedule.id, _iso(now)),
+            )
+            self.db.commit()
+        if cur.rowcount != 1:
+            if self._row(schedule.id, occurrence) is not None:
+                return ""  # another ticker claimed this occurrence first
+            return self._skip_overlap(schedule, occurrence, now)
+        trigger = {
+            "type": "schedule",
+            "schedule_id": schedule.id,
+            "occurrence": _iso(occurrence),
+            "cron": schedule.cron.expr,
+            "timezone": schedule.timezone,
+        }
+        thread = self._spawn(schedule, occurrence, trigger)
+        if thread is not None:
+            with self._lock:
+                self._inflight[schedule.id] = thread
+            thread.start()
+        return f"scheduled_workflow_started:{schedule.id}:{schedule.workflow_id}"
+
+    def _skip_overlap(self, schedule: Schedule, occurrence: datetime, now: datetime) -> str:
+        if not self._record(schedule, occurrence, SKIPPED_OVERLAP, now,
+                            {"reason": "previous run of this schedule still in progress"}):
+            return ""
+        self._audit_skip(schedule, occurrence, SKIPPED_OVERLAP)
+        return f"scheduled_workflow_skipped_overlap:{schedule.id}:{_iso(occurrence)}"
+
+    def _renew_and_reap(self, now: datetime) -> None:
+        with self._lock:
+            live = [sid for sid, t in self._inflight.items() if t.is_alive()]
+        with self.db.locked():
+            for schedule_id in live:
+                self.db.execute(
+                    """UPDATE scheduled_workflow_runs SET lease_until = ?
+                       WHERE schedule_id = ? AND owner = ? AND status = 'running'""",
+                    (_iso(now + self.lease), schedule_id, self.owner),
+                )
+            reaped = self.db.execute(
+                """UPDATE scheduled_workflow_runs
+                   SET status = 'abandoned', finished_at = ?,
+                       detail = '{"reason": "lease expired: the process running it stopped"}'
+                   WHERE status = 'running' AND lease_until <= ?""",
+                (_iso(now), _iso(now)),
+            )
+            if live or reaped.rowcount:
+                self.db.commit()
+        if reaped.rowcount:
+            log.warning("scheduled workflows: %d run(s) abandoned after lease expiry", reaped.rowcount)
+
+    # -- running -------------------------------------------------------
+
+    def _spawn_thread(self, schedule: Schedule, occurrence: datetime,
+                      trigger: dict[str, Any]) -> threading.Thread:
+        return threading.Thread(
+            target=self.run_claimed,
+            args=(schedule, occurrence, trigger),
+            name=f"scheduled-workflow:{schedule.id}",
+            daemon=True,
+        )
+
+    def run_claimed(self, schedule: Schedule, occurrence: datetime, trigger: dict[str, Any]) -> None:
+        """Run one claimed occurrence and record its outcome. Never raises."""
+        status, run_id, detail = FAILED, None, {}
+        try:
+            result = self._engine.run_workflow(
+                schedule.workflow_id,
+                copy.deepcopy(schedule.inputs),
+                project_id=schedule.project_id,
+                trigger=trigger,
+            )
+            result = result or {}
+            status = str(result.get("status") or "unknown")
+            run_id = result.get("run_id")
+            failed = [s for s in result.get("steps") or [] if s.get("error")]
+            detail = {
+                "total_cost_usd": result.get("total_cost_usd"),
+                "approval_id": result.get("approval_id"),
+                "paused_at": result.get("paused_at"),
+                "error": _short(failed[0]["error"]) if failed else None,
+            }
+        except Exception as exc:  # noqa: BLE001 — recorded; the next occurrence tries again
+            log.exception("scheduled workflow %s failed", schedule.id)
+            detail = {"error": f"{type(exc).__name__}: {_short(exc)}"}
+            self._audit("scheduled_workflow.failed",
+                        f"Scheduled workflow {schedule.workflow_id} failed before it ran",
+                        schedule, occurrence, {"error": detail["error"]})
+        finally:
+            try:
+                with self.db.locked():
+                    self.db.execute(
+                        """UPDATE scheduled_workflow_runs
+                           SET status = ?, run_id = ?, finished_at = ?, lease_until = NULL,
+                               detail = ?
+                           WHERE schedule_id = ? AND occurrence_utc = ? AND owner = ?""",
+                        (status, run_id, _iso(datetime.now(UTC)),
+                         json.dumps({k: v for k, v in detail.items() if v is not None}),
+                         schedule.id, _iso(occurrence), self.owner),
+                    )
+                    self.db.commit()
+            except Exception:  # noqa: BLE001
+                log.exception("scheduled workflow %s: could not record outcome", schedule.id)
+            with self._lock:
+                if self._inflight.get(schedule.id) is threading.current_thread():
+                    del self._inflight[schedule.id]
+
+    # -- audit ---------------------------------------------------------
+
+    def _audit(self, event: str, action: str, schedule: Schedule, occurrence: datetime,
+               extra: dict[str, Any]) -> None:
+        audit = getattr(self._engine, "audit", None)
+        if audit is None:
+            return
+        try:
+            audit.record(event, action, detail={
+                "workflow_id": schedule.workflow_id,
+                "trigger": {"type": "schedule", "schedule_id": schedule.id,
+                            "occurrence": _iso(occurrence)},
+                **extra,
+            }, project_id=schedule.project_id)
+        except Exception:  # noqa: BLE001 — audit is advisory here
+            log.exception("scheduled workflow audit failed")
+
+    def _audit_skip(self, schedule: Schedule, occurrence: datetime, status: str) -> None:
+        self._audit("scheduled_workflow.skipped",
+                    f"Scheduled workflow {schedule.workflow_id} skipped ({status})",
+                    schedule, occurrence, {"status": status})
+
+
+# ---------------------------------------------------------------------------
+# Status view (``kompany workflows schedules``)
+# ---------------------------------------------------------------------------
+
+
+def describe_schedules(engine: Any, now: datetime | None = None, *, recent: int = 3) -> list[dict[str, Any]]:
+    """Each configured entry with validity, next occurrence and recent runs."""
+    now = now or datetime.now(UTC)
+    raw = getattr(engine.settings, "scheduled_workflows", None) or []
+    schedules, invalid = parse_schedules(raw, known_workflows())
+    rows: list[dict[str, Any]] = [
+        {"id": label, "valid": False, "error": reason} for label, reason in invalid
+    ]
+    for schedule in schedules:
+        nxt = schedule.cron.next_after(now, schedule.tz, NEXT_OCCURRENCE_HORIZON)
+        runs = engine.db.execute(
+            """SELECT occurrence_utc, status, run_id, finished_at, detail
+               FROM scheduled_workflow_runs WHERE schedule_id = ?
+               ORDER BY occurrence_utc DESC LIMIT ?""",
+            (schedule.id, recent),
+        ).fetchall()
+        rows.append({
+            "id": schedule.id,
+            "valid": True,
+            "enabled": schedule.enabled,
+            "workflow_id": schedule.workflow_id,
+            "cron": schedule.cron.expr,
+            "timezone": schedule.timezone,
+            "project_id": schedule.project_id,
+            "inputs": sorted(schedule.inputs),
+            "catch_up_minutes": int(schedule.catch_up.total_seconds() // 60),
+            "next_occurrence": nxt.astimezone(schedule.tz).isoformat() if nxt else None,
+            "recent_runs": [
+                {**{k: r[k] for k in ("occurrence_utc", "status", "run_id", "finished_at")},
+                 "detail": json.loads(r["detail"]) if r["detail"] else None}
+                for r in runs
+            ],
+        })
+    return rows
+
+
+__all__ = [
+    "MAX_CONCURRENT_RUNS",
+    "Schedule",
+    "ScheduleError",
+    "WorkflowScheduler",
+    "describe_schedules",
+    "known_workflows",
+    "parse_schedule",
+    "parse_schedules",
+]
