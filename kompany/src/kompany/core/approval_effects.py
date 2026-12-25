@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kompany.core.budget_gate import FUNDED_AT_REFUSAL
 from kompany.core.bare_project import (
     ACTION_PROJECT_CREATE,
     approve_project_create,
@@ -42,6 +43,7 @@ from kompany.core.csuite_review import (
 from kompany.core.harness_execution.executor import (
     ACTION_BUDGET_INCREASE,
     ACTION_ENVELOPE_TOPUP,
+    _reconcile_terminal_delegated_task,
 )
 from kompany.core.paid_expense import (
     ACTION_PAID_EXPENSE,
@@ -58,7 +60,7 @@ from kompany.core.tool_actions import (
     execute_approved_tool_action,
     reject_tool_action,
 )
-from kompany.state.models import ApprovalRequest
+from kompany.state.models import ApprovalRequest, TaskStatus
 
 # Action types whose approve/reject triggers an engine-side effect here.
 HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
@@ -117,7 +119,11 @@ def apply_post_approve_effect(
 def apply_post_reject_effect(
     engine: Any, request: ApprovalRequest
 ) -> dict[str, Any]:
-    """Rejected: audit it and leave the task PENDING with a real next step."""
+    """Refused: audit it and keep the task paused with a real next step.
+
+    A refused budget increase blocks its task. Left ``pending``, the ticker
+    would start it again on the next pass and spend up to the cap once more.
+    """
     if request.action_type == ACTION_SELF_UPDATE:
         return reject_self_update(engine, request)
     if request.action_type == ACTION_CHANNEL_POST:
@@ -145,13 +151,22 @@ def apply_post_reject_effect(
     else:
         founder_action = (
             "Budget increase declined — the task stays paused. Re-scope "
-            "it to fit its current cap, or abandon the project."
+            "it to fit its current cap, retry it as it is, or abandon the "
+            "project."
         )
     if task_id:
         _patch_task_founder_action(engine, str(task_id), founder_action)
+    if request.action_type == ACTION_ENVELOPE_TOPUP:
+        project = engine.projects.get(str(request.project_id))
+        if project is not None:
+            engine.approvals.update_payload(
+                request.id, {FUNDED_AT_REFUSAL: project.funded_amount}
+            )
+    elif task_id:
+        _block_refused_task(engine, str(task_id), founder_action)
     engine.audit.record(
         "approval_effect.declined",
-        f"Declined {request.action_type} — task stays pending",
+        f"Declined {request.action_type} — task stays paused",
         detail={
             "approval_id": request.id,
             "action_type": request.action_type,
@@ -292,6 +307,19 @@ def _patch_task_founder_action(engine: Any, task_id: str, text: str) -> None:
         return
     merged = {**(task.result or {}), "founder_action": text}
     engine.projects.update_task_status(task_id, task.status, result=merged)
+
+
+def _block_refused_task(engine: Any, task_id: str, reason: str) -> None:
+    task = engine.projects.get_task(task_id)
+    if task is None or task.status != TaskStatus.PENDING:
+        return
+    engine.projects.update_task_status_raw(
+        task_id, TaskStatus.BLOCKED.value, reason=f"budget_declined: {reason}"
+    )
+    # A parent task waits for its delegated task to end.
+    project = engine.projects.get(task.project_id)
+    if project is not None:
+        _reconcile_terminal_delegated_task(engine, task, project)
 
 
 def _comment(engine: Any, approval_id: str, body: str) -> None:

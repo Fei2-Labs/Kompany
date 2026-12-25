@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
 from kompany.state.models import ApprovalRequest
 from kompany.state.targets import CompanyTargets, TargetsBundle, get_bundle as get_targets_bundle, get_targets as get_company_targets, set_targets as set_company_targets
 
@@ -439,7 +440,13 @@ class ApprovalsMixin:
             directive_id=request.directive_id,
             project_id=request.project_id,
         )
-        return request.model_dump(mode="json")
+        payload = request.model_dump(mode="json")
+        # Withdrawing a budget request is a "no" as well: same effect.
+        if request.action_type in (ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP):
+            from kompany.core import approval_effects
+
+            payload["effect"] = approval_effects.apply_post_reject_effect(self, request)
+        return payload
 
     def comment_on_approval(
         self,
