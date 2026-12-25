@@ -61,6 +61,10 @@ KEYED_TABLES: dict[str, str | None] = {
     "credential_approval_consumptions": None,
     "tool_authorizations": None,
     "anima_diary": None,
+    # Occurrence claims (#164): composite key (schedule_id, occurrence_utc).
+    # Without them, the merged copy could run an occurrence the other copy
+    # already ran. A row both sides have keeps the local copy.
+    "scheduled_workflow_runs": None,
 }
 # Append-only logs with autoincrement ids: dedupe on these columns.
 LOG_TABLES: dict[str, tuple[str, ...]] = {
