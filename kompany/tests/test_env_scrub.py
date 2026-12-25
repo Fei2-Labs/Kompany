@@ -31,7 +31,7 @@ def test_run_shell_does_not_inherit_api_keys(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(native_tools.subprocess, "run", fake_run)
-    native_tools._run_shell(tmp_path, {"command": "env"})
+    native_tools.run_shell(tmp_path, {"command": "env"})
     env = captured["env"]
     assert "ANTHROPIC_API_KEY" not in env and "KOMPANY_VAULT_KEY" not in env
     assert env["HARMLESS_VAR"] == "fine" and "PATH" in env

@@ -90,7 +90,9 @@ def workspace_tools() -> list[FunctionTool]:
             name="run_shell",
             description=(
                 "Run a command string in the workspace (no shell "
-                "interpolation; 120s timeout; output truncated)."
+                "interpolation; 120s timeout; output truncated). The command "
+                "has no network access. If it must reach the network, use "
+                "shell_run_online, which waits for founder approval."
             ),
             parameters={
                 "type": "object",
@@ -99,8 +101,8 @@ def workspace_tools() -> list[FunctionTool]:
                 },
                 "required": ["command"],
             },
-            # WRITE_LOCAL: a shell command can mutate the workspace but is
-            # not an external action or spend — runs inline like before.
+            # WRITE_LOCAL holds because the command runs without network: it
+            # can change local files but cannot send anything out.
             side_effect=SideEffect.WRITE_LOCAL,
             func=_run_shell,
         ),
