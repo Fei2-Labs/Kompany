@@ -4,6 +4,23 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-25
+
+### Added
+- **An expense that is already paid can always be booked.** `kompany paid-expense` files a founder approval that may take the project envelope and the company balance below zero, because the money is already gone. With `--by-founder` it also records what the company owes the founder (`founder_advance`), which is never income or revenue; `kompany budgets` shows the total. One receipt is booked once per project. MCP callers and automatic approval cannot approve it, and `kompany spend` keeps the envelope limit (#183).
+
+### Changed
+- **Agent shell commands run without network by default.** `run_shell` closes networking for the command and everything it starts, local ports included (seccomp on Linux, `sandbox-exec` on macOS). Where neither exists, such as Windows, it refuses to run. A command that needs the network goes through the new `shell.run_online` tool, with one founder approval per command (#200).
+
+### Fixed
+- **Soul cycle limits hold in code, on every run of the task** (#141). The limits and the cycle prompt now survive every status change, so an automatic retry keeps them. A cycle task that has lost its limits, or limits that arrive without a task, is refused (`cycle_controls_missing`, `cycle_task_missing`). `max_comments_per_cycle` was only an instruction in the prompt; the proposal gate now enforces it (`comment_budget_exhausted`, default 5, likes not counted). A role listed in `soul_cycle_overrides` that proposes an action outside a cycle now waits for a human, even when its tool policy allows auto-approval.
+- **A refused budget request now stops the work.** (#186) Refusing a task's budget increase left the task `pending`, so the next tick ran it again, spent up to its cap once more and asked the same question, about every five minutes. The task now becomes `blocked` with a `budget_declined` reason; `kompany task-retry` still runs it at its current cap, and other tasks of the project go on. A refused envelope top-up keeps the project paused until it gets more funding, instead of asking again on every tick. Cancelling either request has the same effect, and a snoozed request keeps the project paused until it is answered.
+- **Missed cycle slots no longer wait in NEEDS YOU after a later slot has run.** On every tick the engine closes blocked soul-cycle slots that failed on a provider outage (429, 5xx, timeout, connection) when a later slot of the same cycle in the same project has completed. They become `cancelled` with the reason `superseded by <task id>` and get one audit row each. This also clears slots that were blocked before the outage handling existed. Slots that failed for another reason, slots without a later completed run and one-off tasks stay where they are.
+- **Only named routes skip the dashboard token.** The exceptions are now a list of exact paths instead of path prefixes. When a dashboard token is set, `/remote/telegram`, `/remote/replays/cleanup` and `/remote/command` with `source: telegram` need it (a webhook can pass it as `?token=`); `source: mobile` still checks its own token. The built-in Telegram channel polls and is not affected (#201).
+- **The oldest project runs first again.** (#189) A loaded project carried the time of loading instead of its creation time, so with several active projects the scheduler advanced the newest one first and an older project could wait behind it. Projects now keep their stored creation time.
+- **Watchdog alarms close when the model works again.** A successful call resolves older `silent_run` and `retry_exhausted` events of the same model that have no task, and those of any model after a week. `kompany doctor` counts every open event (it stopped at 50) and shows the newest date per kind. `kompany health resolve --kind <kind> --before <date> [--dry-run]` closes many at once with one audit entry (#193).
+- **A long tick no longer blocks the server.** The tick ran on the event loop, so while it executed a task the dashboard and API did not answer and `kompany daemon status` said "not running". Ticks now run in a worker thread; ticks never overlap, shutdown waits for the one in progress, and a task that is already running in the process is never started twice or treated as stranded. A live server that does not answer in time is reported as `busy, not answering`, and `kompany daemon run` refuses to start a second engine beside it.
+
 ## [0.1.36] - 2026-12-25
 
 ### Added
