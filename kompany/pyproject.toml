@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kompany"
-version = "0.1.35"
+version = "0.1.36"
 description = "Autonomous business operating system for solo founders"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,11 +23,13 @@ dependencies = [
     # Shared agent core (ADR-0012), published on PyPI. 0.2.0 added the CLI harness
     # runners (fei2_agent_core.harness), 0.3.0 the LLM providers (fei2_agent_core.llm);
     # Kompany imports both through shims. 0.4.0 adds the approval policy
-    # (decide_approval, behind AutonomyGate) and the generic ToolContext. The core's base install has no dependencies:
-    # the [anthropic,openai] extras bring the model SDKs its providers import lazily.
-    # Until 0.4.0 is on PyPI, install it from ../agent-core first (see CONTRIBUTING).
+    # (decide_approval, behind AutonomyGate) and the generic ToolContext. 0.5.0 adds
+    # only the Kiro ACP provider, which Kompany does not use; the range follows the
+    # in-tree core so CI tests the core it ships with (0.5.0 is on PyPI). The core's
+    # base install has no dependencies: the [anthropic,openai] extras bring the model
+    # SDKs its providers import lazily.
     # Pre-1.0, so the range stops at the next minor, like the plugin pins.
-    "fei2-agent-core[anthropic,openai]>=0.4,<0.5",
+    "fei2-agent-core[anthropic,openai]>=0.5,<0.6",
 ]
 
 [project.optional-dependencies]

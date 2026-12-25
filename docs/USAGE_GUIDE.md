@@ -436,6 +436,50 @@ Each step is a normal agent call, so its cost appears in `kompany ledger` as an 
 
 The same operations exist on every surface: REST `GET /workflows` + `POST /workflows/{id}/run` (`dry_run: true`), MCP `kompany_workflows_list` + `kompany_workflow_run` (`dry_run`), SDK `k.workflows_list()` + `k.run_workflow(id, inputs, dry_run=True)`.
 
+### Scheduled workflows
+
+The daemon can run a workflow on a cron schedule, so a recurring workflow needs no external cron calling `kompany workflows run`. Declare the schedules at the top level of `config.yaml`:
+
+```yaml
+scheduled_workflows:
+  - id: x-ops-daily              # optional, recommended: a stable name for this schedule
+    workflow_id: x-ops-self-update
+    cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
+    timezone: Europe/Stockholm   # required, IANA time zone name
+    inputs:                      # optional, same as --json-inputs; the same on every run
+      account_a_project: <project-a-id>
+      account_b_project: <project-b-id>
+    occurrence_inputs:           # optional, filled in for each due time
+      today: date                # the due time's date, YYYY-MM-DD, in `timezone`
+    # project_id: <id>           # optional, same as --project-id
+    catch_up_minutes: 1440       # optional, default 1440 (one day)
+    enabled: true                # optional, default true
+```
+
+Then restart the daemon (config is read at boot) and check what it will do:
+
+```bash
+kompany workflows schedules          # validity, next run, last runs; never starts a run
+kompany workflows schedules --json
+```
+
+How it behaves:
+
+- **Cron syntax.** Five fields with `*`, numbers, ranges (`1-5`), lists (`1,15`) and steps (`*/15`). Day-of-week 0 and 7 are Sunday. Names (`MON`) and macros (`@daily`) are not supported. When both day-of-month and day-of-week are set, either one matching is enough, as in classic cron; a field that starts with `*` (also `*/2`) counts as not set.
+- **When it fires.** On each tick (every 5 minutes) the latest due time of each schedule starts, if it has not started yet. A tick never lands exactly on 06:00; the 06:03 tick starts the 06:00 run. A schedule starts at most once per tick, so a cron finer than the tick interval runs once per tick.
+- **Never twice.** Each due time is claimed in the database before the run starts. A restarted daemon, a later tick or a second Kompany process on the same data directory sees the claim and does nothing. A run that crashes is not retried; the next due time is the next chance.
+- **A new or edited schedule waits.** Adding an entry, or changing its `cron` or `timezone`, never fires at once; it waits for its next due time.
+- **Downtime.** When the daemon was down, only the latest missed due time is considered, never one run per missed day. It runs on the first tick back if it is at most `catch_up_minutes` old; otherwise it is recorded as skipped. `catch_up_minutes: 0` means "skip what was missed while down" (normal tick lateness still runs).
+- **Daylight saving.** Times are wall-clock times in `timezone`. In spring, a time inside the skipped hour (02:30 in Stockholm) runs once at 03:00. In autumn, a time inside the repeated hour runs once, on the first pass. Schedules whose hour field is `*` (every N minutes, hourly) follow elapsed time: they skip the missing hour and run in both passes of the repeated one.
+- **Overlap.** If the previous run of the same schedule is still running, paused on an approval card you have not answered (including a revised card or a later gate), or resuming after you approved it, the next due time is recorded as skipped (`skipped_overlap`) instead of stacking up a second run.
+- **Never blocks the daemon.** Runs execute in the background: a slow or failing workflow does not delay task execution or other schedules. At most two scheduled runs execute at once; a third due schedule starts on a later tick. A running scheduled run counts as a `workflow_run` active operation, so `kompany runtime drain` reports `ready_for_restart` only after it finishes or pauses.
+- **Same rules as a manual run.** A scheduled run is exactly `kompany workflows run`: approval-tier steps pause the run and file an inbox card, every LLM call is booked in the ledger, and permission gates apply. `daemon_auto_execute: false` and `kompany suspend` stop scheduled runs too. Inputs must be plain data (strings, numbers, booleans, lists, maps); they are substituted into prompts as text and never run as commands or templates.
+- **Bad entries are reported, not fatal.** An entry with an unknown key, a bad cron, an unknown time zone or workflow, inputs that are not plain data or that the workflow does not declare, or a duplicate `id` shows in `kompany workflows schedules` and as a `scheduled_workflow_invalid:<schedule>:<reason>` tick action, and is logged once. The other schedules and the tick keep running.
+- **Values that change per run.** `inputs` are fixed text, the same on every run. A workflow that needs the date of the run, such as `x-ops-self-update` (`today`), gets it from `occurrence_inputs`, which maps an input name to a kind. The only kind is `date`: the local date of the due time in the schedule's `timezone`, as `YYYY-MM-DD`. It is the date of the due time, not of the moment the run starts, so a run that starts after midnight, or a catch-up after downtime, gets the date it was due. A run resumed from an approval card keeps the same value. There is no template language and nothing is guessed from an input's name. A name in both `inputs` and `occurrence_inputs`, an unknown kind, or (for workflows that declare their inputs) an undeclared name makes the entry invalid. `kompany workflows schedules` shows the occurrence inputs and their values for the next run.
+- **Run records.** Every `workflow.*` audit row of a scheduled run, its result and its approval card carry `trigger: {type: schedule, schedule_id, occurrence, cron, timezone, occurrence_inputs}`, also after the card resumes the run. The `scheduled_workflow_runs` table keeps one row per due time with its status (`running`, `completed`, `failed`, `paused`, `skipped_missed`, `skipped_overlap`, `abandoned`) and the `run_id`.
+
+Without an `id`, a schedule's identity is derived from its workflow, project, cron, time zone, inputs and occurrence inputs, so editing any of them starts a new schedule history. Set `id` to keep one history across edits.
+
 ---
 
 ## Viewing the Ledger
@@ -699,8 +743,9 @@ Every `tick_interval_seconds` (default 300 — every 5 minutes) the engine wakes
 
 1. **Heartbeat** — checks pending approvals and active projects, books the monthly subscription fee (at most once per calendar month), and prepares notifications.
 2. **Advance work** — runs at most **one** pending task of one active project, under every existing safety rail: per-task budget caps, the project's budget envelope, and the approval inbox. A project waiting on a pending budget top-up or budget-increase approval is skipped (the team never grinds against a closed gate), and failed tasks are never auto-retried — re-running those stays your decision. Set `daemon_auto_execute: false` (top-level YAML key) to keep ticking without autonomous task execution.
-3. **Housekeeping** — prunes tick history (the last 500 ticks are kept) and trims old episodes.
-4. **Autopilot** — the steps that used to need a human to start them (see [Autopilot: reports and self-learning](#autopilot-reports-and-self-learning)): automatic distillation, automatic evolution proposals, and the daily / weekly founder report. The heartbeat also pushes a note to your Telegram when the set of pending approvals or the runtime state changes — once per change, never per tick.
+3. **Scheduled workflows** — starts the `scheduled_workflows` entries that are due, in the background (see [Scheduled workflows](#scheduled-workflows)). Same `daemon_auto_execute` switch.
+4. **Housekeeping** — prunes tick history (the last 500 ticks are kept) and trims old episodes.
+5. **Autopilot** — the steps that used to need a human to start them (see [Autopilot: reports and self-learning](#autopilot-reports-and-self-learning)): automatic distillation, automatic evolution proposals, and the daily / weekly founder report. The heartbeat also pushes a note to your Telegram when the set of pending approvals or the runtime state changes — once per change, never per tick.
 
 Spend stays bounded with nobody watching: one task slice per tick × per-task caps × envelope hard caps, and anything gated waits in your INBOX.
 
