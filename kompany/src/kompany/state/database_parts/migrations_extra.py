@@ -275,6 +275,31 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
            )"""
     )
 
+    # Scheduled workflow occurrences (issue #164, core/scheduled_workflows.py).
+    # One row per (schedule, occurrence): the primary key is the claim, so
+    # two tickers or a restarted daemon can never start the same occurrence
+    # twice. Rows also record skipped occurrences and link a run to the
+    # schedule that started it.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS scheduled_workflow_runs (
+               schedule_id TEXT NOT NULL,
+               occurrence_utc TEXT NOT NULL,
+               workflow_id TEXT NOT NULL,
+               status TEXT NOT NULL,
+               run_id TEXT,
+               owner TEXT,
+               claimed_at TEXT NOT NULL,
+               lease_until TEXT,
+               finished_at TEXT,
+               detail TEXT,
+               PRIMARY KEY (schedule_id, occurrence_utc)
+           )"""
+    )
+    conn.execute(
+        """CREATE INDEX IF NOT EXISTS idx_scheduled_workflow_runs_status
+           ON scheduled_workflow_runs(status)"""
+    )
+
     # Generic versioned documents + artifacts (state/documents.py,
     # state/artifacts.py). Domain-neutral; plugins pick namespaces.
     run_migrations_documents(conn)
