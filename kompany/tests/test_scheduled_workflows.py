@@ -819,3 +819,32 @@ def test_drain_count_returns_to_zero_for_inline_and_dead_spawns(tmp_path):
     sync_scheduler(engine).tick(at(19, 6, 2))  # inline run
     WorkflowScheduler(engine, 300, spawn=lambda *a: None).tick(at(20, 6, 2))  # never runs
     assert get_drain_registry().counts()["workflow_run"] == base
+
+
+def test_claim_is_atomic_with_the_pending_approval_check(tmp_path):
+    """Two processes: this one's pre-check saw no card, then the other
+    process's run paused and filed one before the claim. The claim itself
+    must still refuse (Codex review)."""
+    import uuid as _uuid
+
+    engine = FakeEngine(tmp_path, [DAILY])
+    sched = sync_scheduler(engine)
+    sched.tick(at(18, 7))
+    sched._paused_pending = lambda schedule: False  # the stale pre-check
+    # The other process's paused run: card filed, row already 'paused'.
+    engine.db.execute(
+        "INSERT INTO approval_requests (id, status, action_type, summary, payload) VALUES (?, ?, ?, ?, ?)",
+        (_uuid.uuid4().hex, "pending", "workflow_step", "gate",
+         json.dumps({"trigger": {"type": "schedule", "schedule_id": "x-ops-daily"}})),
+    )
+    engine.db.execute(
+        "INSERT INTO approval_requests (id, status, action_type, summary, payload) VALUES (?, ?, ?, ?, ?)",
+        (_uuid.uuid4().hex, "pending", "other", "unrelated", "not json"),
+    )
+    engine.db.commit()
+    actions = sched.tick(at(19, 6, 2))
+    assert actions == ["scheduled_workflow_skipped_overlap:x-ops-daily:2026-12-19T05:00:00+00:00"]
+    assert engine.runs == []
+    engine.db.execute("UPDATE approval_requests SET status = 'approved' WHERE action_type = 'workflow_step'")
+    engine.db.commit()
+    assert sched.tick(at(20, 6, 2)) == ["scheduled_workflow_started:x-ops-daily:x-ops-self-update"]

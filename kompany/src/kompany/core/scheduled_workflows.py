@@ -369,6 +369,10 @@ class WorkflowScheduler:
         """One scheduling pass. ``now`` must be timezone-aware. Never raises
         for a bad entry or a failing run."""
         raw = getattr(self._engine.settings, "scheduled_workflows", None)
+        with self._lock:
+            busy = bool(self._inflight)
+        if not raw and not busy:
+            return []  # feature unused: no database work at all
         self._renew_and_reap(now)
         if not raw:
             return []
@@ -503,9 +507,17 @@ class WorkflowScheduler:
                    SELECT ?, ?, ?, 'running', ?, ?, ?
                    WHERE NOT EXISTS (
                        SELECT 1 FROM scheduled_workflow_runs
-                       WHERE schedule_id = ? AND status = 'running' AND lease_until > ?)""",
+                       WHERE schedule_id = ? AND status = 'running' AND lease_until > ?)
+                   -- Same statement, so another process cannot move its run
+                   -- from 'running' to paused-on-a-card between two checks.
+                   AND NOT EXISTS (
+                       SELECT 1 FROM approval_requests
+                       WHERE action_type = 'workflow_step'
+                         AND status IN ('pending', 'snoozed')
+                         AND CASE WHEN json_valid(payload)
+                                  THEN json_extract(payload, '$.trigger.schedule_id') END = ?)""",
                 (schedule.id, _iso(occurrence), schedule.workflow_id, self.owner, _iso(now),
-                 lease_until, schedule.id, _iso(now)),
+                 lease_until, schedule.id, _iso(now), schedule.id),
             )
             self.db.commit()
         if cur.rowcount != 1:
