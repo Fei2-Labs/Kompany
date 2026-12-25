@@ -216,10 +216,11 @@ def workflows_schedules_cmd(
     table.add_column("Cron")
     table.add_column("Time zone")
     table.add_column("Next")
+    table.add_column("Occurrence inputs")
     table.add_column("Last run")
     for row in rows:
         if not row["valid"]:
-            table.add_row(row["id"], "[red]invalid[/red]", "", "", "", row["error"])
+            table.add_row(row["id"], "[red]invalid[/red]", "", "", "", "", row["error"])
             continue
         last = row["recent_runs"][0] if row["recent_runs"] else None
         table.add_row(
@@ -228,6 +229,11 @@ def workflows_schedules_cmd(
             row["cron"],
             row["timezone"],
             (row["next_occurrence"] or "-") if row["enabled"] else "[dim]disabled[/dim]",
+            ", ".join(
+                f"{name}={kind}" + (f" ({row['next_occurrence_inputs'][name]})"
+                                    if row.get("next_occurrence_inputs") else "")
+                for name, kind in row["occurrence_inputs"].items()
+            ) or "-",
             f"{last['occurrence_utc']} {last['status']}" if last else "-",
         )
     console.print(table)

@@ -30,7 +30,7 @@ from kompany.state.database import Database
 
 STHLM = ZoneInfo("Europe/Stockholm")
 KNOWN = {
-    "x-ops-self-update": frozenset({"account_a_project", "account_b_project"}),
+    "x-ops-self-update": frozenset({"account_a_project", "account_b_project", "today"}),
     "a": frozenset(),
     "b": frozenset(),
     "c": frozenset(),
@@ -739,7 +739,7 @@ def test_cli_schedules_command_lists_entries_and_never_runs(tmp_path, monkeypatc
 
     from kompany.interfaces.cli import app
 
-    engine = FakeEngine(tmp_path, [DAILY, {"workflow_id": "a", "cron": "bad", "timezone": "UTC"}])
+    engine = FakeEngine(tmp_path, [XOPS, {"workflow_id": "a", "cron": "bad", "timezone": "UTC"}])
     monkeypatch.setattr("kompany.interfaces.cli_parts.workflows._get_engine", lambda config=None: engine)
     res = CliRunner().invoke(app, ["workflows", "schedules", "--json"])
     assert res.exit_code == 0, res.output
@@ -747,6 +747,7 @@ def test_cli_schedules_command_lists_entries_and_never_runs(tmp_path, monkeypatc
     assert [r["valid"] for r in payload] == [False, True]
     res = CliRunner().invoke(app, ["workflows", "schedules"], env={"COLUMNS": "200"})
     assert res.exit_code == 0 and "x-ops-daily" in res.output and "invalid" in res.output
+    assert "today=date (" in res.output
     assert engine.runs == [] and rows(engine) == []
 
 
@@ -873,3 +874,179 @@ def test_company_merge_keeps_occurrence_claims_so_nothing_reruns(tmp_path):
     assert report.inserted["scheduled_workflow_runs"] == 1
     sync_scheduler(local).tick(at(19, 6, 7))  # still within catch-up: must not run again
     assert local.runs == [] and len(other.runs) == 1
+
+
+# ---------------------------------------------------------------------------
+# occurrence_inputs: values taken from the occurrence (x-ops-self-update's today)
+# ---------------------------------------------------------------------------
+
+XOPS = {
+    "id": "x-ops-daily",
+    "workflow_id": "x-ops-self-update",
+    "cron": "0 6 * * *",
+    "timezone": "Europe/Stockholm",
+    "inputs": {"account_a_project": "xg671610", "account_b_project": "499891bf"},
+    "occurrence_inputs": {"today": "date"},
+}
+
+
+def _run_once(tmp_path, entry, first, then):
+    engine = FakeEngine(tmp_path, [entry])
+    sched = sync_scheduler(engine)
+    sched.tick(first)
+    actions = sched.tick(then)
+    return engine, actions
+
+
+def test_occurrence_date_normal_run(tmp_path):
+    engine, actions = _run_once(tmp_path, XOPS, at(18, 7), at(19, 6, 3))
+    assert actions == ["scheduled_workflow_started:x-ops-daily:x-ops-self-update"]
+    assert engine.runs[0]["inputs"] == {
+        "account_a_project": "xg671610", "account_b_project": "499891bf", "today": "2026-12-19",
+    }
+    assert engine.runs[0]["trigger"]["occurrence_inputs"] == {"today": "2026-12-19"}
+
+
+def test_occurrence_date_is_the_due_date_when_the_start_is_after_midnight(tmp_path):
+    late = {**XOPS, "cron": "58 23 * * *"}
+    engine, _ = _run_once(tmp_path, late, at(18, 12), at(20, 0, 2))  # due 19th 23:58, tick 00:02
+    assert engine.runs[0]["inputs"]["today"] == "2026-12-19"
+
+
+def test_occurrence_date_after_downtime_catch_up_is_the_missed_date(tmp_path):
+    late = {**XOPS, "cron": "30 23 * * *"}
+    engine, _ = _run_once(tmp_path, late, at(18, 12), at(20, 5, 0))  # back up at 05:00 next day
+    assert engine.runs[0]["trigger"]["occurrence"] == "2026-12-19T22:30:00+00:00"
+    assert engine.runs[0]["inputs"]["today"] == "2026-12-19"
+
+
+@pytest.mark.parametrize("tz, cron, first, then, utc_day, local_day", [
+    # Auckland is UTC+13 in December: 06:00 local on the 20th is 17:00 UTC on the 19th.
+    ("Pacific/Auckland", "0 6 * * *", datetime(2026, 12, 18, 0, 0, tzinfo=UTC),
+     datetime(2026, 12, 19, 17, 3, tzinfo=UTC), "2026-12-19", "2026-12-20"),
+    # Los Angeles is UTC-8: 20:00 local on the 19th is 04:00 UTC on the 20th.
+    ("America/Los_Angeles", "0 20 * * *", datetime(2026, 12, 18, 0, 0, tzinfo=UTC),
+     datetime(2026, 12, 20, 4, 3, tzinfo=UTC), "2026-12-20", "2026-12-19"),
+])
+def test_occurrence_date_uses_the_schedule_timezone_not_utc(tmp_path, tz, cron, first, then, utc_day, local_day):
+    engine, _ = _run_once(tmp_path, {**XOPS, "timezone": tz, "cron": cron}, first, then)
+    assert engine.runs[0]["trigger"]["occurrence"][:10] == utc_day
+    assert engine.runs[0]["inputs"]["today"] == local_day
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"occurrence_inputs": {"today": "datetime"}}, "unknown kind 'datetime' (known: date)"),
+    ({"occurrence_inputs": {"today": "{date}"}}, "unknown kind"),
+    ({"occurrence_inputs": ["today"]}, "occurrence_inputs must be a map"),
+    ({"occurrence_inputs": {"to day": "date"}}, "not an identifier"),
+    ({"inputs": {"today": "2026-01-01"}}, "today set in both inputs and occurrence_inputs"),
+    ({"occurrence_inputs": {"yesterday": "date"}}, "has no input(s) yesterday"),
+])
+def test_occurrence_inputs_invalid_config_is_reported(change, reason):
+    entry = {**XOPS, **change}
+    if "inputs" in change:
+        entry["inputs"] = {**XOPS["inputs"], **change["inputs"]}
+    schedules, invalid = parse_schedules([entry], KNOWN)
+    assert schedules == [] and len(invalid) == 1 and reason in invalid[0][1], invalid
+
+
+def test_occurrence_inputs_count_in_derived_identity_and_show_in_schedules(tmp_path):
+    base = {k: v for k, v in XOPS.items() if k not in ("id", "occurrence_inputs")}
+    with_date = parse_schedule({**base, "occurrence_inputs": {"today": "date"}}, KNOWN)
+    without = parse_schedule(base, KNOWN)
+    assert with_date.id != without.id
+    engine = FakeEngine(tmp_path, [XOPS])
+    row = describe_schedules(engine, at(19, 12))[0]
+    assert row["occurrence_inputs"] == {"today": "date"}
+    assert row["next_occurrence_inputs"] == {"today": "2026-12-20"}
+
+
+class _TodayWorkflowPlugin:
+    """A workflow that needs today exactly the way x-ops-self-update does:
+    a paid LLM step that uses {today}, then a python step that refuses a
+    missing or malformed date, then an approval gate and a final step."""
+
+    workflow_id = "today-wf"
+    display_name = "Today"
+
+    def __init__(self, path):
+        self.yaml_path = path
+        self.seen: list[str] = []
+        self.python_callables = {"reconcile": self._reconcile}
+
+    def _reconcile(self, prior_outputs, ctx):
+        from datetime import date
+
+        value = (getattr(ctx, "initial_inputs", None) or {}).get("today")
+        text = "" if value is None else str(value).strip()
+        if not text:
+            raise ValueError("today is required and must be an ISO YYYY-MM-DD date")
+        date.fromisoformat(text)
+        self.seen.append(text)
+        return {"today": text}
+
+    def estimate_cost(self):
+        from kompany.plugins.contract import CostEstimate
+
+        return CostEstimate(llm_usd=0.5)
+
+
+def _today_engine(monkeypatch, tmp_path, entry):
+    import yaml
+
+    from kompany.core.engine import KompanyEngine
+    from tests.test_workflow_approval_resume import _Agent, _Registry
+
+    data = {
+        "workflow_id": "today-wf", "display_name": "Today",
+        "steps": [
+            {"id": "distill", "agent_role": "cmo", "prompt_template": "Date: {today} for {account_a_project}",
+             "cost_estimate_usd": 0.4},
+            {"id": "reconcile", "agent_role": "cmo", "python_callable": "reconcile", "cost_estimate_usd": 0.0},
+            {"id": "gate", "agent_role": "ceo", "prompt_template": "Approve {reconcile}",
+             "cost_estimate_usd": 0.1, "autonomy_tier": "approval"},
+            {"id": "after", "agent_role": "cmo", "python_callable": "reconcile", "cost_estimate_usd": 0.0},
+        ],
+    }
+    path = tmp_path / "today.yaml"
+    path.write_text(yaml.safe_dump(data))
+    plugin = _TodayWorkflowPlugin(path)
+    monkeypatch.setattr("kompany.plugins.loader.discover", lambda: {"workflow": [plugin]})
+    monkeypatch.setattr(sw, "known_workflows", _REAL_KNOWN_WORKFLOWS)
+    eng = KompanyEngine()
+    eng.registry = _Registry()
+    _Agent.calls = []
+    eng.settings.scheduled_workflows = [entry]
+    return eng, plugin, _Agent
+
+
+def test_workflow_requiring_today_runs_from_a_schedule_and_resume_keeps_the_date(monkeypatch, tmp_path):
+    entry = {"id": "today-daily", "workflow_id": "today-wf", "cron": "58 23 * * *",
+             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "xg671610"},
+             "occurrence_inputs": {"today": "date"}}
+    eng, plugin, agent = _today_engine(monkeypatch, tmp_path, entry)
+    sched = sync_scheduler(eng)
+    sched.tick(at(18, 12))
+    assert sched.tick(at(20, 0, 2)) == ["scheduled_workflow_started:today-daily:today-wf"]
+    assert plugin.seen == ["2026-12-19"]  # due date, not the start date (20th)
+    row = rows(eng)[0]
+    assert row["status"] == "paused"
+    card = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
+    assert card.payload["inputs"]["today"] == "2026-12-19"
+    # Approved days later: the resumed run keeps the occurrence's date.
+    eng.approve_request(card.id)
+    assert plugin.seen == ["2026-12-19", "2026-12-19"]
+    assert rows(eng)[0]["status"] == "completed"
+
+
+def test_workflow_requiring_today_fails_cleanly_without_occurrence_inputs(monkeypatch, tmp_path):
+    entry = {"id": "today-daily", "workflow_id": "today-wf", "cron": "0 6 * * *",
+             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "xg671610"}}
+    eng, plugin, agent = _today_engine(monkeypatch, tmp_path, entry)
+    sched = sync_scheduler(eng)
+    sched.tick(at(18, 12))
+    sched.tick(at(19, 6, 2))
+    assert plugin.seen == []
+    row = rows(eng)[0]
+    assert row["status"] == "failed"
+    assert "today is required" in json.loads(row["detail"])["error"]

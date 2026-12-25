@@ -8,8 +8,11 @@
         cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
         timezone: Europe/Stockholm   # required, IANA name
         project_id: xg671610         # optional, passed to run_workflow
-        inputs:                      # optional, plain data
+        inputs:                      # optional, plain data, same every run
           account_a_project: xg671610
+          account_b_project: 499891bf
+        occurrence_inputs:           # optional, filled from each occurrence
+          today: date                # YYYY-MM-DD, local date in `timezone`
         catch_up_minutes: 1440       # optional, default 1440 (one day)
         enabled: true                # optional, default true
 
@@ -72,6 +75,18 @@ be JSON-like scalars, lists and maps with identifier keys, and prompt
 templates substitute them with ``str.format_map``, which never re-reads a
 substituted value as a template.
 
+**Occurrence inputs.** ``inputs`` are the same on every run.
+``occurrence_inputs`` maps an input name to a *kind* from a closed list
+(:data:`OCCURRENCE_INPUT_KINDS`); today only ``date``: the occurrence's
+local date (``YYYY-MM-DD``) in the schedule's time zone. It is computed
+from the occurrence, not from when the run starts, so a late start or a
+catch-up after midnight keeps the date of the due time. No templates or
+expressions, and nothing is derived from an input's name. A name in both
+maps, an unknown kind or (when the workflow declares inputs) an undeclared
+name is invalid config. The values are passed as ordinary inputs, so an
+approval card stores them and a resumed run keeps them, and they are
+recorded in the run's ``trigger``.
+
 **Run records.** ``workflow.*`` audit rows and the run result carry
 ``trigger: {type: schedule, schedule_id, occurrence, ...}``, also after an
 approval resumes the run. ``scheduled_workflow_runs`` links each
@@ -110,8 +125,15 @@ INPUTS_MAX_BYTES = 16 * 1024
 NEXT_OCCURRENCE_HORIZON = timedelta(days=35)
 
 ALLOWED_KEYS = frozenset(
-    {"id", "workflow_id", "cron", "timezone", "project_id", "inputs", "enabled", "catch_up_minutes"}
+    {"id", "workflow_id", "cron", "timezone", "project_id", "inputs", "occurrence_inputs",
+     "enabled", "catch_up_minutes"}
 )
+# ``occurrence_inputs`` kinds: a closed list, no templates or expressions.
+# Each maps the occurrence (a UTC instant) and the schedule's time zone to a
+# plain value. ``date``: the occurrence's local date, ``YYYY-MM-DD``.
+OCCURRENCE_INPUT_KINDS: dict[str, Any] = {
+    "date": lambda occurrence, tz: occurrence.astimezone(tz).date().isoformat(),
+}
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _BASELINE_PREFIX = "scheduled_workflow.baseline."
@@ -139,8 +161,23 @@ class Schedule:
     inputs: dict[str, Any]
     catch_up: timedelta
     enabled: bool
+    # Input name -> kind (see OCCURRENCE_INPUT_KINDS), filled per occurrence.
+    occurrence_inputs: dict[str, str] = field(default_factory=dict)
     # Changes when cron or timezone change: re-baselines the schedule.
     fingerprint: str = field(default="")
+
+    def occurrence_values(self, occurrence: datetime) -> dict[str, Any]:
+        """Values of ``occurrence_inputs`` for one occurrence (not its start
+        time: a late start or a catch-up after midnight keeps the date of
+        the occurrence)."""
+        return {
+            name: OCCURRENCE_INPUT_KINDS[kind](occurrence, self.tz)
+            for name, kind in self.occurrence_inputs.items()
+        }
+
+    def run_inputs(self, occurrence: datetime) -> dict[str, Any]:
+        """Fixed ``inputs`` plus the occurrence values, as a fresh copy."""
+        return {**copy.deepcopy(self.inputs), **self.occurrence_values(occurrence)}
 
 
 # ---------------------------------------------------------------------------
@@ -213,9 +250,25 @@ def parse_schedule(
     _check_plain_data(inputs, "inputs")
     if len(json.dumps(inputs)) > INPUTS_MAX_BYTES:
         raise ScheduleError(f"inputs are larger than {INPUTS_MAX_BYTES} bytes")
+    occurrence_inputs = entry.get("occurrence_inputs")
+    if occurrence_inputs is None:
+        occurrence_inputs = {}
+    if not isinstance(occurrence_inputs, dict):
+        raise ScheduleError("occurrence_inputs must be a map of input name to kind")
+    for key, kind in occurrence_inputs.items():
+        if not isinstance(key, str) or not _INPUT_KEY_RE.match(key):
+            raise ScheduleError(f"occurrence input name {key!r} is not an identifier")
+        if not isinstance(kind, str) or kind not in OCCURRENCE_INPUT_KINDS:
+            raise ScheduleError(
+                f"occurrence input {key!r} has unknown kind {kind!r} "
+                f"(known: {', '.join(sorted(OCCURRENCE_INPUT_KINDS))})"
+            )
+    clash = sorted(set(inputs) & set(occurrence_inputs))
+    if clash:
+        raise ScheduleError(f"input(s) {', '.join(clash)} set in both inputs and occurrence_inputs")
     declared = (known_workflows or {}).get(workflow_id)
     if declared:
-        extra = sorted(set(inputs) - declared)
+        extra = sorted((set(inputs) | set(occurrence_inputs)) - declared)
         if extra:
             raise ScheduleError(f"workflow {workflow_id!r} has no input(s) {', '.join(extra)}")
     enabled = entry.get("enabled", True)
@@ -227,7 +280,7 @@ def parse_schedule(
     schedule_id = entry.get("id")
     if schedule_id is None:
         schedule_id = f"{workflow_id}@" + _fingerprint(
-            workflow_id, project_id, cron.expr, tz_name, inputs
+            workflow_id, project_id, cron.expr, tz_name, inputs, occurrence_inputs
         )
     elif not isinstance(schedule_id, str) or not _ID_RE.match(schedule_id):
         raise ScheduleError("id must be 1-64 characters: letters, digits, _ . : -")
@@ -241,6 +294,7 @@ def parse_schedule(
         inputs=copy.deepcopy(inputs),
         catch_up=timedelta(minutes=catch_up),
         enabled=enabled,
+        occurrence_inputs=dict(occurrence_inputs),
         fingerprint=_fingerprint(cron.expr, tz_name),
     )
 
@@ -531,6 +585,9 @@ class WorkflowScheduler:
             "cron": schedule.cron.expr,
             "timezone": schedule.timezone,
         }
+        values = schedule.occurrence_values(occurrence)
+        if values:
+            trigger["occurrence_inputs"] = values
         from kompany.core.drain import get_drain_registry
 
         drain = get_drain_registry().track("workflow_run")
@@ -607,7 +664,7 @@ class WorkflowScheduler:
         try:
             result = self._engine.run_workflow(
                 schedule.workflow_id,
-                copy.deepcopy(schedule.inputs),
+                schedule.run_inputs(occurrence),
                 project_id=schedule.project_id,
                 trigger=trigger,
             )
@@ -774,6 +831,8 @@ def describe_schedules(engine: Any, now: datetime | None = None, *, recent: int 
             "timezone": schedule.timezone,
             "project_id": schedule.project_id,
             "inputs": sorted(schedule.inputs),
+            "occurrence_inputs": dict(schedule.occurrence_inputs),
+            "next_occurrence_inputs": schedule.occurrence_values(nxt) if nxt else None,
             "catch_up_minutes": int(schedule.catch_up.total_seconds() // 60),
             "next_occurrence": nxt.astimezone(schedule.tz).isoformat() if nxt else None,
             "recent_runs": [

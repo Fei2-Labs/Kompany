@@ -446,9 +446,12 @@ scheduled_workflows:
     workflow_id: x-ops-self-update
     cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
     timezone: Europe/Stockholm   # required, IANA time zone name
-    project_id: xg671610         # optional, same as --project-id
-    inputs:                      # optional, same as --json-inputs
+    inputs:                      # optional, same as --json-inputs; the same on every run
       account_a_project: xg671610
+      account_b_project: 499891bf
+    occurrence_inputs:           # optional, filled in for each due time
+      today: date                # the due time's date, YYYY-MM-DD, in `timezone`
+    # project_id: <id>           # optional, same as --project-id
     catch_up_minutes: 1440       # optional, default 1440 (one day)
     enabled: true                # optional, default true
 ```
@@ -472,9 +475,10 @@ How it behaves:
 - **Never blocks the daemon.** Runs execute in the background: a slow or failing workflow does not delay task execution or other schedules. At most two scheduled runs execute at once; a third due schedule starts on a later tick. A running scheduled run counts as a `workflow_run` active operation, so `kompany runtime drain` reports `ready_for_restart` only after it finishes or pauses.
 - **Same rules as a manual run.** A scheduled run is exactly `kompany workflows run`: approval-tier steps pause the run and file an inbox card, every LLM call is booked in the ledger, and permission gates apply. `daemon_auto_execute: false` and `kompany suspend` stop scheduled runs too. Inputs must be plain data (strings, numbers, booleans, lists, maps); they are substituted into prompts as text and never run as commands or templates.
 - **Bad entries are reported, not fatal.** An entry with an unknown key, a bad cron, an unknown time zone or workflow, inputs that are not plain data or that the workflow does not declare, or a duplicate `id` shows in `kompany workflows schedules` and as a `scheduled_workflow_invalid:<schedule>:<reason>` tick action, and is logged once. The other schedules and the tick keep running.
-- **Run records.** Every `workflow.*` audit row of a scheduled run, its result and its approval card carry `trigger: {type: schedule, schedule_id, occurrence, cron, timezone}`, also after the card resumes the run. The `scheduled_workflow_runs` table keeps one row per due time with its status (`running`, `completed`, `failed`, `paused`, `skipped_missed`, `skipped_overlap`, `abandoned`) and the `run_id`.
+- **Values that change per run.** `inputs` are fixed text, the same on every run. A workflow that needs the date of the run, such as `x-ops-self-update` (`today`), gets it from `occurrence_inputs`, which maps an input name to a kind. The only kind is `date`: the local date of the due time in the schedule's `timezone`, as `YYYY-MM-DD`. It is the date of the due time, not of the moment the run starts, so a run that starts after midnight, or a catch-up after downtime, gets the date it was due. A run resumed from an approval card keeps the same value. There is no template language and nothing is guessed from an input's name. A name in both `inputs` and `occurrence_inputs`, an unknown kind, or (for workflows that declare their inputs) an undeclared name makes the entry invalid. `kompany workflows schedules` shows the occurrence inputs and their values for the next run.
+- **Run records.** Every `workflow.*` audit row of a scheduled run, its result and its approval card carry `trigger: {type: schedule, schedule_id, occurrence, cron, timezone, occurrence_inputs}`, also after the card resumes the run. The `scheduled_workflow_runs` table keeps one row per due time with its status (`running`, `completed`, `failed`, `paused`, `skipped_missed`, `skipped_overlap`, `abandoned`) and the `run_id`.
 
-Without an `id`, a schedule's identity is derived from its workflow, project, cron, time zone and inputs, so editing any of them starts a new schedule history. Set `id` to keep one history across edits.
+Without an `id`, a schedule's identity is derived from its workflow, project, cron, time zone, inputs and occurrence inputs, so editing any of them starts a new schedule history. Set `id` to keep one history across edits.
 
 ---
 

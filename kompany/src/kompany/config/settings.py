@@ -209,7 +209,8 @@ class KompanySettings(BaseSettings):
     #       workflow_id: x-ops-self-update
     #       cron: "0 6 * * *"
     #       timezone: Europe/Stockholm
-    #       inputs: {account_a_project: xg671610}
+    #       inputs: {account_a_project: xg671610, account_b_project: 499891bf}
+    #       occurrence_inputs: {today: date}   # local date of each due time
     # Typed ``Any`` on purpose: the ticker validates each entry and reports
     # a bad one; a typed list would make one bad entry stop the engine.
     scheduled_workflows: Any = Field(default_factory=list)
