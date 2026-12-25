@@ -7,10 +7,10 @@
         workflow_id: x-ops-self-update
         cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
         timezone: Europe/Stockholm   # required, IANA name
-        project_id: xg671610         # optional, passed to run_workflow
+        project_id: project-a        # optional, passed to run_workflow
         inputs:                      # optional, plain data, same every run
-          account_a_project: xg671610
-          account_b_project: 499891bf
+          account_a_project: project-a
+          account_b_project: project-b
         occurrence_inputs:           # optional, filled from each occurrence
           today: date                # YYYY-MM-DD, local date in `timezone`
         catch_up_minutes: 1440       # optional, default 1440 (one day)

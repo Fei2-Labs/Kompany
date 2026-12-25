@@ -87,8 +87,8 @@ DAILY = {
     "workflow_id": "x-ops-self-update",
     "cron": "0 6 * * *",
     "timezone": "Europe/Stockholm",
-    "project_id": "xg671610",
-    "inputs": {"account_a_project": "xg671610"},
+    "project_id": "project-a",
+    "inputs": {"account_a_project": "project-a"},
 }
 
 
@@ -220,8 +220,8 @@ def test_300s_ticks_never_land_on_the_minute_yet_fire_exactly_once_per_day(tmp_p
     occs = [r["trigger"]["occurrence"] for r in engine.runs]
     # First sight on the 18th at 12:01 is the baseline; 19th-22nd fire.
     assert occs == [at(d, 6).astimezone(UTC).isoformat() for d in (19, 20, 21, 22)]
-    assert engine.runs[0]["inputs"] == {"account_a_project": "xg671610"}
-    assert engine.runs[0]["project_id"] == "xg671610"
+    assert engine.runs[0]["inputs"] == {"account_a_project": "project-a"}
+    assert engine.runs[0]["project_id"] == "project-a"
     assert engine.runs[0]["trigger"] == {
         "type": "schedule", "schedule_id": "x-ops-daily",
         "occurrence": "2026-12-19T05:00:00+00:00", "cron": "0 6 * * *",
@@ -885,7 +885,7 @@ XOPS = {
     "workflow_id": "x-ops-self-update",
     "cron": "0 6 * * *",
     "timezone": "Europe/Stockholm",
-    "inputs": {"account_a_project": "xg671610", "account_b_project": "499891bf"},
+    "inputs": {"account_a_project": "project-a", "account_b_project": "project-b"},
     "occurrence_inputs": {"today": "date"},
 }
 
@@ -902,7 +902,7 @@ def test_occurrence_date_normal_run(tmp_path):
     engine, actions = _run_once(tmp_path, XOPS, at(18, 7), at(19, 6, 3))
     assert actions == ["scheduled_workflow_started:x-ops-daily:x-ops-self-update"]
     assert engine.runs[0]["inputs"] == {
-        "account_a_project": "xg671610", "account_b_project": "499891bf", "today": "2026-12-19",
+        "account_a_project": "project-a", "account_b_project": "project-b", "today": "2026-12-19",
     }
     assert engine.runs[0]["trigger"]["occurrence_inputs"] == {"today": "2026-12-19"}
 
@@ -1022,7 +1022,7 @@ def _today_engine(monkeypatch, tmp_path, entry):
 
 def test_workflow_requiring_today_runs_from_a_schedule_and_resume_keeps_the_date(monkeypatch, tmp_path):
     entry = {"id": "today-daily", "workflow_id": "today-wf", "cron": "58 23 * * *",
-             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "xg671610"},
+             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "project-a"},
              "occurrence_inputs": {"today": "date"}}
     eng, plugin, agent = _today_engine(monkeypatch, tmp_path, entry)
     sched = sync_scheduler(eng)
@@ -1041,7 +1041,7 @@ def test_workflow_requiring_today_runs_from_a_schedule_and_resume_keeps_the_date
 
 def test_workflow_requiring_today_fails_cleanly_without_occurrence_inputs(monkeypatch, tmp_path):
     entry = {"id": "today-daily", "workflow_id": "today-wf", "cron": "0 6 * * *",
-             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "xg671610"}}
+             "timezone": "Europe/Stockholm", "inputs": {"account_a_project": "project-a"}}
     eng, plugin, agent = _today_engine(monkeypatch, tmp_path, entry)
     sched = sync_scheduler(eng)
     sched.tick(at(18, 12))

@@ -447,8 +447,8 @@ scheduled_workflows:
     cron: "0 6 * * *"            # minute hour day-of-month month day-of-week
     timezone: Europe/Stockholm   # required, IANA time zone name
     inputs:                      # optional, same as --json-inputs; the same on every run
-      account_a_project: xg671610
-      account_b_project: 499891bf
+      account_a_project: <project-a-id>
+      account_b_project: <project-b-id>
     occurrence_inputs:           # optional, filled in for each due time
       today: date                # the due time's date, YYYY-MM-DD, in `timezone`
     # project_id: <id>           # optional, same as --project-id
