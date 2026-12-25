@@ -10,7 +10,7 @@ books in one cost ledger (no second in-process engine, no
 double-billing heartbeats).
 
 Remote mode (07-14 cloud-deploy): when ``KOMPANY_REMOTE_URL`` is set
-(e.g. ``http://100.125.151.40:37895`` over Tailscale), the proxy
+(e.g. ``http://<tailnet-host>:37895`` over Tailscale), the proxy
 forwards all tool calls to that remote engine instead of looking for a
 local sidecar. The remote URL is validated with a ``GET /health`` probe
 on each call (cached ~5s). This lets a laptop CLI/MCP client drive the
