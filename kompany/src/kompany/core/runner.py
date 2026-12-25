@@ -25,6 +25,7 @@ from kompany.core.runner_parts._models import (  # noqa: F401 — public re-expo
     TaskDecomposition,
     TaskSpec,
 )
+from kompany.core.running_work import claim, is_running
 from kompany.state.models import (
     Project,
     ProjectStatus,
@@ -120,6 +121,8 @@ class ProjectRunner:
             status = task.status.value if isinstance(task.status, TaskStatus) else task.status
             if status == TaskStatus.COMPLETED.value:
                 continue
+            if is_running(task.id):
+                continue  # another thread (the tick) is on it: not a dead run
             if retry_failed and status in {TaskStatus.FAILED.value, TaskStatus.ACTIVE.value}:
                 self._engine.projects.update_task_status(task.id, TaskStatus.PENDING)
                 task.status = TaskStatus.PENDING
@@ -165,7 +168,8 @@ class ProjectRunner:
         # future, issue #32) is skipped until its time comes.
         for task in runnable_pending(self._engine, project_id, tasks):
             result = ProjectRunResult(project_id=project_id)
-            self._execute_task(task, project, result)
+            if not self._execute_task(task, project, result):
+                continue
             self._finalize_project(project, result)
             return task.id
         return None
@@ -182,21 +186,23 @@ class ProjectRunner:
 
         if is_ledger_only(project):
             return
-        if self._engine.projects.list_tasks(project.id):
-            return
-        for spec in self._decompose(project):
-            cap, turns = resolve_caps(
-                spec.budget_cap_usd, spec.max_turns, spec.assigned_agent
-            )
-            self._engine.projects.create_task(
-                Task(
-                    project_id=project.id,
-                    title=spec.title,
-                    assigned_agent=spec.assigned_agent,
-                    budget_cap_usd=cap,
-                    max_turns=turns,
+        with claim(f"decompose:{project.id}") as won:
+            # Not won: another thread is writing this task set right now.
+            if not won or self._engine.projects.list_tasks(project.id):
+                return
+            for spec in self._decompose(project):
+                cap, turns = resolve_caps(
+                    spec.budget_cap_usd, spec.max_turns, spec.assigned_agent
                 )
-            )
+                self._engine.projects.create_task(
+                    Task(
+                        project_id=project.id,
+                        title=spec.title,
+                        assigned_agent=spec.assigned_agent,
+                        budget_cap_usd=cap,
+                        max_turns=turns,
+                    )
+                )
 
     def _finalize_project(
         self, project: Project, result: ProjectRunResult
@@ -243,8 +249,25 @@ class ProjectRunner:
 
     def _execute_task(
         self, task: Task, project: Project, result: ProjectRunResult
+    ) -> bool:
+        """Execute a single task, unless another thread already took it.
+
+        ``task`` may come from a list read minutes ago, so its status is
+        read again once the claim is held. Returns whether the task ran.
+        """
+        with claim(task.id) as won:
+            if not won:
+                return False
+            fresh = self._engine.projects.get_task(task.id)
+            if fresh is not None and fresh.status != TaskStatus.PENDING:
+                return False
+            self._execute_claimed_task(task, project, result)
+            return True
+
+    def _execute_claimed_task(
+        self, task: Task, project: Project, result: ProjectRunResult
     ) -> None:
-        """Execute a single task using the assigned agent."""
+        """Run the task with the assigned agent. The caller holds the claim."""
         if task.delegation_id:
             self._engine.projects.set_task_execution_run(
                 task.id,

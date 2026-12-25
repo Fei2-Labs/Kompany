@@ -661,6 +661,8 @@ kompany daemon uninstall   # remove the launchd plist or systemd unit
 
 These four commands are deliberately CLI-only — they manage a process on *this* machine. Tick visibility lives on the existing surfaces instead: `kompany status` (and `GET /status`, `kompany_status`, `k.status()`) carries a `ticker` block (`running`, `last_tick_at`, `tick_count`, `interval_seconds`), and `kompany observability` shows the most recent ticks.
 
+A tick runs beside the server, so the dashboard and API keep answering while a long task runs. If the process is alive but does not answer in time, `kompany daemon status` says `busy, not answering` (JSON: `"busy": true`), not `not running`.
+
 ### `kompany merge` — unite two forks of the same company
 
 ```bash

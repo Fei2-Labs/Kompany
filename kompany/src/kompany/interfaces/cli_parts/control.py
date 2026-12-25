@@ -205,10 +205,13 @@ def status(
     if not payload["ticker"]["running"]:
         # This process's engine never starts a ticker; the daemon's does.
         from kompany.core.daemon_ops import live_ticker
+        from kompany.interfaces.mcp_proxy import busy_sidecar
 
         live = live_ticker()
         if live is not None:
             payload["ticker"] = {**live, "source": "server"}
+        elif busy_sidecar() is not None:
+            payload["ticker"] = {**payload["ticker"], "source": "server", "busy": True}
     if as_json:
         _emit_json(payload)
         return
@@ -218,6 +221,8 @@ def status(
         f"running (every {ticker['interval_seconds']}s, "
         f"{ticker['tick_count']} ticks, last {ticker['last_tick_at'] or '—'})"
         if ticker["running"]
+        else "unknown (server busy, not answering)"
+        if ticker.get("busy")
         else "stopped"
     )
     table = Table(title="Kompany Status")

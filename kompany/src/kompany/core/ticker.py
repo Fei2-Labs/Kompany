@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
@@ -97,6 +98,9 @@ class Ticker:
         self._hub = hub if hub is not None else get_event_hub()
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        # Held for the length of a loop tick: two ticks never overlap, also
+        # not when the loop is stopped and started again during one.
+        self._tick_lock = threading.Lock()
         self.last_tick_at: str | None = None
         self.tick_count: int = 0
         # Scheduled workflow triggers (issue #164), created on first use.
@@ -134,7 +138,7 @@ class Ticker:
         self._task = loop.create_task(self._loop())
 
     async def stop(self) -> None:
-        """Cancel and await the tick loop. Idempotent."""
+        """Cancel the tick loop and wait for a tick in progress. Idempotent."""
         task = self._task
         self._task = None
         self._stopped.set()
@@ -435,6 +439,24 @@ class Ticker:
         except Exception:  # noqa: BLE001 — live feed is best-effort
             pass
 
+    def _tick_exclusive(self) -> None:
+        with self._tick_lock:
+            self.tick_once()
+
+    async def _tick_in_thread(self) -> None:
+        """Run one tick off the event loop, so the server keeps answering.
+
+        A thread cannot be cancelled. When the loop is stopped during a
+        tick, wait for the tick to finish before giving up control:
+        otherwise shutdown would close the database under it.
+        """
+        work = asyncio.ensure_future(asyncio.to_thread(self._tick_exclusive))
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            await asyncio.wait([work])
+            raise
+
     async def _loop(self) -> None:
         """Background task: sleep + tick + repeat until cancelled."""
         log.debug(
@@ -448,7 +470,7 @@ class Ticker:
                 if self._stopped.is_set():
                     break
                 try:
-                    self.tick_once()
+                    await self._tick_in_thread()
                 except Exception as exc:  # noqa: BLE001 — never let a tick kill the loop
                     log.exception("ticker tick_once failed")
                     with contextlib.suppress(Exception):

@@ -182,6 +182,34 @@ def _validate_sidecar(path: Path) -> dict[str, Any] | None:
     return info
 
 
+def busy_sidecar(data_dir: Path | None = None) -> dict[str, Any] | None:
+    """Discovery info of a local server that is alive but does not answer.
+
+    :func:`discover_sidecar` returns None for it, the same as for a dead
+    one, because a proxy call to it would hang. "Is there a server?" is a
+    different question: a second one must not start, and a status command
+    must not say that nothing runs. Only a port that accepts the connection
+    and then stays silent counts; a refused connection or a foreign answer
+    means the recorded pid was recycled.
+    """
+    if os.environ.get(REMOTE_URL_ENV, "").strip():
+        return None
+    info = _read_discovery_file(discovery_path(data_dir))
+    if info is None or info["pid"] == os.getpid() or not _pid_alive(info["pid"]):
+        return None
+    url = f"http://127.0.0.1:{info['port']}/health"
+    try:
+        with urllib.request.urlopen(url, timeout=HEALTH_PROBE_TIMEOUT_SECONDS) as resp:
+            resp.read()
+    except TimeoutError:
+        return info
+    except urllib.error.URLError as exc:
+        return info if isinstance(exc.reason, TimeoutError) else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _read_discovery_file(path: Path) -> dict[str, Any] | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))

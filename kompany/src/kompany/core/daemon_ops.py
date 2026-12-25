@@ -183,6 +183,15 @@ def daemon_status(data_dir: Path | None = None) -> dict[str, Any]:
             "source": info.get("source", "sidecar"),
         }
         ticker = _fetch_ticker(info["port"])
+    elif (busy := mcp_proxy.busy_sidecar(data_dir)) is not None:
+        server = {
+            "running": True,
+            "busy": True,  # alive, but /health got no answer in time
+            "port": busy["port"],
+            "pid": busy["pid"],
+            "source": busy.get("source", "sidecar"),
+        }
+        ticker = None
     else:
         server = {"running": False, "port": None, "pid": None, "source": "none"}
         ticker = None
@@ -557,7 +566,9 @@ def run_daemon(
     # A cached "no sidecar" verdict from earlier in this process must
     # not let two daemons race past the lock check.
     mcp_proxy.reset_discovery_cache()
-    existing = mcp_proxy.discover_sidecar(resolved_data_dir)
+    existing = mcp_proxy.discover_sidecar(
+        resolved_data_dir
+    ) or mcp_proxy.busy_sidecar(resolved_data_dir)
     if existing is not None:
         source = existing.get("source", "sidecar")
         return {
