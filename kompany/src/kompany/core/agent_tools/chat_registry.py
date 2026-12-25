@@ -93,6 +93,12 @@ class IntegrationToolAdapter:
         # agent_tools.base, so the registry's inline classification applies.
         return self._tool.side_effect
 
+    def approval_inputs(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        """Inputs for the approval card; the engine, not the model, sets the workspace."""
+        if getattr(self._tool, "runs_in_workspace", False):
+            return {**args, "workspace": str(ctx.workspace or "")}
+        return args
+
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Inline path for READ plugin tools (gated ones never reach here)."""
         engine = getattr(ctx, "engine", None)

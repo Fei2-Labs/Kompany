@@ -108,6 +108,9 @@ class ToolRegistry:
         # whose model-facing ``name`` is sanitized (``email_send``) but whose
         # engine catalog name is the original dotted form (``email.send``).
         dispatch_name = getattr(tool, "dispatch_name", None) or name
+        prepare = getattr(tool, "approval_inputs", None)
+        if prepare is not None:
+            args = prepare(args, ctx)
         summary = f"Agentic chat requested: {dispatch_name}"
         project_id = ctx.extra.get("project_id")
         task_id = ctx.extra.get("task_id")

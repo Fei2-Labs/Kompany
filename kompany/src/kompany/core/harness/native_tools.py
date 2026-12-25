@@ -10,10 +10,12 @@ loop can show the model its mistake and continue.
 from __future__ import annotations
 
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
 from kompany.core.harness.env_scrub import scrubbed_env
+from kompany.core.harness.offline import offline_argv
 
 __all__ = ["TOOL_DOCS", "execute_tool", "tool_names"]
 
@@ -33,7 +35,8 @@ Available tools (args is always a JSON object):
   shell: ``cd``, ``&&``, ``;``, ``|``, ``>`` and globs do not work. Use
   ``cwd`` instead of ``cd`` and one call per command; for anything more
   complex, write a Python script with write_file and run ``python3 it.py``.
-  120s timeout; output truncated.
+  120s timeout; output truncated. The command has NO network access: every
+  connection is refused, local ones too.
 
 All paths are resolved inside the workspace only — escapes are rejected.
 """
@@ -121,7 +124,10 @@ def _shell_syntax_hint(argv: list[str]) -> str | None:
     return None
 
 
-def _run_shell(workspace: Path, args: dict[str, Any]) -> str:
+def run_shell(
+    workspace: Path, args: dict[str, Any], *, network: bool = False
+) -> str:
+    """Run one command. ``network=True`` is only for founder-approved calls."""
     command = str(args.get("command", "")).strip()
     if not command:
         return "ERROR: run_shell requires a non-empty 'command'."
@@ -142,9 +148,20 @@ def _run_shell(workspace: Path, args: dict[str, Any]) -> str:
         if not resolved.is_dir():
             return f"ERROR: cwd {args['cwd']!r} is not a directory in the workspace."
         cwd = resolved
+    env = scrubbed_env()
+    program = str(cwd / argv[0]) if "/" in argv[0] else argv[0]
+    if shutil.which(program, path=env.get("PATH")) is None:
+        return f"ERROR: command not found: {argv[0]}"
+    run_argv = argv if network else offline_argv(argv)
+    if run_argv is None:
+        return (
+            "ERROR: this system cannot run a command without network access, "
+            "so run_shell is disabled here. Nothing ran. shell_run_online can "
+            "run it after founder approval."
+        )
     try:
         proc = subprocess.run(
-            argv,
+            run_argv,
             cwd=str(cwd),
             capture_output=True,
             text=True,
@@ -152,12 +169,10 @@ def _run_shell(workspace: Path, args: dict[str, Any]) -> str:
             stdin=subprocess.DEVNULL,
             # LLM-controlled command: never hand it the engine's API keys /
             # vault key via the inherited environment (security audit).
-            env=scrubbed_env(),
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return f"ERROR: command timed out after {SHELL_TIMEOUT_SECONDS:.0f}s."
-    except FileNotFoundError:
-        return f"ERROR: command not found: {argv[0]}"
     except OSError as exc:
         return f"ERROR: cannot run command: {exc}"
     out = (proc.stdout or "").strip()
@@ -174,7 +189,7 @@ _TOOLS: dict[str, Callable[[Path, dict[str, Any]], str]] = {
     "read_file": _read_file,
     "write_file": _write_file,
     "list_dir": _list_dir,
-    "run_shell": _run_shell,
+    "run_shell": run_shell,
 }
 
 
