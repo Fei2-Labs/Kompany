@@ -156,6 +156,11 @@ class WatchdogMixin:
             except Exception:
                 # Audit failure must never break the LLM call path.
                 pass
+        if self.watchdog is not None:
+            try:
+                self.watchdog.model_answered(model)
+            except Exception:  # noqa: BLE001 — bookkeeping must not fail the call
+                log.debug("watchdog.model_answered failed", exc_info=True)
         return resp
 
     def _call_with_watchdog(

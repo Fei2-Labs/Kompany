@@ -100,15 +100,13 @@ def check_llm(engine: Any) -> dict[str, Any]:
 
 
 def check_health_events(engine: Any) -> dict[str, Any]:
-    rows = engine.health_events.list(status="open", limit=50)
-    if not rows:
+    kinds = engine.health_events.open_by_kind()
+    if not kinds:
         return node("health_events", "Watchdog events", "ok", "no open events")
-    kinds: dict[str, int] = {}
-    for r in rows:
-        kinds[str(r.get("kind"))] = kinds.get(str(r.get("kind")), 0) + 1
     children = [node(f"health.{k}", k, "fail" if k in ("runway_alert", "retry_exhausted", "stranded_in_progress") else "warn",
-                     f"{n} open", "Resolve in NEEDS YOU (continue / snooze / dismiss).") for k, n in sorted(kinds.items())]
-    return node("health_events", "Watchdog events", "warn", f"{len(rows)} open", None, children)
+                     f"{v['count']} open, newest {v['newest']} UTC",
+                     "Resolve in NEEDS YOU (continue / snooze / dismiss).") for k, v in kinds.items()]
+    return node("health_events", "Watchdog events", "warn", f"{sum(v['count'] for v in kinds.values())} open", None, children)
 
 
 def check_work(engine: Any) -> dict[str, Any]:

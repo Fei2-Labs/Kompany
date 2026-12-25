@@ -192,7 +192,7 @@ def health_show(
 
 @health_app.command("resolve")
 def health_resolve(
-    event_id: str = typer.Argument(..., help="Health event id"),
+    event_id: str = typer.Argument(None, help="Health event id (or use --kind with --before)"),
     action: str = typer.Option(
         "continue",
         "--action",
@@ -203,11 +203,29 @@ def health_resolve(
         "--snooze-minutes",
         help="Snooze duration when action=snooze (defaults to company config).",
     ),
+    kind: str = typer.Option(None, "--kind", help="Resolve every open event of this kind; needs --before."),
+    before: str = typer.Option(None, "--before", help="Only events created before this date or time (UTC)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="With --kind: only count the matching events."),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Resolve a health event."""
+    """Resolve one health event, or all open events of a kind before a date."""
+    many = bool(kind and before and not event_id and action == "continue" and snooze_minutes is None)
+    if not many and (not event_id or kind or before or dry_run):
+        console.print("[red]Give an event id, or --kind with --before (and optionally --dry-run).[/red]")
+        raise typer.Exit(1)
     engine = _get_engine(config)
+    if many:
+        try:
+            result = engine.resolve_health_events(kind, before, dry_run=dry_run)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from exc
+        if as_json:
+            _emit_json(result)
+        else:
+            console.print(f"{result['count']} {kind} event(s) " + ("match." if dry_run else "resolved."))
+        return
     try:
         row = engine.resolve_health_event(
             event_id=event_id,

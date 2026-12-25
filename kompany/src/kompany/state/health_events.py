@@ -233,9 +233,57 @@ class HealthEvents:
         self.db.commit()
         return cur.rowcount or 0
 
+    def close_recovered(self, model: str) -> int:
+        """Resolve failed-call events without a task, now that ``model`` answered.
+
+        A call on one model says nothing about another, so events of other
+        models stay open (an outage hidden by the fallback pool must show).
+        After a week they close too: the model is retired or works again.
+        Events of a task are left to the task's own recovery.
+        """
+        cur = self.db.execute(
+            """UPDATE health_events
+                   SET status = 'resolved', resolved_by = 'system', resolved_at = datetime('now')
+               WHERE status = 'open' AND kind IN ('silent_run', 'retry_exhausted') AND task_id IS NULL
+                 AND (json_extract(detail_json, '$.model') = ? OR created_at < datetime('now', '-7 days'))""",
+            (model,),
+        )
+        self.db.commit()
+        return cur.rowcount or 0
+
+    def resolve_many(self, kind: str, before: str, resolved_by: str = "player", dry_run: bool = False) -> int:
+        """Resolve every open event of ``kind`` created before ``before`` (UTC date or time).
+
+        Returns how many matched. ``dry_run`` only counts.
+        """
+        if kind not in HEALTH_KINDS:
+            raise ValueError(f"invalid kind {kind!r}; expected one of {sorted(HEALTH_KINDS)}")
+        cutoff = self.db.execute("SELECT datetime(?)", (before,)).fetchone()[0]
+        if cutoff is None or not before[:4].isdigit():
+            raise ValueError(f"invalid date {before!r}; use YYYY-MM-DD or YYYY-MM-DD HH:MM:SS (UTC)")
+        where = "status = 'open' AND kind = ? AND created_at < ?"
+        if dry_run:
+            return self.db.execute(f"SELECT COUNT(*) FROM health_events WHERE {where}", (kind, cutoff)).fetchone()[0]
+        cur = self.db.execute(
+            f"""UPDATE health_events
+                   SET status = 'resolved', resolved_by = ?, resolved_at = datetime('now')
+               WHERE {where}""",
+            (resolved_by, kind, cutoff),
+        )
+        self.db.commit()
+        return cur.rowcount or 0
+
     # ------------------------------------------------------------------
     # Reads
     # ------------------------------------------------------------------
+
+    def open_by_kind(self) -> dict[str, dict[str, Any]]:
+        """``{kind: {"count", "newest"}}`` over every open event, without a row limit."""
+        rows = self.db.execute(
+            """SELECT kind, COUNT(*) AS n, MAX(created_at) AS newest FROM health_events
+               WHERE status = 'open' GROUP BY kind ORDER BY kind"""
+        ).fetchall()
+        return {r["kind"]: {"count": r["n"], "newest": r["newest"]} for r in rows}
 
     def get(self, event_id: str) -> dict[str, Any] | None:
         row = self.db.execute(

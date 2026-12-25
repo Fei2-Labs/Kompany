@@ -79,6 +79,19 @@ class EngineOpsMixin:
             snooze_minutes=snooze_minutes,
         )
 
+    def resolve_health_events(
+        self, kind: str, before: str, dry_run: bool = False, resolved_by: str = "player"
+    ) -> dict[str, Any]:
+        """Resolve all open events of one kind created before a date (UTC)."""
+        count = self.health_events.resolve_many(kind, before, resolved_by=resolved_by, dry_run=dry_run)
+        if count and not dry_run:
+            self.audit.record(
+                "health.resolved",
+                f"watchdog: {count} {kind} event(s) closed",
+                detail={"kind": kind, "before": before, "count": count, "resolved_by": resolved_by},
+            )
+        return {"kind": kind, "before": before, "count": count, "dry_run": dry_run}
+
     def scan_stranded_tasks(self) -> list[dict[str, Any]]:
         """One-shot stranded-task sweep. Returns the events written."""
         if current_run_id() is None:
