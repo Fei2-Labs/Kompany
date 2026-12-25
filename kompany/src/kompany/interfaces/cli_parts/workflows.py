@@ -188,3 +188,52 @@ def workflows_run_cmd(
         f"Workflow {workflow_id}: {status} — {len(result['steps'])} step(s), "
         f"${result['total_cost_usd']:.2f} spent (run {result['run_id']})"
     )
+
+
+@workflows_app.command("schedules")
+def workflows_schedules_cmd(
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Show ``scheduled_workflows`` from config.yaml: validity, next run, recent runs.
+
+    Read-only. The daemon's ticker starts the runs (issue #164); this
+    command never starts one.
+    """
+    from kompany.core.scheduled_workflows import describe_schedules
+
+    engine = _get_engine(config)
+    rows = describe_schedules(engine)
+    if as_json:
+        _emit_json(rows)
+        return
+    if not rows:
+        console.print("[dim]No scheduled_workflows in config.yaml.[/dim]")
+        return
+    table = Table(title=f"Scheduled workflows ({len(rows)})")
+    table.add_column("Schedule", style="cyan")
+    table.add_column("Workflow")
+    table.add_column("Cron")
+    table.add_column("Time zone")
+    table.add_column("Next")
+    table.add_column("Occurrence inputs")
+    table.add_column("Last run")
+    for row in rows:
+        if not row["valid"]:
+            table.add_row(row["id"], "[red]invalid[/red]", "", "", "", "", row["error"])
+            continue
+        last = row["recent_runs"][0] if row["recent_runs"] else None
+        table.add_row(
+            row["id"],
+            row["workflow_id"],
+            row["cron"],
+            row["timezone"],
+            (row["next_occurrence"] or "-") if row["enabled"] else "[dim]disabled[/dim]",
+            ", ".join(
+                f"{name}={kind}" + (f" ({row['next_occurrence_inputs'][name]})"
+                                    if row.get("next_occurrence_inputs") else "")
+                for name, kind in row["occurrence_inputs"].items()
+            ) or "-",
+            f"{last['occurrence_utc']} {last['status']}" if last else "-",
+        )
+    console.print(table)
