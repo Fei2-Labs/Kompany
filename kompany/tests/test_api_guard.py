@@ -149,3 +149,114 @@ def test_mcp_proxy_sends_bearer_when_token_configured(monkeypatch):
     monkeypatch.setattr(mcp_proxy.urllib.request, "urlopen", fake_urlopen)
     out = mcp_proxy.proxy_tool_call(1234, "kompany_status", {})
     assert out == {"fine": 1} and seen["auth"] == "Bearer proxy-secret"
+
+
+def _routes():
+    """Every (method, path) in the API schema, with path parameters filled in."""
+    import re
+
+    for path, operations in api.app.openapi()["paths"].items():
+        for method in operations:
+            yield method.upper(), re.sub(r"\{[^}]+\}", "x", path)
+
+
+def test_only_the_named_routes_answer_without_the_token(client):
+    from kompany.interfaces.api_guard import TOKEN_EXEMPT_PATHS
+
+    c = client("secret-4")
+    routes = set(_routes())
+    assert len(routes) > 100 and TOKEN_EXEMPT_PATHS <= {path for _, path in routes}
+    open_routes = {
+        (method, path)
+        for method, path in routes - {(m, p) for m, p in routes if p in TOKEN_EXEMPT_PATHS}
+        if c.request(method, path, follow_redirects=False).status_code != 401
+    }
+    assert open_routes == set()
+
+
+@pytest.mark.parametrize("path", [
+    "/health/", "/health/events", "/health/events/he_1", "//health", "/healthz", "/dashboard/", "/dashboard/x",
+    "/remote/", "/remote/command/", "/intake/", "/intakes", "/onboarding/ping/", "/onboarding/pings",
+])
+def test_paths_near_an_exempt_one_need_the_token(client, path):
+    c = client("secret-5")
+    assert c.get(f"http://testserver{path}", follow_redirects=False).status_code == 401
+    assert c.post(f"http://testserver{path}", json={}, follow_redirects=False).status_code == 401
+
+
+class _HealthEngine(_FakeEngine):
+    def list_health_events(self, **kw):
+        return [{"id": "he_1", "status": kw["status"]}]
+
+    def resolve_health_event(self, event_id, **kw):
+        return {"id": event_id, "status": "resolved"}
+
+
+def test_health_panel_works_with_login_cookie_and_bearer(monkeypatch):
+    monkeypatch.setattr(api, "_engine", _HealthEngine("secret-6"))
+    c = TestClient(api.app)
+    assert c.post("/health/events/he_1/resolve", json={"action": "continue"}).status_code == 401
+    bearer = {"Authorization": "Bearer secret-6"}
+    assert c.get("/health/events?status=open", headers=bearer).json() == [{"id": "he_1", "status": "open"}]
+    c.post("/dashboard/login", data={"dashboard_token": "secret-6"}, follow_redirects=False)
+    assert c.get("/health/events?status=open").status_code == 200
+    assert c.post("/health/events/he_1/resolve", json={"action": "continue"}).json()["status"] == "resolved"
+
+
+def test_exempt_dashboard_routes_check_the_token_themselves(client):
+    c = client("secret-7")
+    assert c.get("/dashboard").status_code == 401
+    assert c.post("/dashboard/action", json={"action": "approvals"}).status_code == 401
+    r = c.post("/dashboard/login", data={"dashboard_token": "wrong"}, follow_redirects=False)
+    assert r.status_code == 401 and not r.cookies
+    r = c.get("/dashboard/session?token=wrong", follow_redirects=False)
+    assert r.headers["location"] == "/dashboard/login" and not r.cookies
+    r = c.get("/dashboard/logout", follow_redirects=False)
+    assert r.headers["location"] == "/dashboard/login" and not r.cookies
+
+
+def test_intake_checks_its_own_token(monkeypatch):
+    engine = _FakeEngine("secret-8")
+    monkeypatch.setattr(api, "_engine", engine)
+    c = TestClient(api.app)
+    assert c.post("/intake", json={"url": "https://a.example"}).status_code == 503  # not configured
+    engine.settings.intake_token = "intake-secret"
+    assert c.post("/intake", json={"url": "https://a.example"}).status_code == 401
+    wrong = {"Authorization": "Bearer secret-8"}  # the dashboard token is not the intake token
+    assert c.post("/intake", json={"url": "https://a.example"}, headers=wrong).status_code == 401
+
+
+def test_remote_commands_need_a_secret_not_a_chat_id(tmp_path, monkeypatch):
+    """Real engine: a caller who only knows an allowed chat id gets nothing."""
+    from kompany.core.engine import KompanyEngine
+
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path))
+    engine = KompanyEngine()
+    engine.settings.telegram_allowed_chat_ids = "456"
+    engine.settings.mobile_remote_token = "mobile-secret"
+    engine.settings.web_dashboard_token = "secret-9"
+    monkeypatch.setattr(api, "_engine", engine)
+    c = TestClient(api.app)
+    update = {"update_id": 1, "message": {"chat": {"id": 456}, "text": "/approvals"}}
+    assert c.post("/remote/telegram", json=update).status_code == 401
+    assert c.post("/remote/telegram?token=secret-9", json=update).json()["status"] == "executed"
+    chat = {"source": "telegram", "chat_id": "456", "text": "approvals"}
+    assert c.post("/remote/command", json=chat).status_code == 401
+    assert c.post("/remote/command?token=wrong", json=chat).status_code == 401
+    ok = c.post("/remote/command", json=chat, headers={"Authorization": "Bearer secret-9"})
+    assert ok.json()["status"] == "executed"
+    body = {"source": "mobile", "text": "approvals"}
+    assert c.post("/remote/command", json={**body, "bearer_token": "wrong"}).json()["status"] == "denied"
+    assert c.post("/remote/command", json={**body, "bearer_token": "mobile-secret"}).json()["status"] == "executed"
+    assert c.post("/remote/replays/cleanup", json={"ttl_seconds": 0}).status_code == 401
+
+
+def test_desktop_app_sign_in_still_works(monkeypatch):
+    """The desktop shell: health probe, token for cookie by POST, then the board with that cookie."""
+    monkeypatch.setattr(api, "_engine", _HealthEngine("secret-10"))
+    c = TestClient(api.app)
+    assert c.get("/health").status_code in (200, 500)  # fake engine may lack fields; never 401
+    r = c.post("/dashboard/login", data={"dashboard_token": "secret-10", "next": "/"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert c.get("/observability").status_code == 200
+    assert c.get("/health/events?status=open").status_code == 200

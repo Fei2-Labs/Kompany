@@ -28,6 +28,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse 
 from pydantic import BaseModel, ConfigDict, Field  # noqa: F401
 
 from kompany.core.event_hub import get_event_hub  # noqa: F401
+from kompany.interfaces.api_guard import dashboard_token_ok
 from kompany.interfaces.api_parts.deps import get_engine, reset_engine  # noqa: F401
 from kompany.interfaces.api_parts.models import *  # noqa: F401,F403
 from kompany.interfaces.api_parts.channel import _process_directive_graceful  # noqa: F401
@@ -153,8 +154,12 @@ def ingest_memory(req: MemoryIngestRequest) -> dict[str, Any]:
 
 
 @router.post("/remote/command")
-def remote_command(req: RemoteCommandAPIRequest) -> dict[str, Any]:
+def remote_command(req: RemoteCommandAPIRequest, request: Request) -> dict[str, Any]:
     """Handle an authenticated inbound remote command."""
+    if req.source == "telegram" and not dashboard_token_ok(request):
+        # A chat id in the body proves nothing about who sent it, and this
+        # route is reachable without the dashboard token.
+        raise HTTPException(status_code=401, detail="telegram commands need the dashboard token on this route")
     engine = get_engine()
     return engine.handle_remote_command(req.model_dump())
 

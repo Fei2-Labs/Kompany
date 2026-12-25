@@ -574,6 +574,29 @@ def test_go_flow_on_gated_session(tmp_path):
     assert "Executed." in transport.sent[1]["text"]
 
 
+def test_polled_chat_and_go_work_while_http_needs_the_dashboard_token(tmp_path, monkeypatch):
+    """The founder's own Telegram messages arrive by polling, not through the API."""
+    from fastapi.testclient import TestClient
+
+    from kompany.interfaces import api
+
+    engine = FakeEngine(tmp_path)
+    engine.settings.web_dashboard_token = "dash-secret"
+    monkeypatch.setattr(api, "_engine", engine)
+    go = {"update_id": 9, "message": {"chat": {"id": 111}, "text": "go"}}
+    assert TestClient(api.app).post("/remote/telegram", json=go).status_code == 401
+
+    session = engine.channel.create_session()
+    engine.script = [_result("gated", "Approve?", session.id), _result("completed", "Done.", session.id)]
+    transport = FakeTransport([[_update(1, 111, "spend 5")], [_update(2, 111, "go")]])
+    worker = TelegramWorker(engine, transport=transport)
+    worker.poll_once()
+    engine.channel.update_session_state(session.id, SessionStatus.GATED)
+    worker.poll_once()
+    assert engine.directive_calls == [("spend 5", None), ("go", session.id)]
+    assert "Done." in transport.sent[1]["text"]
+
+
 def test_failed_go_keeps_retryable_gated_session_mapped(tmp_path):
     engine = FakeEngine(tmp_path)
     session = engine.channel.create_session()

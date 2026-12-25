@@ -18,9 +18,9 @@ Three layers, all in one ASGI middleware:
    route except the exempt list must present the token as
    ``Authorization: Bearer``, ``?token=``, or the ``kompany_dashboard_session``
    cookie issued by ``/dashboard/login``. Browsers asking for HTML are
-   redirected to the login page; API clients get 401. Routes with their
-   own authentication (``/remote/*`` bearer / Telegram allowlist,
-   ``/intake`` token) and ``/health`` stay reachable.
+   redirected to the login page; API clients get 401. Only the exact paths
+   in ``TOKEN_EXEMPT_PATHS`` stay reachable: ``/health``, the login flow and
+   routes that check a credential themselves.
 3. **Public-bind refusal.** :func:`assert_bind_allowed` refuses to bind a
    non-loopback address without a configured token unless the operator
    sets ``KOMPANY_ALLOW_OPEN_BIND=1`` explicitly.
@@ -42,14 +42,19 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1"})
 
 # Routes that carry their own authentication or must stay reachable so the
-# founder can log in / the supervisor can probe liveness.
-TOKEN_EXEMPT_PREFIXES: tuple[str, ...] = (
+# founder can log in / the supervisor can probe liveness. Exact paths only: a
+# prefix would also open every route added below it later.
+TOKEN_EXEMPT_PATHS: frozenset[str] = frozenset({
     "/health",
-    "/dashboard",  # every /dashboard* handler runs _dashboard_auth_error itself
-    "/remote/",  # bearer / Telegram allowlist inside engine.handle_remote_command
+    "/dashboard",  # the handler runs _dashboard_auth_error itself
+    "/dashboard/action",  # same
+    "/dashboard/login",  # checks the submitted token
+    "/dashboard/session",  # checks the token in the URL
+    "/dashboard/logout",  # only clears the caller's own cookie
+    "/remote/command",  # bearer checked inside engine.handle_remote_command
     "/intake",  # intake_token checked by the handler
     "/onboarding/ping",  # liveness probe used by the installer shell
-)
+})
 
 # Tauri WebView origins (macOS / Linux use the custom scheme, Windows the
 # http alias). The desktop shell loads the board from the sidecar URL, so in
@@ -110,7 +115,7 @@ def origin_allowed(origin: str, host_header: str) -> bool:
 
 
 def _is_exempt(path: str) -> bool:
-    return any(path == p.rstrip("/") or path.startswith(p) for p in TOKEN_EXEMPT_PREFIXES)
+    return path in TOKEN_EXEMPT_PATHS
 
 
 def _supplied_ok(request: Request, expected: str) -> bool:
@@ -135,6 +140,12 @@ def _configured_token(settings: Any) -> str:
     if settings is None:
         return os.environ.get("WEB_DASHBOARD_TOKEN", "") or ""
     return str(getattr(settings, "web_dashboard_token", "") or "")
+
+
+def dashboard_token_ok(request: Request) -> bool:
+    """True when no token is configured (local mode) or the caller supplied it."""
+    expected = _configured_token(_settings())
+    return not expected or _supplied_ok(request, expected)
 
 
 def _wants_html(request: Request) -> bool:
@@ -171,11 +182,7 @@ class ApiAccessGuard:
         path = request.url.path
         if _is_exempt(path):
             return None
-        settings = _settings()
-        expected = _configured_token(settings)
-        if not expected:
-            return None  # local, unconfigured mode: loopback + origin guard only
-        if _supplied_ok(request, expected):
+        if dashboard_token_ok(request):  # also local, unconfigured mode: loopback + origin guard only
             return None
         if _wants_html(request):
             from urllib.parse import quote
@@ -208,4 +215,4 @@ def assert_bind_allowed(host: str, settings: Any = None) -> None:
     )
 
 
-__all__ = ["ApiAccessGuard", "assert_bind_allowed", "is_loopback_host", "origin_allowed"]
+__all__ = ["ApiAccessGuard", "assert_bind_allowed", "dashboard_token_ok", "is_loopback_host", "origin_allowed"]
