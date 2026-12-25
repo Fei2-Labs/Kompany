@@ -305,6 +305,9 @@ class ScanningMixin:
            If that exceeds ``cash`` AND there isn't already an open
            ``runway_alert`` row, write one.
 
+        4. Close open alerts when the condition no longer holds or the
+           deadline changed.
+
         Returns the freshly-written event row, or ``None`` if nothing was
         emitted this tick.
         """
@@ -324,6 +327,7 @@ class ScanningMixin:
             return None
         deadline_raw = snapshot.get("deadline")
         if not deadline_raw or burn_rate <= 0:
+            self._close_runway_alerts()
             return None
         from datetime import datetime, timezone  # noqa: F401
 
@@ -339,17 +343,18 @@ class ScanningMixin:
         # Already past deadline → no actionable alert (the watchdog can't
         # un-spend money). A separate "deadline expired" signal can be
         # added later; v1 stays narrowly scoped.
-        if hours_remaining <= 0:
-            return None
         projected_burn = burn_rate * hours_remaining
-        if projected_burn <= cash:
+        if hours_remaining <= 0 or projected_burn <= cash:
+            self._close_runway_alerts()
             return None
         # Skip if an open alert already exists — we don't want to spam
         # the inbox each scanner tick. Match by ``(kind, task_id=None)``
         # because runway alerts are company-scoped, not task-scoped.
         existing = self.health_events.list(kind=KIND_RUNWAY_ALERT, status="open", limit=1)
         if existing:
-            return None
+            if (existing[0].get("detail") or {}).get("deadline") == str(deadline_raw):
+                return None
+            self._close_runway_alerts()  # it warned about another deadline
         detail: dict[str, Any] = {
             "cash": cash,
             "burn_rate_per_hour": burn_rate,
@@ -361,6 +366,11 @@ class ScanningMixin:
         if isinstance(targets, dict):
             detail["targets"] = targets
         return self.record_runway_alert(detail=detail)  # type: ignore[attr-defined]
+
+    def _close_runway_alerts(self) -> None:
+        """Resolve open runway alerts: what they warned about no longer holds."""
+        for event in self.health_events.list(kind=KIND_RUNWAY_ALERT, status="open"):
+            self.resolve(event["id"], "continue", resolved_by="system")  # type: ignore[attr-defined]
 
     async def _run_scanner_loop(self) -> None:
         """Background task: sleep + scan + repeat until cancelled."""

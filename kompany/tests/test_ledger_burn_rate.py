@@ -43,3 +43,18 @@ def test_burn_rate_invalid_window(tmp_path):
     led = _ledger(tmp_path)
     with pytest.raises(ValueError):
         led.recent_burn_rate(window_hours=0)
+
+
+def test_one_off_expenses_are_not_a_rate(tmp_path):
+    led = _ledger(tmp_path)
+    for n in range(5):
+        led.record(amount=-90.0, description=f"old invoice {n}", category=LedgerCategory.EXPENSE)
+    assert led.recent_burn_rate() == 0.0
+    led.record_ai_cost(amount_usd=2.4, description="r1")
+    assert led.recent_burn_rate() == pytest.approx(0.1)
+
+
+def test_monthly_subscription_is_spread_over_the_month(tmp_path):
+    led = _ledger(tmp_path)
+    led.record(amount=-72.0, description="plan", category=LedgerCategory.SUBSCRIPTION_FEE)
+    assert led.recent_burn_rate() == pytest.approx(0.1)

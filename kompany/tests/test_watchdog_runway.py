@@ -203,3 +203,42 @@ def test_engine_runway_snapshot_none_without_deadline(tmp_path, monkeypatch):
     # apply blank — no manifest deadline.
     engine.apply_template("blank")
     assert engine._runway_snapshot() is None
+
+
+def test_alert_closes_when_the_projection_fits_the_cash_again(world) -> None:
+    snapshot = {"cash": 100.0, "burn_rate": 10.0, "deadline": _future(30)}
+    w = _make_watchdog(world, provider=lambda: snapshot)
+    event = w._scan_runway()
+    snapshot["burn_rate"] = 0.01
+    assert w._scan_runway() is None
+    closed = world["health"].get(event["id"])
+    assert (closed["status"], closed["resolved_by"]) == ("resolved", "system")
+
+
+@pytest.mark.parametrize("change", [{"burn_rate": 0.0}, {"deadline": None}, {"deadline": _past(1)}])
+def test_alert_closes_when_there_is_nothing_left_to_project(world, change) -> None:
+    snapshot = {"cash": 100.0, "burn_rate": 10.0, "deadline": _future(30)}
+    w = _make_watchdog(world, provider=lambda: snapshot)
+    w._scan_runway()
+    snapshot.update(change)
+    assert w._scan_runway() is None
+    assert world["health"].list(kind=KIND_RUNWAY_ALERT, status="open") == []
+
+
+def test_new_deadline_replaces_the_old_alert(world) -> None:
+    snapshot = {"cash": 100.0, "burn_rate": 10.0, "deadline": _future(30)}
+    w = _make_watchdog(world, provider=lambda: snapshot)
+    old = w._scan_runway()
+    snapshot["deadline"] = _future(60)
+    new = w._scan_runway()
+    assert [e["id"] for e in world["health"].list(kind=KIND_RUNWAY_ALERT, status="open")] == [new["id"]]
+    assert world["health"].get(old["id"])["status"] == "resolved"
+
+
+def test_unreadable_numbers_leave_an_open_alert_alone(world) -> None:
+    snapshot = {"cash": 100.0, "burn_rate": 10.0, "deadline": _future(30)}
+    answers = iter([snapshot, None])
+    w = _make_watchdog(world, provider=lambda: next(answers))
+    event = w._scan_runway()
+    assert w._scan_runway() is None
+    assert world["health"].get(event["id"])["status"] == "open"

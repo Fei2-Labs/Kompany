@@ -189,12 +189,9 @@ class GovernanceMixin:
             return None
         try:
             cash = self.ledger.get_balance()
-        except Exception:  # noqa: BLE001
-            cash = 0.0
-        try:
             burn_rate = self.ledger.recent_burn_rate(window_hours=24)
-        except Exception:  # noqa: BLE001
-            burn_rate = 0.0
+        except Exception:  # noqa: BLE001 — unknown numbers must not open or close an alert
+            return None
         return {
             "cash": float(cash),
             "burn_rate": float(burn_rate),

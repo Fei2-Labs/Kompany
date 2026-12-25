@@ -259,25 +259,33 @@ class Ledger:
         return [dict(r) for r in rows]
 
     def recent_burn_rate(self, window_hours: int = 24) -> float:
-        """Return burn (USD/hour) averaged over the last ``window_hours``.
+        """Recurring cost in USD/hour: AI usage plus subscription fees.
 
-        Burn is computed from negative ``amount`` rows (expenses) inside
-        the window, divided by the window length. Returns ``0.0`` when no
-        expenses are recorded — callers (e.g. the watchdog's runway
-        scanner) treat ``0.0`` as "not enough signal yet".
+        AI cost is averaged over the last ``window_hours``, the monthly
+        subscription fee over 30 days. Other expenses are left out: they have
+        already lowered the cash balance, and one evening of booking old
+        invoices must not read as a daily cost. Returns ``0.0`` when nothing
+        recurring was booked.
         """
         if window_hours <= 0:
             raise ValueError("window_hours must be > 0")
-        row = self.db.execute(
-            """SELECT COALESCE(SUM(amount), 0.0) AS total
-               FROM ledger
-               WHERE amount < 0
-                 AND timestamp >= datetime('now', ?)""",
-            (f"-{int(window_hours)} hours",),
-        ).fetchone()
-        total_expense = float(row["total"] or 0.0) if row else 0.0
-        # Expenses are negative; flip to a positive burn magnitude.
-        return abs(total_expense) / float(window_hours)
+        # shortcut: a regular bill booked as a plain expense is not projected;
+        # needs a "recurring" mark on ledger rows.
+        month_hours = 30 * 24
+        rate = 0.0
+        for category, hours in (
+            (LedgerCategory.AI_COST, int(window_hours)),
+            (LedgerCategory.SUBSCRIPTION_FEE, month_hours),
+        ):
+            row = self.db.execute(
+                """SELECT COALESCE(SUM(amount), 0.0) AS total
+                   FROM ledger
+                   WHERE amount < 0 AND category = ?
+                     AND timestamp >= datetime('now', ?)""",
+                (category.value, f"-{hours} hours"),
+            ).fetchone()
+            rate += abs(float(row["total"] or 0.0)) / hours
+        return rate
 
     def spent_in_window(self, days: int = 7) -> float:
         """Total expenses (positive magnitude, USD) booked in the last
