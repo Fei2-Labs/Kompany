@@ -195,6 +195,18 @@ def test_advance_picks_oldest_project_and_runs_exactly_one_task(tmp_path):
     assert _task_status(engine, old_tasks[1].id) == "pending"
 
 
+def test_project_keeps_its_creation_time(tmp_path):
+    engine, *_ = _make(tmp_path)
+    project, _ = _seed_project(engine, age_minutes=90)
+    expected = project.created_at.replace(microsecond=0)
+    assert engine.projects.get(project.id).created_at == expected
+    assert engine.projects.list_active()[0].created_at == expected
+
+    # A row without a readable date still loads.
+    engine.db.execute("UPDATE projects SET created_at = 'unknown'")
+    assert engine.projects.get(project.id).created_at.tzinfo is not None
+
+
 def test_advance_skips_project_with_pending_topup_approval(tmp_path):
     engine, ticks, hub, ticker = _make(tmp_path)
     old_project, old_tasks = _seed_project(engine, name="old", age_minutes=60)
