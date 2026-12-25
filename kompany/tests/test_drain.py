@@ -89,6 +89,7 @@ def test_reset_forces_all_counters_to_zero():
         "channel_handler": 0,
         "harness_child": 0,
         "connector_call": 0,
+        "workflow_run": 0,
     }
 
 
@@ -133,6 +134,7 @@ def test_engine_drain_status_ready_when_running_and_idle(engine):
         "channel_handler": 0,
         "harness_child": 0,
         "connector_call": 0,
+        "workflow_run": 0,
     }
 
 

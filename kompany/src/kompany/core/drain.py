@@ -31,8 +31,9 @@ import threading
 from contextlib import contextmanager
 from typing import Iterator
 
-# The four categories named explicitly in the Stage A deployment plan.
-CATEGORIES = ("task_attempt", "channel_handler", "harness_child", "connector_call")
+# The four categories named explicitly in the Stage A deployment plan, plus
+# scheduled workflow runs (issue #164), which execute on background threads.
+CATEGORIES = ("task_attempt", "channel_handler", "harness_child", "connector_call", "workflow_run")
 
 
 class ActiveOperationRegistry:
