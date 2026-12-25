@@ -353,6 +353,9 @@ class WorkflowScheduler:
         self._lock = threading.Lock()
         self._inflight: dict[str, threading.Thread] = {}
         self._reported_invalid: set[tuple[str, str]] = set()
+        # Drain counts entered at claim time, before the worker starts, so a
+        # drain never sees a claimed run as idle; the worker exits them.
+        self._drains: dict[tuple[str, str], Any] = {}
         # Tests pass ``spawn`` to run synchronously or hold a run open.
         self._spawn = spawn or self._spawn_thread
 
@@ -516,11 +519,22 @@ class WorkflowScheduler:
             "cron": schedule.cron.expr,
             "timezone": schedule.timezone,
         }
+        from kompany.core.drain import get_drain_registry
+
+        drain = get_drain_registry().track("workflow_run")
+        drain.__enter__()
+        with self._lock:
+            self._drains[(schedule.id, _iso(occurrence))] = drain
         thread = self._spawn(schedule, occurrence, trigger)
         if thread is not None:
             with self._lock:
                 self._inflight[schedule.id] = thread
             thread.start()
+        else:  # a test spawn that ran inline (or not at all)
+            with self._lock:
+                leftover = self._drains.pop((schedule.id, _iso(occurrence)), None)
+            if leftover is not None:
+                leftover.__exit__(None, None, None)
         return f"scheduled_workflow_started:{schedule.id}:{schedule.workflow_id}"
 
     def _skip_overlap(self, schedule: Schedule, occurrence: datetime, now: datetime) -> str:
@@ -568,13 +582,16 @@ class WorkflowScheduler:
         """Run one claimed occurrence and record its outcome. Never raises."""
         from kompany.core.drain import get_drain_registry
 
+        with self._lock:
+            drain = self._drains.pop((schedule.id, _iso(occurrence)), None)
+        if drain is None:  # called directly, not through _start
+            drain = get_drain_registry().track("workflow_run")
+            drain.__enter__()
         status, run_id, detail = FAILED, None, {}
         keeper = _keep_lease(
             self.db, self.lease, "schedule_id = ? AND occurrence_utc = ? AND owner = ?",
             (schedule.id, _iso(occurrence), self.owner), schedule.id,
         )
-        drain = get_drain_registry().track("workflow_run")
-        drain.__enter__()
         try:
             result = self._engine.run_workflow(
                 schedule.workflow_id,

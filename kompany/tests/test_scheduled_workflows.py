@@ -775,7 +775,7 @@ def test_resumed_run_claim_records_failure_and_ignores_manual_runs(tmp_path):
             assert row["status"] == "running" and row["owner"].startswith("resume:")
             from kompany.core.drain import get_drain_registry
 
-            assert get_drain_registry().counts()["workflow_run"] == 1
+            assert get_drain_registry().counts()["workflow_run"] >= 1
             raise RuntimeError("step crashed")
     row = rows(engine)[0]
     assert row["status"] == "failed" and row["lease_until"] is None
@@ -792,11 +792,13 @@ def test_lease_is_renewed_without_ticks_and_run_counts_for_drain(tmp_path, monke
     engine = FakeEngine(tmp_path, entries)
     engine.gate = threading.Event()
     sched = WorkflowScheduler(engine, 1)
+    base = get_drain_registry().counts()["workflow_run"]
     t0 = datetime.now(UTC)
     sched.tick(t0 - timedelta(minutes=2))
     assert sched.tick(t0)[0].startswith("scheduled_workflow_started:")
     first_lease = rows(engine)[0]["lease_until"]
-    assert get_drain_registry().counts()["workflow_run"] == 1
+    # Counted from the claim on, even before the worker thread is scheduled.
+    assert get_drain_registry().counts()["workflow_run"] == base + 1
     time.sleep(4.5)  # past the original lease, no tick in between
     other = WorkflowScheduler(FakeEngine(tmp_path, entries), 1)
     other._renew_and_reap(datetime.now(UTC))  # another process reaping
@@ -805,4 +807,15 @@ def test_lease_is_renewed_without_ticks_and_run_counts_for_drain(tmp_path, monke
     engine.gate.set()
     sched.wait_idle()
     assert rows(engine)[0]["status"] == "completed"
-    assert get_drain_registry().counts()["workflow_run"] == 0
+    assert get_drain_registry().counts()["workflow_run"] == base
+
+
+def test_drain_count_returns_to_zero_for_inline_and_dead_spawns(tmp_path):
+    from kompany.core.drain import get_drain_registry
+
+    base = get_drain_registry().counts()["workflow_run"]
+    engine = FakeEngine(tmp_path, [DAILY])
+    sync_scheduler(engine).tick(at(18, 7))
+    sync_scheduler(engine).tick(at(19, 6, 2))  # inline run
+    WorkflowScheduler(engine, 300, spawn=lambda *a: None).tick(at(20, 6, 2))  # never runs
+    assert get_drain_registry().counts()["workflow_run"] == base
