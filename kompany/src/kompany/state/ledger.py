@@ -53,11 +53,13 @@ class Ledger:
         original_amount: float | None = None,
         refund_of: str | None = None,
         timestamp: str | None = None,
+        commit: bool = True,
     ) -> LedgerEntry:
         """Append one row. ``external_id`` / ``source`` / ``currency`` /
         ``original_amount`` / ``refund_of`` are the sales-revenue metadata
         (#138); ``timestamp`` (``YYYY-MM-DD HH:MM:SS`` UTC) back-dates a
-        booking to when the sale happened."""
+        booking to when the sale happened. ``commit=False`` leaves the
+        transaction open for a caller that writes several rows at once."""
         rid = run_id if run_id is not None else current_run_id()
         # The new balance is computed inside the INSERT itself. Reading the
         # balance first and inserting second let two writers (two threads,
@@ -79,7 +81,8 @@ class Ledger:
                  external_id, source, currency, original_amount,
                  refund_of, timestamp),
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
             row = self.db.execute(
                 "SELECT balance_after FROM ledger WHERE id = ?",
                 (inserted.lastrowid,),
@@ -132,6 +135,66 @@ class Ledger:
                     return existing, False
                 raise
             return self.find_by_external_id(project_id, external_id), True  # type: ignore[return-value]
+
+    def book_paid_expense(
+        self,
+        project_id: str,
+        external_id: str,
+        amount: float,
+        description: str,
+        approved_by: str,
+        owed_to_founder: bool = False,
+        timestamp: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Book money that is already spent, at most once per ``external_id``.
+
+        No envelope or balance check: callers must hold a founder approval
+        (``core/paid_expense.py``). With ``owed_to_founder`` the matching
+        ``founder_advance`` row lands in the same transaction, so an expense
+        can never be booked without its debt. That row carries no project:
+        it would otherwise cancel the expense in the project's spend.
+        """
+        with self.db.locked():
+            existing = self.find_by_external_id(project_id, external_id)
+            if existing:
+                return existing, False
+            try:
+                self.record(
+                    amount=-abs(amount),
+                    description=description,
+                    category=LedgerCategory.EXPENSE,
+                    project_id=project_id,
+                    approved_by=approved_by,
+                    external_id=external_id,
+                    timestamp=timestamp,
+                    commit=False,
+                )
+                if owed_to_founder:
+                    self.record(
+                        amount=abs(amount),
+                        description=f"Owed to the founder: {description}",
+                        category=LedgerCategory.FOUNDER_ADVANCE,
+                        approved_by=approved_by,
+                        external_id=f"{project_id}:{external_id}",
+                        timestamp=timestamp,
+                        commit=False,
+                    )
+                self.db.commit()
+            except Exception as exc:
+                self.db.conn.rollback()
+                existing = self.find_by_external_id(project_id, external_id)
+                if existing and isinstance(exc, sqlite3.IntegrityError):
+                    return existing, False  # another process booked it first
+                raise
+            return self.find_by_external_id(project_id, external_id), True  # type: ignore[return-value]
+
+    def owed_to_founder(self) -> float:
+        """What the company owes the founder for privately paid expenses."""
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM ledger WHERE category = ?",
+            (LedgerCategory.FOUNDER_ADVANCE.value,),
+        ).fetchone()
+        return float(row["total"] or 0.0)
 
     def revenue_for_project(self, project_id: str) -> dict[str, float]:
         """Sales revenue booked against a project: ``gross`` (positive

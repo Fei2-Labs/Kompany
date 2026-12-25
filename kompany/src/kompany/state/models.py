@@ -27,6 +27,9 @@ class LedgerCategory(str, Enum):
     # Real money an executed tool action reports spending (#4/#5 action
     # pipeline). Booked by core/tool_actions.py on approved execution.
     TOOL_COST = "tool_cost"
+    # Money the founder paid privately for the company (#183). The rows sum
+    # to what the company owes the founder; never income or revenue.
+    FOUNDER_ADVANCE = "founder_advance"
 
 
 class LedgerEntry(BaseModel):

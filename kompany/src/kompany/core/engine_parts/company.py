@@ -11,6 +11,20 @@ from datetime import UTC, datetime
 from kompany.state.models import LedgerCategory
 
 
+def ledger_stamp(occurred_at: str | None) -> str | None:
+    """ISO 8601 time to the ledger's UTC ``timestamp`` format."""
+    if not occurred_at:
+        return None
+    try:
+        parsed = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(
+            f"occurred_at {occurred_at!r} is not a valid ISO 8601 timestamp"
+        ) from exc
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(UTC)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
 
 class CompanyLifecycleMixin:
     def initialize_company(
@@ -144,6 +158,28 @@ class CompanyLifecycleMixin:
         )
         return self.project_budget(project_id)
 
+    def request_paid_expense(
+        self,
+        project_id: str,
+        amount: float,
+        description: str,
+        receipt: str,
+        paid_by_founder: bool = False,
+        occurred_at: str | None = None,
+    ) -> dict:
+        """File an approval to book an expense that is already paid (#183).
+
+        Nothing reaches the ledger until the founder approves the card.
+        Money that is not spent yet goes through
+        :meth:`record_project_expense`, which keeps the envelope limit.
+        """
+        from kompany.core.paid_expense import request_paid_expense
+
+        return request_paid_expense(
+            self, project_id, amount, description, receipt,
+            paid_by_founder=paid_by_founder, occurred_at=occurred_at,
+        )
+
     def request_project_create(
         self,
         name: str,
@@ -253,17 +289,7 @@ class CompanyLifecycleMixin:
             original_amount = None
         if original_amount is not None:
             original_amount = -abs(original_amount) if refund_of else abs(original_amount)
-        stamp = None
-        if occurred_at:
-            try:
-                parsed = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError(
-                    f"occurred_at {occurred_at!r} is not a valid ISO 8601 timestamp"
-                ) from exc
-            if parsed.tzinfo is not None:
-                parsed = parsed.astimezone(UTC)
-            stamp = parsed.strftime("%Y-%m-%d %H:%M:%S")
+        stamp = ledger_stamp(occurred_at)
         entry, created = self.ledger.book_once(
             project_id, external_id,
             amount=amount,

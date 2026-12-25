@@ -437,7 +437,22 @@ kompany ledger --limit 25
 |---|---|---|
 | `--limit / -n` | Number of entries to show | 10 |
 
-Each entry shows: timestamp, amount, balance after, description, and category (income, expense, ai_cost, allocation, refund).
+Each entry shows: timestamp, amount, balance after, description, and category (income, expense, ai_cost, allocation, refund, founder_advance).
+
+#### `kompany paid-expense`
+
+Book an expense that is **already paid**. The command files an approval; the ledger changes only when the founder approves it. The booking may pass the project envelope and take the balance below zero. For money that is not spent yet, use `kompany spend`, which keeps the envelope limit.
+
+```bash
+kompany paid-expense abc12345 19.90 "Domain renewal" --receipt INV-1
+kompany paid-expense abc12345 19.90 "Domain renewal" --receipt INV-2 --by-founder
+```
+
+| Option | Description |
+|---|---|
+| `--receipt` | Receipt or invoice id. One receipt is booked only once per project |
+| `--by-founder` | The founder paid privately. The company owes the amount back; `kompany budgets` shows the total |
+| `--occurred-at` | ISO 8601 time of the payment |
 
 #### `kompany execute`
 
