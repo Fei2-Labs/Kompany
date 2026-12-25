@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from kompany.core.event_hub import get_event_hub
+from kompany.core.harness_execution.superseded import close_superseded_slots
 from kompany.core.budget_gate import projects_awaiting_budget_approval
 from kompany.core.harness_execution.transient import runnable_pending
 from kompany.core.soul_cycle_controls import resolve_cycle_controls
@@ -325,8 +326,8 @@ class Ticker:
         return actions
 
     def _action_housekeeping(self) -> list[str]:
-        """Prune tick history + reuse the existing episodes retention hook."""
-        actions: list[str] = []
+        """Close replaced cycle slots, prune tick history, trim episodes."""
+        actions = [f"slot_superseded:{t}" for t in close_superseded_slots(self._engine)]
         removed = self._ticks.prune(keep=TICK_HISTORY_KEEP)
         if removed:
             actions.append(f"pruned_ticks:{removed}")

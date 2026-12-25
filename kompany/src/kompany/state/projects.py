@@ -159,6 +159,15 @@ class Projects:
         ).fetchall()
         return [self._row_to_task(r) for r in rows]
 
+    def list_blocked_with_title_prefix(self, prefix: str) -> list[Task]:
+        """Blocked tasks of every project whose title starts with ``prefix``."""
+        rows = self.db.execute(
+            """SELECT * FROM tasks WHERE status = 'blocked'
+                   AND substr(title, 1, ?) = ? ORDER BY created_at""",
+            (len(prefix), prefix),
+        ).fetchall()
+        return [self._row_to_task(r) for r in rows]
+
     def get_task(self, task_id: str) -> Task | None:
         """Fetch one task by id."""
         row = self.db.execute(
