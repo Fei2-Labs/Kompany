@@ -109,11 +109,18 @@ if [ -f "${PATH_SENTINEL}" ] && [ "$(cat "${PATH_SENTINEL}" 2>/dev/null)" != "${
   cargo clean
 fi
 
-# Tauri's DMG script styles the installer window through Finder (AppleScript).
-# Without a logged-in desktop session that step hangs and then fails the whole
-# build with "error running bundle_dmg.sh". CI=true makes Tauri pass
-# --skip-jenkins, which leaves the styling out and still creates the DMG.
-CI=true cargo tauri build
+# On macOS, Tauri's DMG script arranges the installer window through Finder.
+# When Finder does not answer (seen with a locked screen), that step waits two
+# minutes and fails the build with "error running bundle_dmg.sh". Build again
+# with CI=true: Tauri then passes --skip-jenkins, which leaves the window
+# arrangement out and still creates the DMG.
+if ! cargo tauri build; then
+  if [[ "$(uname -s)" != "Darwin" || -n "${CI:-}" ]]; then
+    exit 1
+  fi
+  echo "==> Build failed. Trying once more without arranging the DMG window..." >&2
+  CI=true cargo tauri build
+fi
 
 mkdir -p target && printf '%s' "${CURRENT_PATH}" > "${PATH_SENTINEL}"
 

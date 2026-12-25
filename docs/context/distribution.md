@@ -76,6 +76,8 @@ This runs three stages:
    `externalBin` discovery finds it.
 3. `cargo tauri build` from `tauri/`. Installers land at
    `tauri/src-tauri/target/release/bundle/` (`dmg/`, `msi/`, `appimage/`).
+   On macOS a failed build is tried once more without arranging the DMG
+   window, because that step needs Finder to answer.
 
 The target triple is read from `rustc -vV` (override with
 `KOMPANY_TARGET_TRIPLE=…` if cross-compiling).
