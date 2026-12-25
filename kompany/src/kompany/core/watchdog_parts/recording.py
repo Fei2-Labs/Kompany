@@ -96,6 +96,17 @@ class RecordingMixin:
         self._mirror_audit("health.recovered", event)
         return event
 
+    def model_answered(self, model: str) -> int:
+        """A call on ``model`` got through: close the failures it leaves behind."""
+        closed = self.health_events.close_recovered(model)
+        if closed:
+            self.audit.record(
+                event_type="health.resolved",
+                action=f"watchdog: {closed} failed-call event(s) closed after a successful call",
+                detail={"model": model, "count": closed},
+            )
+        return closed
+
     def record_retry_exhausted(
         self,
         task_id: str | None = None,
