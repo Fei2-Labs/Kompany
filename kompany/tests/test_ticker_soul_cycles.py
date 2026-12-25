@@ -160,7 +160,7 @@ def test_disabled_override_cancels_pending_cycle(tmp_path: Path, monkeypatch):
 def test_find_cycle_project_matches_substring_case_insensitive():
     engine = MagicMock()
     p = MagicMock()
-    p.name = "Execute: LinkedIn Growth — feifeiding"
+    p.name = "Execute: LinkedIn Growth — example-account"
     engine.projects.list_active.return_value = [p]
     cadence = {"project_name_substring": "linkedin growth"}
     assert _find_cycle_project(engine, cadence) is p
@@ -341,7 +341,7 @@ def test_action_soul_cycles_files_task(tmp_path: Path, monkeypatch):
     engine.settings.daemon_auto_execute = True
     project = MagicMock()
     project.id = "proj-li"
-    project.name = "Execute: LinkedIn Growth — feifeiding"
+    project.name = "Execute: LinkedIn Growth — example-account"
     engine.projects.list_active.return_value = [project]
     filed_tasks: list[Task] = []
 

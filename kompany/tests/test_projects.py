@@ -107,7 +107,7 @@ def test_malformed_plan_json_does_not_crash_list(projects):
     p = Project(name="bad-plan", type=ProjectType.REVENUE, target_amount=1.0,
                 status=ProjectStatus.ACTIVE)
     projects.create(p)
-    # Valid JSON + appended garbage = "Extra data" (the real xg671610 case).
+    # Valid JSON + appended garbage = "Extra data" (seen on a real project).
     projects.db.execute(
         "UPDATE projects SET plan = ? WHERE id = ?",
         ('{"ok": 1} trailing text', p.id),
