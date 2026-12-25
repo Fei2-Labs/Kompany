@@ -12,6 +12,7 @@ import asyncio
 import logging
 from typing import Any, Callable
 
+from kompany.core.running_work import is_running
 from kompany.core.watchdog_parts.constants import (
     KIND_RUNWAY_ALERT,
     KIND_STRANDED_IN_PROGRESS,
@@ -177,6 +178,8 @@ class ScanningMixin:
         )
         emitted: list[dict[str, Any]] = []
         for task in stale_tasks:
+            if is_running(task.id):
+                continue  # a long run in this process, not a dead one
             # Skip tasks already covered by a still-active snooze on
             # stranded_in_progress for this task.
             existing = self.health_events.find_active_snoozed(
@@ -207,6 +210,8 @@ class ScanningMixin:
         # Second pass: a task still stranded one full threshold later was not
         # a slow run that finished — its process is gone. Requeue or exhaust.
         for task in self.projects.list_stale_stranded(self.stale_threshold_seconds):
+            if is_running(task.id):
+                continue
             if self.health_events.find_active_snoozed(kind=KIND_STRANDED_IN_PROGRESS, task_id=task.id) is not None:
                 continue
             try:

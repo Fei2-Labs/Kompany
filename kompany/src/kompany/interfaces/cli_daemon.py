@@ -168,6 +168,11 @@ def daemon_status(
         if server["running"]
         else "not running"
     )
+    if server.get("busy"):
+        server_line = (
+            f"busy, not answering (source={server['source']}, "
+            f"pid={server['pid']}, port={server['port']})"
+        )
     sup_type = supervisor.get("type", "none")
     if sup_type == "launchd":
         sup_line = (
@@ -187,7 +192,9 @@ def daemon_status(
     else:
         sup_line = "not installed (no built-in supervisor on this platform)"
     if ticker is None:
-        ticker_line = "— (no server)"
+        ticker_line = (
+            "unknown (server busy)" if server.get("busy") else "— (no server)"
+        )
     elif ticker.get("running"):
         ticker_line = (
             f"running (every {ticker['interval_seconds']}s, "

@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 import plistlib
+import socket
 import subprocess
 import sys
 import threading
@@ -20,9 +21,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from typer.testing import CliRunner
 
 from kompany.core import daemon_ops
 from kompany.interfaces import mcp_proxy
+from kompany.interfaces.cli_daemon import daemon_app
 
 
 @pytest.fixture(autouse=True)
@@ -681,3 +684,65 @@ def test_daemon_status_reports_systemd_on_linux(
     assert result["supervisor"]["installed"] is False
     assert result["supervisor"]["loaded"] is False
     assert result["supervisor"]["enabled"] is False
+
+
+# ---------------------------------------------------------------------------
+# A live server that does not answer (#191)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def silent_port():
+    """Accepts connections and never answers, like a blocked event loop."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+    yield sock.getsockname()[1]
+    sock.close()
+
+
+def test_status_live_but_silent_server_is_busy(
+    tmp_path, fake_home, darwin, sleeper_pid, silent_port, monkeypatch
+):
+    monkeypatch.setattr(daemon_ops, "_launchd_loaded", lambda: False)
+    _write_server_json(tmp_path, silent_port, sleeper_pid, source="daemon")
+
+    result = daemon_ops.daemon_status(tmp_path)
+
+    assert result["server"] == {
+        "running": True,
+        "busy": True,
+        "port": silent_port,
+        "pid": sleeper_pid,
+        "source": "daemon",
+    }
+    output = CliRunner().invoke(
+        daemon_app, ["status", "--data-dir", str(tmp_path)]
+    ).output
+    assert "busy, not answering" in output
+    assert "not running" not in output
+
+
+def test_status_live_pid_with_closed_port_is_not_running(
+    tmp_path, fake_home, darwin, sleeper_pid, silent_port, monkeypatch
+):
+    """A recycled pid must not look like a busy server."""
+    monkeypatch.setattr(daemon_ops, "_launchd_loaded", lambda: False)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = probe.getsockname()[1]
+    _write_server_json(tmp_path, closed, sleeper_pid, source="daemon")
+
+    assert daemon_ops.daemon_status(tmp_path)["server"]["running"] is False
+
+
+def test_run_daemon_refuses_beside_a_busy_server(tmp_path, sleeper_pid, silent_port):
+    _write_server_json(tmp_path, silent_port, sleeper_pid, source="daemon")
+
+    def runner(**kwargs):
+        raise AssertionError("server_runner must not be called")
+
+    result = daemon_ops.run_daemon(data_dir=tmp_path, server_runner=runner)
+
+    assert result["started"] is False
+    assert result["pid"] == sleeper_pid
