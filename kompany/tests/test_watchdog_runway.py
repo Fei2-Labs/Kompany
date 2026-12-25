@@ -242,3 +242,43 @@ def test_unreadable_numbers_leave_an_open_alert_alone(world) -> None:
     event = w._scan_runway()
     assert w._scan_runway() is None
     assert world["health"].get(event["id"])["status"] == "open"
+
+
+def test_closing_the_runway_alert_leaves_other_alerts_open(world) -> None:
+    snapshot = {"cash": 100.0, "burn_rate": 10.0, "deadline": _future(30)}
+    w = _make_watchdog(world, provider=lambda: snapshot)
+    other = w.record_glossary_drift(episode_id=None, drifts=[])
+    w._scan_runway()
+    snapshot["burn_rate"] = 0.0
+    w._scan_runway()
+    assert world["health"].get(other["id"])["status"] == "open"
+
+
+def test_recurring_overspend_still_alerts_beside_one_off_costs(tmp_path, monkeypatch) -> None:
+    """The real ledger, snapshot and scan together: invoices alone stay quiet, AI overspend does not."""
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path))
+    from kompany.core.engine import KompanyEngine
+    from kompany.state.ledger import LedgerCategory
+
+    engine = KompanyEngine()
+    engine.apply_template("saas-startup", override_deadline=_future(30)[:10])
+    cash = engine.ledger.get_balance()
+    for n in range(3):
+        engine.ledger.record(amount=-cash / 10, description=f"old invoice {n}", category=LedgerCategory.EXPENSE)
+    assert engine.watchdog._scan_runway() is None
+    engine.ledger.record_ai_cost(amount_usd=cash / 10, description="busy day")
+    assert engine.watchdog._scan_runway()["kind"] == KIND_RUNWAY_ALERT
+
+
+def test_engine_runway_snapshot_none_when_the_ledger_cannot_be_read(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path))
+    from kompany.core.engine import KompanyEngine
+
+    engine = KompanyEngine()
+    engine.apply_template("saas-startup", override_deadline="2099-01-01")
+
+    def broken(**_: Any) -> float:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(engine.ledger, "recent_burn_rate", broken)
+    assert engine._runway_snapshot() is None
