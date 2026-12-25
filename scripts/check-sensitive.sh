@@ -10,8 +10,18 @@ set -u
 staged=$(git diff --cached --name-only --diff-filter=ACM)
 [ -z "$staged" ] && exit 0
 
-# Pattern => why
-patterns='Y Combinator|\bYC\b|pre-YC|Swedexpress|SveaPrep|Founder License|299[[:space:]]*CNY|[A-Za-z0-9._%+-]+@(gmail|hotmail|qq|163)\.com|kompany-docs|(^|[^.[:alnum:]])\.trellis(/|[^a-z]|$)|(^|[^.[:alnum:]])\.claude(/|[^a-z-]|$)'
+# Generic patterns. Private terms are not listed here, because this file is public:
+# they come from a file with one extended regex per line ("#" starts a comment),
+# kept in the private kompany-docs repo. Point KOMPANY_SENSITIVE_PATTERNS at it,
+# or check kompany-docs out next to this repo.
+patterns='[A-Za-z0-9._%+-]+@(gmail|hotmail|qq|163)\.com|kompany-docs|(^|[^.[:alnum:]])\.trellis(/|[^a-z]|$)|(^|[^.[:alnum:]])\.claude(/|[^a-z-]|$)'
+private="${KOMPANY_SENSITIVE_PATTERNS:-$(git rev-parse --show-toplevel)/../kompany-docs/sensitive-patterns.txt}"
+if [ -r "$private" ]; then
+  extra=$(grep -vE '^[[:space:]]*(#|$)' "$private" | paste -sd '|' -)
+  [ -n "$extra" ] && patterns="$patterns|$extra"
+else
+  echo "check-sensitive: private word list not found, checking generic patterns only." >&2
+fi
 
 hits=""
 for f in $staged; do

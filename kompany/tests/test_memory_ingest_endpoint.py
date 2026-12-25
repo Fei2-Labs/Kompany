@@ -17,7 +17,7 @@ class _FakeMemory:
 
 class _FakeProjects:
     def get(self, project_id: str):
-        return object() if project_id == "a7fdb21b" else None
+        return object() if project_id == "abcd1234" else None
 
 
 class _FakeEngine:
@@ -47,19 +47,19 @@ def test_memory_ingest_persists_project_observation(monkeypatch):
             "agent_role": "linkedin_growth",
             "content": "A substantive post reply produced a profile-view increase.",
             "category": "observation",
-            "project_id": "a7fdb21b",
+            "project_id": "abcd1234",
         },
     )
 
     assert response.status_code == 200
     assert response.json() == {
         "id": 17,
-        "project_id": "a7fdb21b",
-        "context": "project:a7fdb21b",
+        "project_id": "abcd1234",
+        "context": "project:abcd1234",
     }
     assert engine.memory.calls[0]["agent_role"] == "linkedin_growth"
-    assert engine.memory.calls[0]["context"] == "project:a7fdb21b"
-    assert engine.rebuilt == ["a7fdb21b"]
+    assert engine.memory.calls[0]["context"] == "project:abcd1234"
+    assert engine.rebuilt == ["abcd1234"]
 
 
 def test_memory_ingest_rejects_unknown_project(monkeypatch):

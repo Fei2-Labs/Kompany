@@ -62,5 +62,7 @@ git config core.hooksPath .githooks   # enable once per clone
 ```
 
 It blocks staged content matching a high-signal denylist (`scripts/check-sensitive.sh`)
-and runs `gitleaks` on staged changes. A genuine false positive can pass
+and runs `gitleaks` on staged changes. Maintainers keep the private part of
+the denylist in the private repo; `KOMPANY_SENSITIVE_PATTERNS` points at the file.
+Without it, the hook checks the generic patterns only and says so. A genuine false positive can pass
 with `ALLOW_SENSITIVE=1 git commit …`.
