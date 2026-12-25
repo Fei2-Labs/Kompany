@@ -64,7 +64,8 @@ class CronSpec:
     Day-of-week is 0-7, where 0 and 7 are Sunday. Names (``MON``, ``JAN``)
     and macros (``@daily``) are not supported. When both day-of-month and
     day-of-week are restricted, either one matching is enough (classic
-    cron rule).
+    cron rule); a field starting with ``*`` (also ``*/N``) is not
+    restricted for that rule, as in Vixie cron.
     """
 
     def __init__(self, expr: str):
@@ -79,8 +80,10 @@ class CronSpec:
         self.days = _parse_field(parts[2], 1, 31, "day-of-month")
         self.months = _parse_field(parts[3], 1, 12, "month")
         self.weekdays = {d % 7 for d in _parse_field(parts[4], 0, 7, "day-of-week")}
-        self._days_any = parts[2] == "*"
-        self._weekdays_any = parts[4] == "*"
+        # Vixie cron rule: a day field that starts with ``*`` (``*``, ``*/1``,
+        # ``*/2``) does not count as restricted for the OR rule below.
+        self._days_any = parts[2].startswith("*")
+        self._weekdays_any = parts[4].startswith("*")
         self.hours_all = self.hours == set(range(24))
 
     # -- wall clock ------------------------------------------------------

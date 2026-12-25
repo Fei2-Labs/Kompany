@@ -131,6 +131,12 @@ def test_cron_latest_occurrence_daily_weekly_steps():
     assert CronSpec("0 9 * * 0").latest(at(20, 12), STHLM, floor) == at(20, 9).astimezone(UTC)
     assert CronSpec("*/15 8-9 * * *").latest(at(20, 9, 50), STHLM, floor) == at(20, 9, 45).astimezone(UTC)
     # Day-of-month OR day-of-week when both are restricted (classic cron).
+    # A stepped wildcard is still a wildcard for that rule (Vixie cron):
+    # "*/1" day-of-month with Monday is Mondays only, not every day.
+    assert CronSpec("0 6 */1 * 1").latest(at(22, 12), STHLM, floor) == at(21, 6).astimezone(UTC)
+    assert CronSpec("0 6 * * */1").latest(at(22, 12), STHLM, floor) == at(22, 6).astimezone(UTC)
+    # "*/2" (odd days) AND Monday: Mondays are the 7th, 14th, 21st; the 14th is even.
+    assert CronSpec("0 6 */2 * 1").latest(at(20, 12), STHLM, floor) == at(7, 6).astimezone(UTC)
     either = CronSpec("0 6 15 * 1")
     assert either.latest(at(16, 12), STHLM, floor) == at(15, 6).astimezone(UTC)
     assert either.latest(at(22, 12), STHLM, floor) == at(21, 6).astimezone(UTC)

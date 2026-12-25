@@ -462,7 +462,7 @@ kompany workflows schedules --json
 
 How it behaves:
 
-- **Cron syntax.** Five fields with `*`, numbers, ranges (`1-5`), lists (`1,15`) and steps (`*/15`). Day-of-week 0 and 7 are Sunday. Names (`MON`) and macros (`@daily`) are not supported. When both day-of-month and day-of-week are set, either one matching is enough, as in classic cron.
+- **Cron syntax.** Five fields with `*`, numbers, ranges (`1-5`), lists (`1,15`) and steps (`*/15`). Day-of-week 0 and 7 are Sunday. Names (`MON`) and macros (`@daily`) are not supported. When both day-of-month and day-of-week are set, either one matching is enough, as in classic cron; a field that starts with `*` (also `*/2`) counts as not set.
 - **When it fires.** On each tick (every 5 minutes) the latest due time of each schedule starts, if it has not started yet. A tick never lands exactly on 06:00; the 06:03 tick starts the 06:00 run. A schedule starts at most once per tick, so a cron finer than the tick interval runs once per tick.
 - **Never twice.** Each due time is claimed in the database before the run starts. A restarted daemon, a later tick or a second Kompany process on the same data directory sees the claim and does nothing. A run that crashes is not retried; the next due time is the next chance.
 - **A new or edited schedule waits.** Adding an entry, or changing its `cron` or `timezone`, never fires at once; it waits for its next due time.
