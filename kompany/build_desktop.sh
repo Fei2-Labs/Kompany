@@ -109,9 +109,10 @@ if [ -f "${PATH_SENTINEL}" ] && [ "$(cat "${PATH_SENTINEL}" 2>/dev/null)" != "${
   cargo clean
 fi
 
-# Tauri 2.11.2 passes two positional arguments to its bundled DMG script,
-# whose parser rejects positional arguments. CI=true adds --skip-jenkins,
-# which skips Finder window styling but still creates the DMG.
+# Tauri's DMG script styles the installer window through Finder (AppleScript).
+# Without a logged-in desktop session that step hangs and then fails the whole
+# build with "error running bundle_dmg.sh". CI=true makes Tauri pass
+# --skip-jenkins, which leaves the styling out and still creates the DMG.
 CI=true cargo tauri build
 
 mkdir -p target && printf '%s' "${CURRENT_PATH}" > "${PATH_SENTINEL}"

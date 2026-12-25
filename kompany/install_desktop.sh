@@ -2,8 +2,9 @@
 # Install the freshly-built Kompany DMG or .app into /Applications and
 # launch it — no manual drag-to-Applications.
 #
-# Tauri deletes the .app after packaging the DMG. If DMG bundling fails,
-# install the .app bundle that Tauri already built. Run after build_desktop.sh.
+# Installs the newest bundle. The DMG is made after the .app, so it is newest
+# after a full build. If the DMG step failed, the .app is newer than any DMG
+# left from an earlier build. Run after build_desktop.sh.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,21 +12,11 @@ BUNDLE_ROOT="$REPO_ROOT/tauri/src-tauri/target/release/bundle"
 DMG=""
 APP=""
 
-for candidate in "$BUNDLE_ROOT"/dmg/Kompany_*.dmg; do
-  if [ -f "$candidate" ]; then
-    DMG="$candidate"
-    break
-  fi
-done
-
-if [ -z "$DMG" ]; then
-  for candidate in "$BUNDLE_ROOT"/macos/Kompany.app "$BUNDLE_ROOT"/macos/Kompany_*.app; do
-    if [ -d "$candidate" ]; then
-      APP="$candidate"
-      break
-    fi
-  done
-fi
+NEWEST="$(ls -td "$BUNDLE_ROOT"/dmg/Kompany_*.dmg "$BUNDLE_ROOT"/macos/Kompany*.app 2>/dev/null | head -n 1 || true)"
+case "$NEWEST" in
+  *.dmg) DMG="$NEWEST" ;;
+  *.app) APP="$NEWEST" ;;
+esac
 
 if [ -z "$DMG" ] && [ -z "$APP" ]; then
   echo "No Kompany DMG or .app found under $BUNDLE_ROOT — run build_desktop.sh first." >&2
