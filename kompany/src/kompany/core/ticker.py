@@ -52,7 +52,11 @@ from typing import Any, Awaitable, Callable
 from kompany.core.event_hub import get_event_hub
 from kompany.core.budget_gate import projects_awaiting_budget_approval
 from kompany.core.harness_execution.transient import runnable_pending
-from kompany.core.soul_cycle_controls import resolve_cycle_controls
+from kompany.core.soul_cycle_controls import (
+    CYCLE_TASK_TITLE_PREFIX as _CYCLE_TASK_TITLE_PREFIX,
+    DEFAULT_MAX_COMMENTS_PER_CYCLE,
+    resolve_cycle_controls,
+)
 from kompany.state.daemon_ticks import DaemonTickStore
 from kompany.state.export_bundle import read_exported_marker
 from kompany.state.models import TaskStatus
@@ -463,8 +467,6 @@ class Ticker:
 # Soul-cycle helpers (module-level so they're testable without a Ticker)
 # ---------------------------------------------------------------------------
 
-_CYCLE_TASK_TITLE_PREFIX = "Soul cycle:"
-
 
 def _current_local_hour() -> int | None:
     """Return the current hour (0-23) in Europe/Stockholm, or None if the
@@ -756,7 +758,7 @@ def _cycle_task_prompt(role: str, cadence: dict[str, Any]) -> str:
     back to ``role`` as the integration_id for backwards compatibility.
     """
     integration_id = cadence.get("integration_id") or role
-    max_comments = cadence.get("max_comments_per_cycle", 5)
+    max_comments = cadence.get("max_comments_per_cycle", DEFAULT_MAX_COMMENTS_PER_CYCLE)
     max_posts = cadence.get("max_original_posts_per_day", 2)
     anti_repeat = cadence.get("anti_repeat_days", 7)
     history_tool = str(cadence.get("engagement_history_tool", "")).strip()

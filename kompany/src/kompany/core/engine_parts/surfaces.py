@@ -445,12 +445,16 @@ class FounderSurfacesMixin:
         if entry is None:
             raise ValueError(f"unknown tool: {tool_name}")
         tool = entry["tool"]
-        from kompany.core.soul_cycle_controls import enforce_cycle_proposal_gate
+        from kompany.core.soul_cycle_controls import (
+            enforce_cycle_proposal_gate,
+            is_cycle_role,
+        )
 
         with self.db.locked():
             enforce_cycle_proposal_gate(
                 self,
                 tool_name=tool_name,
+                inputs=inputs,
                 role=requested_by,
                 project_id=project_id,
                 task_id=task_id,
@@ -467,7 +471,10 @@ class FounderSurfacesMixin:
                 project_id=project_id,
                 task_id=task_id,
                 reason=reason,
-                manual_approval_only=False,
+                # A cycle role acting outside a cycle has no cap to count
+                # against, so a human decides instead of the policy.
+                manual_approval_only=cycle_controls is None
+                and is_cycle_role(self.settings, requested_by),
             )
 
     def _propose_action_unlocked(
