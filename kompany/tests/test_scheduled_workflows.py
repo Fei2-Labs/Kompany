@@ -854,3 +854,22 @@ def test_claim_is_atomic_with_the_pending_approval_check(tmp_path):
     engine.db.execute("UPDATE approval_requests SET status = 'approved' WHERE action_type = 'workflow_step'")
     engine.db.commit()
     assert sched.tick(at(20, 6, 2)) == ["scheduled_workflow_started:x-ops-daily:x-ops-self-update"]
+
+
+def test_company_merge_keeps_occurrence_claims_so_nothing_reruns(tmp_path):
+    from kompany.state.merge_company import merge_company
+
+    local_dir, other_dir = tmp_path / "local", tmp_path / "other"
+    local = FakeEngine(local_dir, [DAILY])
+    other = FakeEngine(other_dir, [DAILY])
+    for e in (local, other):
+        e.db.execute("INSERT OR REPLACE INTO company_config(key, value) VALUES ('company_name', 'Acme')")
+        e.db.commit()
+    sync_scheduler(local).tick(at(18, 7))  # local baselined, never ran 06:00 on the 19th
+    sync_scheduler(other).tick(at(18, 7))
+    sync_scheduler(other).tick(at(19, 6, 2))  # the other copy ran it
+    other.db.close()
+    report = merge_company(local.db, other_dir / "kompany.db")
+    assert report.inserted["scheduled_workflow_runs"] == 1
+    sync_scheduler(local).tick(at(19, 6, 7))  # still within catch-up: must not run again
+    assert local.runs == [] and len(other.runs) == 1
