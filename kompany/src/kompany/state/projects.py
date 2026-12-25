@@ -192,6 +192,7 @@ class Projects:
         Also bumps ``updated_at`` so the resilience watchdog scanner can
         distinguish fresh activity from a forgotten ``in_progress`` row.
         """
+        result = self._with_cycle_inputs(task_id, result)
         result_json = json.dumps(result) if result else None
         status_value = status.value if isinstance(status, TaskStatus) else str(status)
         self.db.execute(
@@ -216,6 +217,7 @@ class Projects:
         :class:`TaskStatus` — they are valid transient values written by
         the watchdog only, never typed into agents. Kept narrow on purpose.
         """
+        result = self._with_cycle_inputs(task_id, result)
         result_json = json.dumps(result) if result else None
         self.db.execute(
             """UPDATE tasks SET status = ?, result = COALESCE(?, result),
@@ -225,6 +227,20 @@ class Projects:
             (status, result_json, reason, task_id),
         )
         self.db.commit()
+
+    def _with_cycle_inputs(self, task_id: str, result: dict | None) -> dict | None:
+        """Keep a soul cycle's prompt and limits when its result is replaced.
+
+        They are stored in ``result`` when the cycle is filed, and a retry
+        reads them again. Losing them would run the retry without limits
+        (issue #141).
+        """
+        task = self.get_task(task_id)
+        if task is None or not (task.title or "").startswith("Soul cycle:"):
+            return result
+        stored = task.result if isinstance(task.result, dict) else {}
+        kept = {k: stored[k] for k in ("cycle_prompt", "cycle_controls") if k in stored}
+        return {**kept, **(result or {})} or None
 
     def requeue_task(self, task_id: str, reason: str, *, reset_retries: bool = False) -> Task | None:
         """Put a task back in the queue (``pending``) so the ticker runs it again.

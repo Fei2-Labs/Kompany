@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 VALID_MODES = frozenset({"disabled", "dry_run", "native"})
+CYCLE_TASK_TITLE_PREFIX = "Soul cycle:"
+DEFAULT_MAX_COMMENTS_PER_CYCLE = 5
 
 
 def resolve_cycle_controls(
@@ -32,19 +34,38 @@ def resolve_cycle_controls(
     return resolved
 
 
+def is_cycle_role(settings: Any, role: str) -> bool:
+    """Whether the founder set cycle limits for ``role``."""
+    overrides = getattr(settings, "soul_cycle_overrides", {}) or {}
+    return isinstance(overrides, dict) and role in overrides
+
+
 def enforce_cycle_proposal_gate(
     engine: Any,
     *,
     tool_name: str,
+    inputs: dict[str, Any],
     role: str,
     project_id: str | None,
     task_id: str | None,
     controls: dict[str, Any] | None,
 ) -> None:
+    """Refuse a proposal that breaks the limits of its soul cycle.
+
+    Work outside a cycle passes. A cycle whose task id or controls got lost
+    is refused: without them no limit can be checked (issue #141).
+    """
     if not task_id:
-        return
+        if controls is None:
+            return
+        _audit_refusal(engine, "cycle_task_missing", role, project_id, task_id)
+        raise ValueError("cycle_task_missing")
     if controls is None:
-        return
+        task = engine.projects.get_task(task_id)
+        if task is None or not (task.title or "").startswith(CYCLE_TASK_TITLE_PREFIX):
+            return
+        _audit_refusal(engine, "cycle_controls_missing", role, project_id, task_id)
+        raise ValueError("cycle_controls_missing")
     controls = resolve_cycle_controls(engine.settings, role, controls)
     mode = controls.get("scheduler_mode", "disabled")
     if mode != "native":
@@ -83,6 +104,22 @@ def enforce_cycle_proposal_gate(
             task_id,
         )
         raise ValueError("proposal_budget_exhausted")
+    if tool_name.endswith(".engage") and inputs.get("action") != "like":
+        comments = engine.db.execute(
+            """SELECT COUNT(*) AS n FROM approval_requests
+               WHERE action_type = 'tool_action'
+                 AND json_extract(payload, '$.task_id') = ?
+                 AND json_extract(payload, '$.tool_name') = ?
+                 AND json_extract(payload, '$.inputs.action') IS NOT 'like'""",
+            (task_id, tool_name),
+        ).fetchone()["n"]
+        if int(comments) >= controls.get(
+            "max_comments_per_cycle", DEFAULT_MAX_COMMENTS_PER_CYCLE
+        ):
+            _audit_refusal(
+                engine, "comment_budget_exhausted", role, project_id, task_id
+            )
+            raise ValueError("comment_budget_exhausted")
     if tool_name.endswith(".post"):
         daily_limit = max(0, int(controls.get("max_original_posts_per_day", 0)))
         posts_today = engine.db.execute(
@@ -108,7 +145,7 @@ def _audit_refusal(
     reason: str,
     role: str,
     project_id: str | None,
-    task_id: str,
+    task_id: str | None,
 ) -> None:
     engine.audit.record(
         "soul_cycle.proposal_refused",
