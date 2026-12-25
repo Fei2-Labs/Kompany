@@ -219,7 +219,7 @@ def test_approve_budget_increase_raises_task_cap(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_reject_keeps_task_pending_with_next_step(tmp_path):
+def test_reject_blocks_the_task_with_next_step(tmp_path):
     engine = FakeEngine(tmp_path)
     project = _make_project(engine)
     task = _make_task(engine, project, budget_cap_usd=0.5)
@@ -234,7 +234,8 @@ def test_reject_keeps_task_pending_with_next_step(tmp_path):
 
     assert payload["effect"]["status"] == "declined"
     row = engine.projects.get_task(task.id)
-    assert row.status == TaskStatus.PENDING
+    assert row.status == TaskStatus.BLOCKED
+    assert row.block_reason.startswith("budget_declined: ")
     assert row.budget_cap_usd == pytest.approx(0.5)  # cap unchanged
     action = row.result["founder_action"]
     assert "re-scope" in action.lower() and "abandon" in action.lower()

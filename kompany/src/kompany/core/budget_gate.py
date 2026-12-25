@@ -1,4 +1,4 @@
-"""Which projects the scheduler must skip because a budget approval is open.
+"""Which projects the scheduler must skip because of a budget approval.
 
 A ``project_envelope_topup`` / ``harness_budget_increase`` approval parks
 its project so the ticker does not grind against a closed gate. A task
@@ -21,6 +21,9 @@ log = logging.getLogger(__name__)
 ACTION_ENVELOPE_TOPUP = "project_envelope_topup"
 ACTION_BUDGET_INCREASE = "harness_budget_increase"
 
+# Payload key on a refused top-up: the project's funding when it was refused.
+FUNDED_AT_REFUSAL = "funded_at_refusal_usd"
+
 _STALE_REASON = "task is no longer waiting for this budget (status: {status})"
 
 
@@ -33,9 +36,14 @@ def projects_awaiting_budget_approval(engine: Any) -> set[str]:
 
     A ``harness_budget_increase`` whose task is gone or no longer
     ``pending`` is cancelled and does not block its project.
+
+    A snoozed request is still unanswered, so it blocks too. A refused
+    top-up blocks until the project gets more funding: the next run could
+    only ask the same question again.
     """
-    blocked: set[str] = set()
-    for req in engine.approvals.list_pending():
+    blocked = _projects_with_refused_topup(engine)
+    waiting = engine.approvals.list_pending() + engine.approvals.list_by_status("snoozed")
+    for req in waiting:
         if not req.project_id:
             continue
         if req.action_type == ACTION_ENVELOPE_TOPUP:
@@ -61,8 +69,25 @@ def projects_awaiting_budget_approval(engine: Any) -> set[str]:
     return blocked
 
 
+def _projects_with_refused_topup(engine: Any) -> set[str]:
+    """Projects whose refused top-up still stands: no funding since then."""
+    if getattr(getattr(engine, "settings", None), "allow_envelope_overdraw", False):
+        return set()
+    refused: set[str] = set()
+    for status in ("rejected", "cancelled"):
+        for req in engine.approvals.list_by_status(status):
+            funded = (req.payload or {}).get(FUNDED_AT_REFUSAL)
+            if req.action_type != ACTION_ENVELOPE_TOPUP or funded is None:
+                continue
+            project = engine.projects.get(str(req.project_id))
+            if project is not None and project.funded_amount <= float(funded):
+                refused.add(project.id)
+    return refused
+
+
 __all__ = [
     "ACTION_BUDGET_INCREASE",
     "ACTION_ENVELOPE_TOPUP",
+    "FUNDED_AT_REFUSAL",
     "projects_awaiting_budget_approval",
 ]
