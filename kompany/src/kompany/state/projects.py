@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 from kompany.core.run_context import current_run_id
 from kompany.state.database import Database
@@ -41,6 +42,16 @@ def _coerce_project_type(raw) -> str:
 _TASK_STATUS_VALUES = frozenset(m.value for m in TaskStatus)
 
 
+def _stored_time(raw) -> datetime:
+    """A stored timestamp; SQLite writes UTC without a zone. An unreadable one
+    counts as now, so one bad row never crashes a list read."""
+    try:
+        value = datetime.fromisoformat(raw)
+    except (ValueError, TypeError):
+        return datetime.now(UTC)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 class Projects:
     """Project store backed by SQLite."""
 
@@ -51,8 +62,8 @@ class Projects:
         self.db.execute(
             """INSERT INTO projects
                (id, name, type, status, target_amount, funded_amount,
-                triggers_directive_id, plan, assigned_agents)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                triggers_directive_id, plan, assigned_agents, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 project.id,
                 project.name,
@@ -63,6 +74,8 @@ class Projects:
                 project.triggers_directive_id,
                 json.dumps(project.plan),
                 json.dumps(project.assigned_agents),
+                # Same format as the column default, so rows stay sortable.
+                project.created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
             ),
         )
         self.db.commit()
@@ -97,6 +110,7 @@ class Projects:
             triggers_directive_id=row["triggers_directive_id"],
             plan=_safe_json(row["plan"], {}),
             assigned_agents=_safe_json(row["assigned_agents"], []),
+            created_at=_stored_time(row["created_at"]),
         )
 
     def update_status(self, project_id: str, status: ProjectStatus) -> None:
