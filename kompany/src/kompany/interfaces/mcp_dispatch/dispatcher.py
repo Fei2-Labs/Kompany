@@ -19,7 +19,11 @@ from __future__ import annotations
 from typing import Any
 
 from kompany.core.engine import KompanyEngine
-from kompany.interfaces.mcp_dispatch.governance import dispatch_governance_tool
+from kompany.interfaces.mcp_dispatch.governance import (
+    _founder_only,
+    dispatch_governance_tool,
+)
+from kompany.remote import parse_remote_text
 
 
 def _session_to_dict(session: Any) -> dict[str, Any]:
@@ -327,6 +331,10 @@ def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
             return {"error": str(exc)}
 
     if name == "kompany_remote_command":
+        command, args = parse_remote_text(arguments["text"])
+        blocked = _founder_only(engine, args[0]) if command == "approve" and args else None
+        if blocked:
+            return blocked
         return engine.handle_remote_command({
             "source": arguments.get("source", "mobile"),
             "text": arguments["text"],

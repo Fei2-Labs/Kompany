@@ -455,6 +455,9 @@ Categories:
 - `ai_cost` — LLM API calls (automatically tracked)
 - `allocation` — Funds reserved for projects
 - `refund` — Returned funds
+- `founder_advance` — Money the founder paid privately; the rows add up to what the company owes the founder. Not income
+
+An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP. Paying the founder back is not booked yet.
 
 ---
 

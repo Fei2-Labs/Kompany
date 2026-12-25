@@ -12,6 +12,7 @@ from typing import Any
 
 from kompany.core.engine import KompanyEngine
 from kompany.core.harness_execution.permission_gate import handle_permission_gate
+from kompany.core.paid_expense import require_founder
 
 
 class UnknownToolError(LookupError):
@@ -20,6 +21,15 @@ class UnknownToolError(LookupError):
     Each transport translates this itself: the stdio MCP server returns
     the legacy ``Unknown tool: <name>`` text, the REST bridge a 404.
     """
+
+
+def _founder_only(engine: KompanyEngine, approval_id: str) -> dict | None:
+    """Error for a card an MCP caller (an agent) may not approve."""
+    try:
+        require_founder(engine.approvals.get(approval_id), "mcp")
+    except ValueError as exc:
+        return {"error": str(exc)}
+    return None
 
 
 def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
@@ -73,6 +83,9 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return engine.list_approvals()
 
     if name == "kompany_approve":
+        blocked = _founder_only(engine, arguments["approval_id"])
+        if blocked:
+            return blocked
         result = engine.approve_request(arguments["approval_id"])
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
 
@@ -91,6 +104,9 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
 
     if name == "kompany_approval_approve":
+        blocked = _founder_only(engine, arguments["approval_id"])
+        if blocked:
+            return blocked
         result = engine.approve_request(
             arguments["approval_id"],
             comment_body=arguments.get("comment") or None,

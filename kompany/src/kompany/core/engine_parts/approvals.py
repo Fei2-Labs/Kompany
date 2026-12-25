@@ -135,6 +135,9 @@ class ApprovalsMixin:
         comment_body: str | None = None,
     ) -> dict | None:
         """Approve a pending request."""
+        from kompany.core.paid_expense import require_founder
+
+        require_founder(self.approvals.get(request_id), approved_by)
         request = self.approvals.approve(
             request_id,
             approved_by=approved_by,

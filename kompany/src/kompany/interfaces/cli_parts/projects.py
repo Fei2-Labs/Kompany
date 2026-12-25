@@ -163,6 +163,48 @@ def spend(
     ))
 
 
+@app.command("paid-expense")
+def paid_expense(
+    project_id: str = typer.Argument(..., help="Project charged for this expense"),
+    amount: float = typer.Argument(..., help="Amount already paid (EUR)"),
+    description: str = typer.Argument(..., help="What the money bought"),
+    receipt: str = typer.Option(
+        ..., "--receipt", help="Receipt or invoice id; one receipt is booked only once"
+    ),
+    by_founder: bool = typer.Option(
+        False, "--by-founder",
+        help="The founder paid privately; the company owes the amount back",
+    ),
+    occurred_at: str = typer.Option(None, "--occurred-at", help="ISO 8601 time of the payment"),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Ask to book an expense that is ALREADY paid (founder approval).
+
+    May pass the envelope and take the balance below zero. Use `spend` for
+    money that is not spent yet."""
+    engine = _get_engine(config)
+    try:
+        result = engine.request_paid_expense(
+            project_id, amount, description, receipt,
+            paid_by_founder=by_founder, occurred_at=occurred_at,
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if as_json:
+        _emit_json(result)
+        return
+    console.print(Panel(
+        f"Approval {result['approval_id']} filed: €{amount:.2f} — {description}\n"
+        f"After approval: envelope €{result['envelope_after']:.2f}, "
+        f"balance €{result['balance_after']:.2f}"
+        + ("; the company owes the founder this amount" if by_founder else "")
+        + f"\nApprove with: kompany approve {result['approval_id']}",
+        title="Paid expense",
+    ))
+
+
 @app.command("project-create")
 def project_create(
     name: str = typer.Option(..., "--name", help="Project name (must be unique)"),
@@ -259,10 +301,12 @@ def budgets(
     rows = [engine.project_budget(p.id) for p in active]
     balance = engine.ledger.get_balance()
     free = engine.unallocated_treasury()
+    owed = engine.ledger.owed_to_founder()
     if as_json:
         _emit_json({
             "balance": balance,
             "unallocated": free,
+            "owed_to_founder": owed,
             "projects": rows,
         })
         return
@@ -285,6 +329,7 @@ def budgets(
         f"Company balance: €{balance:.2f}  |  "
         f"unallocated: €{free:.2f}  |  "
         f"earmarked: €{balance - free:.2f}"
+        + (f"  |  owed to the founder: €{owed:.2f}" if owed else "")
     )
 
 

@@ -270,13 +270,14 @@ def test_effect_actions_cover_both_pr4_action_types():
     from kompany.core.outward_lane import ACTION_OUTWARD_PARK
     from kompany.core.tool_actions import ACTION_TOOL_EXECUTE
     from kompany.core.bare_project import ACTION_PROJECT_CREATE
+    from kompany.core.paid_expense import ACTION_PAID_EXPENSE
 
     # ADR-0008 added the parked-outward-action effect alongside the rest;
-    # #142 added the ledger-only project creation.
+    # #142 added the ledger-only project creation, #183 the paid expense.
     assert HARNESS_EFFECT_ACTIONS == {
         ACTION_ENVELOPE_TOPUP, ACTION_BUDGET_INCREASE, ACTION_SELF_UPDATE,
         ACTION_CHANNEL_POST, ACTION_OUTWARD_PARK, ACTION_TOOL_EXECUTE,
-        ACTION_CSUITE_REVIEW, ACTION_PROJECT_CREATE,
+        ACTION_CSUITE_REVIEW, ACTION_PROJECT_CREATE, ACTION_PAID_EXPENSE,
     }
 
 

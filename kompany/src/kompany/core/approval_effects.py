@@ -43,6 +43,11 @@ from kompany.core.harness_execution.executor import (
     ACTION_BUDGET_INCREASE,
     ACTION_ENVELOPE_TOPUP,
 )
+from kompany.core.paid_expense import (
+    ACTION_PAID_EXPENSE,
+    approve_paid_expense,
+    reject_paid_expense,
+)
 from kompany.core.self_update.effects import (
     ACTION_SELF_UPDATE,
     approve_self_update,
@@ -66,6 +71,7 @@ HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
         ACTION_TOOL_EXECUTE,
         ACTION_CSUITE_REVIEW,
         ACTION_PROJECT_CREATE,
+        ACTION_PAID_EXPENSE,
     }
 )
 
@@ -102,6 +108,9 @@ def apply_post_approve_effect(
     if request.action_type == ACTION_PROJECT_CREATE:
         # Issue #142: the founder's yes creates the ledger-only project.
         return approve_project_create(engine, request)
+    if request.action_type == ACTION_PAID_EXPENSE:
+        # Issue #183: the founder's yes books money that is already gone.
+        return approve_paid_expense(engine, request)
     return {"status": "no_effect"}
 
 
@@ -122,6 +131,8 @@ def apply_post_reject_effect(
         return reject_csuite_review(engine, request)
     if request.action_type == ACTION_PROJECT_CREATE:
         return reject_project_create(engine, request)
+    if request.action_type == ACTION_PAID_EXPENSE:
+        return reject_paid_expense(engine, request)
     payload = request.payload or {}
     task_id = payload.get("task_id")
     if request.action_type == ACTION_ENVELOPE_TOPUP:
