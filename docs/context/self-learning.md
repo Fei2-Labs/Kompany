@@ -1,9 +1,9 @@
 # Self-Learning & Knowledge
 
 ## self-learning architecture
-Reuse keel-volvo's design patterns (episode logging, reflection, crystallization, distillation) but adapt to Kompany's multi-agent + SQLite architecture.
+Reuse Keel's design patterns (episode logging, reflection, crystallization, distillation) but adapt to Kompany's multi-agent + SQLite architecture.
 
-**Meaning:** Do not copy keel-volvo code directly. Reuse its Observe → Reflect → Distill → Govern philosophy and adapt the storage to the existing agent_memories table and ProjectRunner callbacks.
+**Meaning:** Do not copy Keel code directly. Reuse its Observe → Reflect → Distill → Govern philosophy and adapt the storage to the existing agent_memories table and ProjectRunner callbacks.
 
 **Implication:** Episode logging and reflection should land first (low risk). Crystallization and distillation come later once the system is stable. CoS should own the retrospective process.
 
@@ -31,7 +31,7 @@ Agent domain knowledge is acquired dynamically through three channels, never by 
 ## skill crystallization
 The system automatically generates reusable skills and SOPs from repeated patterns and past mistakes.
 
-**Meaning:** When self-learning detects that the team has solved a similar problem multiple times, or that a mistake keeps recurring, CoS triggers crystallization: the pattern is extracted into a reusable skill or SOP document (similar to keel-volvo's crystallize process). These skills become part of the team's operational playbook — agents reference them in future tasks to avoid repeating errors and to apply proven approaches.
+**Meaning:** When self-learning detects that the team has solved a similar problem multiple times, or that a mistake keeps recurring, CoS triggers crystallization: the pattern is extracted into a reusable skill or SOP document (similar to Keel's crystallize process). These skills become part of the team's operational playbook — agents reference them in future tasks to avoid repeating errors and to apply proven approaches.
 
 **Implication:** The system writes its own best practices over time. Skills are living documents that evolve through the self-learning loop, not static templates.
 
