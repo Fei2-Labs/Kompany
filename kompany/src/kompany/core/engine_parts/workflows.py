@@ -89,6 +89,7 @@ class WorkflowsMixin:
         force_auto: frozenset[str] | set[str] | None = None,
         resumed_from: str | None = None,
         dry_run: bool = False,
+        trigger: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run a workflow end to end and return a JSON-able result.
 
@@ -104,7 +105,13 @@ class WorkflowsMixin:
         (``workflow.cost_preview``); the LEDGER rows land per step via the
         agents' own LLM calls; the outcome is audited as
         ``workflow.completed`` / ``workflow.failed``.
+
+        ``trigger`` says what started the run when it was not a person, e.g.
+        ``{"type": "schedule", "schedule_id": ..., "occurrence": ...}`` from
+        the ticker (issue #164). It is copied into every ``workflow.*`` audit
+        row, the result and the approval card, so a resumed run keeps it.
         """
+        trig = {"trigger": dict(trigger)} if trigger else {}
         plugin = workflows_registry.plugin_for(workflow_id)
         runner = workflows_registry.get(
             workflow_id,
@@ -124,6 +131,7 @@ class WorkflowsMixin:
                     "workflow_id": workflow_id,
                     "estimated_cost_usd": estimate.total_usd,
                     "inputs": sorted(initial_inputs),
+                    **trig,
                 },
                 directive_id=directive_id,
                 project_id=project_id,
@@ -156,20 +164,20 @@ class WorkflowsMixin:
                 card = self._file_workflow_step_gate(
                     runner, paused.step_id, workflow_id=workflow_id, run_id=run_id,
                     inputs=initial_inputs, outputs=result.outputs, project_id=project_id,
-                    directive_id=directive_id,
+                    directive_id=directive_id, trigger=trigger,
                 )
                 self.audit.record(
                     "workflow.paused",
                     f"Workflow {workflow_id} paused at {paused.step_id} for founder approval",
                     detail={"workflow_id": workflow_id, "step_id": paused.step_id,
-                            "approval_id": card.id, "resumed_from": resumed_from},
+                            "approval_id": card.id, "resumed_from": resumed_from, **trig},
                     directive_id=directive_id, project_id=project_id,
                 )
                 return {
                     "workflow_id": workflow_id, "run_id": run_id, "project_id": project_id,
                     "ok": False, "status": "paused", "paused_at": paused.step_id,
                     "approval_id": card.id, "estimated_cost_usd": estimate.total_usd,
-                    "total_cost_usd": result.total_cost_usd,
+                    "total_cost_usd": result.total_cost_usd, **trig,
                     "steps": [{"step_id": s.step_id, "output": s.output, "cost_usd": s.cost_usd,
                                "error": s.error} for s in result.steps if s.step_id != paused.step_id],
                 }
@@ -183,6 +191,7 @@ class WorkflowsMixin:
                     "total_cost_usd": result.total_cost_usd,
                     "failed_step": failed[0].step_id if failed else None,
                     "error": failed[0].error if failed else None,
+                    **trig,
                 },
                 directive_id=directive_id,
                 project_id=project_id,
@@ -194,6 +203,7 @@ class WorkflowsMixin:
             "ok": result.ok,
             "status": "completed" if result.ok else "failed",
             "resumed_from": resumed_from,
+            **trig,
             "estimated_cost_usd": estimate.total_usd,
             "total_cost_usd": result.total_cost_usd,
             "steps": [
@@ -214,7 +224,7 @@ class WorkflowsMixin:
     def _file_workflow_step_gate(
         self, runner: Any, step_id: str, *, workflow_id: str, run_id: str,
         inputs: dict[str, Any], outputs: dict[str, Any], project_id: str | None,
-        directive_id: str | None,
+        directive_id: str | None, trigger: Mapping[str, Any] | None = None,
     ) -> ApprovalRequest:
         step = next(s for s in runner.steps if s["id"] == step_id)
         from kompany.core.step_executor import _format, _scope
@@ -234,6 +244,7 @@ class WorkflowsMixin:
                 "prompt_preview": preview,
                 "remaining_steps": [s["id"] for s in runner.steps][
                     [s["id"] for s in runner.steps].index(step_id):],
+                **({"trigger": dict(trigger)} if trigger else {}),
             },
             directive_id=directive_id, project_id=project_id,
             requested_by=step["agent_role"], severity="high",
@@ -246,12 +257,20 @@ class WorkflowsMixin:
         if payload.get("effect_applied"):
             return {"status": "already_applied"}
         step_id = str(payload.get("step_id") or "")
-        result = self.run_workflow(
-            str(payload.get("workflow_id")), payload.get("inputs") or {},
-            project_id=payload.get("project_id"), directive_id=payload.get("directive_id"),
-            start_at=step_id, prior_outputs=payload.get("prior_outputs") or {},
-            force_auto={step_id}, resumed_from=request.id,
-        )
+        trigger = payload.get("trigger") or None
+        from kompany.core.scheduled_workflows import resumed_run_claim
+
+        # A scheduled run keeps its schedule claimed while it resumes, so
+        # the next occurrence cannot start beside it (issue #164).
+        with resumed_run_claim(self, trigger) as claim:
+            result = self.run_workflow(
+                str(payload.get("workflow_id")), payload.get("inputs") or {},
+                project_id=payload.get("project_id"), directive_id=payload.get("directive_id"),
+                start_at=step_id, prior_outputs=payload.get("prior_outputs") or {},
+                force_auto={step_id}, resumed_from=request.id,
+                trigger=trigger,
+            )
+            claim["result"] = result
         self.approvals.update_payload(request.id, {
             "effect_applied": True, "resumed_run_id": result.get("run_id"),
             "resume_status": result.get("status"),
