@@ -143,6 +143,8 @@ class FounderSurfacesMixin:
         """Store a credential. Login and chat settings need an allowed ``actor``."""
         self._check_protected_setting(name, actor, "set")
         entry = self.credentials.set(name, value)
+        if name == "web_dashboard_token" and value:
+            self.remember_dashboard_token()
         # Always apply live — this is an explicit, user-initiated write
         # (API/CLI/UI), so it must take effect immediately even when the
         # field was already populated from an env var or config.yaml at

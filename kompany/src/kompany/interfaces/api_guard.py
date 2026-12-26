@@ -325,7 +325,8 @@ def assert_bind_allowed(host: str, settings: Any = None) -> None:
     if outside and not token and not open_ok:
         raise SystemExit(
             f"Refusing to start: KOMPANY_ALLOWED_HOSTS names {', '.join(outside)} but no dashboard "
-            "token is set. Set WEB_DASHBOARD_TOKEN (or web_dashboard_token in config.yaml); behind "
+            "token is set. Set WEB_DASHBOARD_TOKEN, web_dashboard_token in config.yaml, or keep it in the "
+            "vault with `kompany credential-set web_dashboard_token`; behind "
             "any proxy a token is needed. Set KOMPANY_ALLOW_OPEN_BIND=1 only if the proxy itself "
             "checks who calls."
         )

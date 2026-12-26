@@ -27,6 +27,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+
+def effective_settings(config_path: str | None = None):
+    """Settings with the dashboard token from the vault, for the start checks."""
+    from kompany.core.effective_settings import load_effective_settings
+
+    return load_effective_settings(config_path)
+
 def write_ready_file(path: Path, port: int) -> None:
     """Drop a tiny signal file the host shell can stat instead of poll.
 
@@ -68,11 +75,11 @@ def run_server(
 
     import uvicorn
 
-    from kompany.config.settings import KompanySettings
     from kompany.interfaces.api_guard import assert_bind_allowed
 
-    # Never expose an unauthenticated API beyond loopback by accident.
-    assert_bind_allowed(host, KompanySettings.load(None))
+    # Never expose an unauthenticated API beyond loopback by accident. A
+    # token kept in the vault counts like one in the environment or YAML.
+    assert_bind_allowed(host, effective_settings())
     # Let the access guard default its Host allowlist to the bound address
     # (#45); explicit KOMPANY_ALLOWED_HOSTS still wins.
     os.environ.setdefault("KOMPANY_BIND_HOST", host)

@@ -198,15 +198,6 @@ class KompanyEngine(
         self.episodes = Episodes(self.db)
         self.health_events = HealthEvents(self.db)
         self.approvals = ApprovalRequests(self.db)
-        if getattr(self.settings, "web_dashboard_token", ""):
-            # Remember that a login exists, so losing the token later does
-            # not turn local approval without login back on.
-            self.db.execute(
-                """INSERT INTO company_config (key, value, updated_at)
-                   VALUES ('dashboard_token_seen', '1', datetime('now'))
-                   ON CONFLICT(key) DO NOTHING"""
-            )
-            self.db.commit()
         try:
             # Packets approved before the run-once claim existed get their
             # claim from the audit or project rows (core/executed_approvals.py).
@@ -266,6 +257,10 @@ class KompanyEngine(
         )
         self.credential_broker = CredentialBrokerClient(broker_backend)
         self._apply_vault_credentials()
+        if getattr(self.settings, "web_dashboard_token", ""):
+            # Remember that a login exists (also one kept in the vault), so
+            # losing the token later does not turn local approval back on.
+            self.remember_dashboard_token()
         self.tool_authorization = ToolAuthorizationStore(self.db)
         self.outward_policies = OutwardActionPolicyStore(self.db)
         self.templates = Templates(
