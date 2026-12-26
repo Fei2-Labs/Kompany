@@ -176,25 +176,22 @@ class GovernanceMixin:
     def _runway_snapshot(self) -> dict[str, Any] | None:
         """Build the dict the watchdog's runway scanner consumes.
 
-        Returns ``None`` when no agreed/founder deadline is set, when the
-        ledger or targets table is unreachable, or when burn rate hasn't
-        produced enough signal yet. The watchdog treats ``None`` as
-        "skip this tick"; it never raises.
+        Targets, balance and burn rate are read in one database snapshot,
+        so a write from the tick thread cannot pair an old balance with a
+        new rate. When no deadline is set the dict carries
+        ``deadline=None``, which closes an open alert. ``None`` means the
+        numbers could not be read; the watchdog then skips this tick and
+        leaves open alerts alone. It never raises.
         """
         try:
-            targets = self.get_targets()
-        except Exception:  # noqa: BLE001
+            with self.db.read_snapshot():
+                targets = self.get_targets()
+                if not targets.deadline:
+                    return {"cash": 0.0, "burn_rate": 0.0, "deadline": None}
+                cash = self.ledger.get_balance()
+                burn_rate = self.ledger.recent_burn_rate(window_hours=24)
+        except Exception:  # noqa: BLE001 — unknown numbers must not open or close an alert
             return None
-        if not targets.deadline:
-            return None
-        try:
-            cash = self.ledger.get_balance()
-        except Exception:  # noqa: BLE001
-            cash = 0.0
-        try:
-            burn_rate = self.ledger.recent_burn_rate(window_hours=24)
-        except Exception:  # noqa: BLE001
-            burn_rate = 0.0
         return {
             "cash": float(cash),
             "burn_rate": float(burn_rate),

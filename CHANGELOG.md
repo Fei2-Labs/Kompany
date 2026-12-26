@@ -4,6 +4,9 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **The runway alert projects recurring cost only, and closes by itself.** The burn rate counts AI cost and the current subscription fee; a one-off expense no longer reads as a daily cost, and two monthly fees booked within 30 days count as one. Balance, rate and deadline are read together. An open alert is resolved when the projection fits the cash again or the deadline changes or is cleared (#192).
+
 ## [0.1.38] - 2026-12-26
 
 ### Added

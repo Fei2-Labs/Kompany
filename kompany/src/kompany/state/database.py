@@ -123,6 +123,26 @@ class Database:
         with self._lock:
             yield
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Run several reads against one state of the database.
+
+        Holds the lock, so no thread of this process writes in between, and
+        one read transaction, so no other process does either. Inside an
+        open transaction the reads already share its view, so that
+        transaction is left as it is.
+        """
+        with self._lock:
+            conn = self.conn
+            if conn.in_transaction:
+                yield
+                return
+            conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                conn.commit()
+
     def commit(self) -> None:
         with self._lock:
             self.conn.commit()
