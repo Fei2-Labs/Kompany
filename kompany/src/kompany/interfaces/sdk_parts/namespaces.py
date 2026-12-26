@@ -272,11 +272,16 @@ class _ApprovalsNamespace:
         self,
         approval_id: str,
         comment: str | None = None,
-        approved_by: str = "master",
+        approved_by: str | None = None,
     ) -> dict[str, Any] | None:
+        """Approve as the SDK entrance. ``approved_by`` is kept for old
+        callers and ignored: a name passed by the caller proves nothing."""
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        del approved_by
         return self._engine.approve_request(
             approval_id,
-            approved_by=approved_by,
+            actor=_sdk_actor(),
             comment_body=comment,
         )
 
@@ -285,11 +290,15 @@ class _ApprovalsNamespace:
         approval_id: str,
         reason: str = "",
         comment: str | None = None,
-        rejected_by: str = "master",
+        rejected_by: str | None = None,
     ) -> dict[str, Any] | None:
+        """Reject as the SDK entrance; ``rejected_by`` is ignored like above."""
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        del rejected_by
         return self._engine.reject_request(
             approval_id,
-            rejected_by=rejected_by,
+            actor=_sdk_actor(),
             reason=reason or None,
             comment_body=comment,
         )

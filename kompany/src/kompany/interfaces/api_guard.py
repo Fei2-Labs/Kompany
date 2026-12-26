@@ -148,6 +148,29 @@ def dashboard_token_ok(request: Request) -> bool:
     return not expected or _supplied_ok(request, expected)
 
 
+def request_actor(request: Request) -> Any:
+    """The entrance an HTTP request came through, said truthfully.
+
+    ``dashboard`` only for the login cookie with no token in the request;
+    anything carrying a Bearer header or ``?token=`` is ``api``, also when a
+    cookie comes along. The engine decides what each entrance may do.
+    """
+    from kompany.core.approval_identity import API, DASHBOARD, Actor
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_valid
+
+    settings = _settings()
+    expected = _configured_token(settings)
+    if not expected:
+        return Actor(API)
+    if request.headers.get("authorization") or request.query_params.get("token"):
+        return Actor(API)
+    session = request.cookies.get("kompany_dashboard_session", "")
+    ttl = getattr(settings, "dashboard_session_ttl_seconds", 30 * 24 * 60 * 60)
+    if session and _dashboard_session_valid(expected, session, ttl):
+        return Actor(DASHBOARD)
+    return Actor(API)
+
+
 def _wants_html(request: Request) -> bool:
     return request.method == "GET" and "text/html" in (request.headers.get("accept") or "")
 
@@ -215,4 +238,7 @@ def assert_bind_allowed(host: str, settings: Any = None) -> None:
     )
 
 
-__all__ = ["ApiAccessGuard", "assert_bind_allowed", "dashboard_token_ok", "is_loopback_host", "origin_allowed"]
+__all__ = [
+    "ApiAccessGuard", "assert_bind_allowed", "dashboard_token_ok", "is_loopback_host", "origin_allowed",
+    "request_actor",
+]

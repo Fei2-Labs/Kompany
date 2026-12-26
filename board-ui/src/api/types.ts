@@ -80,6 +80,8 @@ export interface ApprovalRequest {
   project_id: string | null;
   requested_by: string | null;
   resolved_by: string | null;
+  /** How the engine names who resolved the card (e.g. a delegate for the founder). */
+  resolved_by_label?: string | null;
   resolution_reason: string | null;
   created_at: string;
   resolved_at: string | null;

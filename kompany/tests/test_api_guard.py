@@ -30,7 +30,7 @@ class _FakeEngine:
     def process_directive(self, text, **kw):
         return {"ok": True}
 
-    def handle_remote_command(self, req):
+    def handle_remote_command(self, req, *, actor):
         return {"status": "denied", "message": "engine-level auth"}
 
 

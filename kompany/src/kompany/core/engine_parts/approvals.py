@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from kompany.core.approval_identity import resolver_label
 from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
 from kompany.state.models import ApprovalRequest
 from kompany.state.targets import CompanyTargets, TargetsBundle, get_bundle as get_targets_bundle, get_targets as get_company_targets, set_targets as set_company_targets
@@ -35,6 +36,7 @@ class ApprovalsMixin:
         for status in statuses:
             for request in self.approvals.list_by_status(status=status):
                 payload = request.model_dump(mode="json")
+                payload["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
                 payload["comment_count"] = len(
                     self.approvals.list_comments(request.id)
                 )
@@ -54,6 +56,7 @@ class ApprovalsMixin:
             for c in self.approvals.list_comments(request_id)
         ]
         result = request.model_dump(mode="json")
+        result["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
         result["thread"] = thread
         result["comments"] = comments
         return result
@@ -129,26 +132,82 @@ class ApprovalsMixin:
             ),
         }
 
+    def check_authority(
+        self,
+        actor,
+        action: str,
+        *,
+        request: ApprovalRequest | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Raise :class:`ApprovalRefused` (with an audit row) unless allowed.
+
+        The one place that decides what an entrance may do; interfaces only
+        say which entrance they are (``core/approval_identity.py``).
+        """
+        from kompany.core.approval_identity import ApprovalRefused, refusal, require_actor
+
+        actor = require_actor(actor)
+        reason = refusal(
+            actor,
+            action,
+            action_type=request.action_type if request is not None else None,
+            settings=self.settings,
+        )
+        if reason is None:
+            return
+        record = {"action": action, **actor.record(), "reason": reason}
+        if request is not None:
+            record.update(approval_id=request.id, action_type=request.action_type)
+        if detail:
+            record.update(detail)
+        self.audit.record(
+            "approval.refused",
+            f"Refused {action} from {actor.entrance}",
+            detail=record,
+            directive_id=request.directive_id if request is not None else None,
+            project_id=request.project_id if request is not None else None,
+        )
+        raise ApprovalRefused(reason)
+
     def approve_request(
         self,
         request_id: str,
-        approved_by: str = "master",
+        *,
+        actor,
         comment_body: str | None = None,
     ) -> dict | None:
-        """Approve a pending request."""
-        from kompany.core.paid_expense import require_founder
+        """Approve a pending request on behalf of ``actor`` (required).
 
-        require_founder(self.approvals.get(request_id), approved_by)
+        Refused entrances raise :class:`ApprovalRefused` and leave the card
+        as it was. The card records who approved it in ``resolved_by``; a
+        delegated approval also stores ``approval_identity`` in its payload.
+        """
+        from kompany.core.approval_identity import APPROVE, require_actor
+
+        actor = require_actor(actor)
+        existing = self.approvals.get(request_id)
+        if existing is None:
+            return None
+        self.check_authority(actor, APPROVE, request=existing)
         request = self.approvals.approve(
             request_id,
-            approved_by=approved_by,
+            approved_by=actor.recorded_as,
             comment_body=comment_body,
         )
+        if request is not None and existing.status.value != "approved" and actor.delegated:
+            request = self.approvals.update_payload(
+                request_id, {"approval_identity": actor.record()}
+            ) or request
         if request:
             self.audit.record(
                 "approval.approved",
                 "Approved pending request",
-                detail={"approval_id": request.id, "action_type": request.action_type},
+                detail={
+                    "approval_id": request.id,
+                    "action_type": request.action_type,
+                    **actor.record(),
+                },
                 directive_id=request.directive_id,
                 project_id=request.project_id,
             )
@@ -195,14 +254,18 @@ class ApprovalsMixin:
     def reject_request(
         self,
         request_id: str,
-        rejected_by: str = "master",
+        *,
+        actor,
         reason: str | None = None,
         comment_body: str | None = None,
     ) -> dict | None:
-        """Reject a pending request."""
+        """Reject a pending request. Any entrance may reject; ``actor`` is recorded."""
+        from kompany.core.approval_identity import require_actor
+
+        actor = require_actor(actor)
         request = self.approvals.reject(
             request_id,
-            rejected_by=rejected_by,
+            rejected_by=actor.recorded_as,
             reason=reason,
             comment_body=comment_body,
         )
@@ -214,6 +277,7 @@ class ApprovalsMixin:
                     "approval_id": request.id,
                     "action_type": request.action_type,
                     "reason": reason,
+                    **actor.record(),
                 },
                 directive_id=request.directive_id,
                 project_id=request.project_id,

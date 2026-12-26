@@ -41,6 +41,17 @@ from kompany.interfaces.api_guard import ApiAccessGuard  # noqa: E402
 
 app.add_middleware(ApiAccessGuard)
 
+
+from kompany.core.approval_identity import ApprovalRefused  # noqa: E402
+
+
+@app.exception_handler(ApprovalRefused)
+async def _approval_refused(_request, exc: ApprovalRefused):  # noqa: ANN001
+    """The engine refused this entrance: 403, the card stays as it was."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": f"refused: {exc}"}, status_code=403)
+
 # CORS (07-14 cloud-deploy): when the engine runs on a VPS, the
 # kompany-world UI and other browser clients need cross-origin access.
 # Opt-in via KOMPANY_CORS_ORIGINS (comma-separated). Default off —

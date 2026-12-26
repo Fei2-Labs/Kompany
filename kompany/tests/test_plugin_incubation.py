@@ -13,6 +13,7 @@ from kompany.core.artifact_evolution.tiers import ArtifactRejected
 from kompany.core.artifact_evolution.workspace import ArtifactWorkspace
 from kompany.core.engine import KompanyEngine
 from kompany.core.engine_parts import extensions as ext_ops
+from kompany.core.approval_identity import Actor
 
 MAIN = '''
 import json
@@ -58,7 +59,7 @@ def test_incubation_scaffolds_installs_and_runs_after_approval(engine, monkeypat
     assert manifest["origin"] == "incubated" and manifest["capabilities"]["paths"] == ["notes/"]
     # not runnable until the founder approves the activation card
     assert engine.extension_run("acme.counter", {"items": [1, 2]})["ok"] is False
-    engine.approve_request(row["extension"]["approval_id"])
+    engine.approve_request(row["extension"]["approval_id"], actor=Actor("dashboard"))
     out = engine.extension_run("acme.counter", {"items": [1, 2, 3], "x": "hi"})
     assert out["ok"] is True and out["result"] == {"count": 3, "echo": "hi"}
     assert (Path(engine.settings.data_dir) / "extensions/acme.counter/data/notes/last.json").is_file()
@@ -113,7 +114,7 @@ def test_incompatible_core_range_is_blocked_not_run(engine, monkeypatch):
     _llm(engine, monkeypatch, _plan(core_api=">=9.0"))
     row = engine.evolution_propose("plugin", "acme.future", "x")
     assert row["status"] == "applied" and row["extension"]["status"] == "blocked" and "core_api" in row["extension"]["block_reason"]
-    engine.approve_request(row["extension"]["approval_id"])
+    engine.approve_request(row["extension"]["approval_id"], actor=Actor("dashboard"))
     assert engine.extension_run("acme.future", {})["ok"] is False
 
 

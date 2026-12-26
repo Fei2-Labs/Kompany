@@ -138,12 +138,15 @@ def set_tool_policy(
 ):
     """Create or update a tool authorization policy."""
     engine = _get_engine(config)
+    from kompany.core.approval_identity import CLI, Actor
+
     payload = engine.set_tool_policy(
         agent_role,
         tool_name,
         allowed,
         reason=reason,
         requires_approval=requires_approval,
+        actor=Actor(CLI),
     )
     if as_json:
         _emit_json(payload)

@@ -11,6 +11,7 @@ import kompany.core.runner as runner_module
 from kompany.core.engine import KompanyEngine
 from kompany.core.harness import HarnessResult
 from kompany.state.models import Project, ProjectType, Task, TaskStatus
+from kompany.core.approval_identity import Actor
 
 
 class OverCapRunner:
@@ -69,7 +70,8 @@ def test_refused_increase_does_not_run_or_ask_again(setup, answer):
     project, (task,) = _project(engine)
     _ticks(engine, 1)
     assert runner.runs == 1
-    getattr(engine, answer)(_only_pending(engine).id, reason="no")
+    extra = {"actor": Actor("dashboard")} if answer == "reject_request" else {}
+    getattr(engine, answer)(_only_pending(engine).id, reason="no", **extra)
 
     _ticks(engine)
 
@@ -85,7 +87,7 @@ def test_retry_after_a_refusal_runs_the_task_again(setup):
     engine, runner = setup
     _, (task,) = _project(engine)
     _ticks(engine, 1)
-    engine.reject_request(_only_pending(engine).id)
+    engine.reject_request(_only_pending(engine).id, actor=Actor("dashboard"))
     engine.task_retry(task.id)
     _ticks(engine, 1)
     assert runner.runs == 2
@@ -95,7 +97,7 @@ def test_other_tasks_of_the_project_go_on(setup):
     engine, runner = setup
     _, (first, second) = _project(engine, titles=("First", "Second"))
     _ticks(engine, 1)
-    engine.reject_request(_only_pending(engine).id)
+    engine.reject_request(_only_pending(engine).id, actor=Actor("dashboard"))
     _ticks(engine, 1)
     assert runner.runs == 2
     assert _only_pending(engine).payload["task_id"] == second.id
@@ -118,7 +120,8 @@ def test_refused_topup_waits_for_funding(setup, answer):
     engine, runner = setup
     project, _ = _project(engine, funded=0.0)
     _ticks(engine, 1)
-    getattr(engine, answer)(_only_pending(engine).id)
+    extra = {"actor": Actor("dashboard")} if answer == "reject_request" else {}
+    getattr(engine, answer)(_only_pending(engine).id, **extra)
 
     _ticks(engine)
     assert engine.approvals.list_pending() == []
@@ -134,5 +137,5 @@ def test_a_finished_task_is_not_blocked_by_a_late_refusal(setup):
     _, (task,) = _project(engine)
     _ticks(engine, 1)
     engine.projects.update_task_status(task.id, TaskStatus.COMPLETED, result={"output": "x"})
-    engine.reject_request(_only_pending(engine).id)
+    engine.reject_request(_only_pending(engine).id, actor=Actor("dashboard"))
     assert engine.projects.get_task(task.id).status == TaskStatus.COMPLETED

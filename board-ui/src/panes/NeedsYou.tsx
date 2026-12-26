@@ -60,7 +60,8 @@ function ApprovalLookup({ id }: { id: string }) {
     const a = lookup.approval;
     const next = replacementOf(a.id, a.thread ?? []);
     const when = a.resolved_at ? ` on ${a.resolved_at.slice(0, 16).replace('T', ' ')}` : '';
-    const by = a.resolved_by ? ` by ${a.resolved_by}` : '';
+    const who = a.resolved_by_label ?? a.resolved_by;
+    const by = who ? ` by ${who}` : '';
     body = (
       <>
         Approval <b>{shortId(a.id)}</b> — “{a.summary}” — {STATUS_TEXT[a.status] ?? a.status}{by}{when}.

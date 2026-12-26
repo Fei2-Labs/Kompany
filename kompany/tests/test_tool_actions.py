@@ -22,6 +22,7 @@ from kompany.plugins.contract import (
     SideEffect,
     Tool,
 )
+from kompany.core.approval_identity import Actor
 
 # ---------------------------------------------------------------------------
 # Fakes
@@ -181,7 +182,7 @@ def test_propose_approve_executes_with_credentials_and_audit(engine):
     assert card["payload"]["reason"] == "outreach"
     assert _SendTool.calls == []  # proposed, NOT executed
 
-    res = engine.approve_request(card["id"], approved_by="master")
+    res = engine.approve_request(card["id"], actor=Actor("dashboard"))
     assert res["tool_result"]["ok"] is True
     assert "key:k123" in res["tool_result"]["detail"]
     assert _SendTool.calls == ["hello"]
@@ -194,7 +195,7 @@ def test_propose_approve_executes_with_credentials_and_audit(engine):
     # Idempotent re-approve: stamp guards a second execution.
     stored = engine.approvals.get(card["id"])
     assert stored.payload["effect_applied"] is True
-    res2 = engine.approve_request(card["id"], approved_by="master")
+    res2 = engine.approve_request(card["id"], actor=Actor("dashboard"))
     assert res2["effect"]["status"] == "already_applied"
     assert _SendTool.calls == ["hello"]  # still exactly once
 
@@ -205,7 +206,7 @@ def test_propose_auto_approves_when_policy_allows_no_approval(engine):
     ``propose_action`` files the card AND executes it inline through
     the exact same approve pipeline, still fully audited."""
     engine.credentials.set("custom_api_key", "k123")
-    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False)
+    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False, actor=Actor("dashboard"))
 
     card = engine.propose_action(
         "test.send",
@@ -224,7 +225,7 @@ def test_propose_auto_approves_when_policy_allows_no_approval(engine):
 
 
 def test_propose_stays_pending_when_policy_requires_approval(engine):
-    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=True)
+    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=True, actor=Actor("dashboard"))
 
     card = engine.propose_action(
         "test.send", {"text": "hi"}, summary="Send", requested_by="linkedin_growth"
@@ -245,7 +246,7 @@ def test_propose_stays_pending_with_no_policy(engine):
 def test_propose_never_auto_approves_paid_tool_even_with_policy(engine):
     """PAID hard gate: an auto-approve policy CANNOT unlock a SPEND
     tool — same invariant as ``AutonomyGate.check_tool``."""
-    engine.set_tool_policy("linkedin_growth", "test.pay", allowed=True, requires_approval=False)
+    engine.set_tool_policy("linkedin_growth", "test.pay", allowed=True, requires_approval=False, actor=Actor("dashboard"))
 
     card = engine.propose_action(
         "test.pay", {"text": "buy"}, summary="Pay", requested_by="linkedin_growth"
@@ -257,7 +258,7 @@ def test_propose_never_auto_approves_paid_tool_even_with_policy(engine):
 def test_reject_never_executes(engine):
     engine.credentials.set("custom_api_key", "k123")
     card = engine.propose_action("test.send", {"text": "no"}, summary="Send")
-    engine.reject_request(card["id"], reason="not now")
+    engine.reject_request(card["id"], reason="not now", actor=Actor("dashboard"))
     assert _SendTool.calls == []
     types = [e["event_type"] for e in engine.audit.recent(50)]
     assert "tool_action.rejected" in types
@@ -267,7 +268,7 @@ def test_reject_never_executes(engine):
 def test_paid_tool_books_ledger_expense_on_approved_execution(engine):
     card = engine.propose_action("test.pay", {"text": "buy"}, summary="Pay")
     assert card["payload"]["estimated_cost_usd"] == 5.0
-    res = engine.approve_request(card["id"])
+    res = engine.approve_request(card["id"], actor=Actor("dashboard"))
     assert res["tool_result"]["spent_usd"] == 5.0
     totals = engine.ledger.get_totals()
     assert totals.get("tool_cost") == -5.0
@@ -277,7 +278,7 @@ def test_missing_credentials_fail_on_card_not_crash(engine):
     # No api_key in the vault → execution reports the error on the card,
     # no stamp → fixing credentials and re-approving retries.
     card = engine.propose_action("test.send", {"text": "hi"}, summary="Send")
-    res = engine.approve_request(card["id"])
+    res = engine.approve_request(card["id"], actor=Actor("dashboard"))
     assert res["tool_result"]["ok"] is False
     assert "missing credential" in res["tool_result"]["detail"]
     stored = engine.approvals.get(card["id"])
@@ -295,7 +296,7 @@ def test_structured_failure_status_does_not_stamp_effect(engine, status):
     )
     try:
         card = engine.propose_action("test.send", {"text": "hi"}, summary="Send")
-        result = engine.approve_request(card["id"])
+        result = engine.approve_request(card["id"], actor=Actor("dashboard"))
     finally:
         _SendTool.execute = original_execute
 
@@ -312,8 +313,8 @@ def test_structured_confirmed_status_stamps_effect_once(engine):
     )
     try:
         card = engine.propose_action("test.send", {"text": "hi"}, summary="Send")
-        first = engine.approve_request(card["id"])
-        second = engine.approve_request(card["id"])
+        first = engine.approve_request(card["id"], actor=Actor("dashboard"))
+        second = engine.approve_request(card["id"], actor=Actor("dashboard"))
     finally:
         _SendTool.execute = original_execute
 
@@ -369,7 +370,7 @@ def test_cycle_proposal_uses_explicit_auto_approve_policy(engine):
         "linkedin_growth",
         "test.send",
         allowed=True,
-        requires_approval=False,
+        requires_approval=False, actor=Actor("dashboard"),
     )
 
     card = engine.propose_action(

@@ -17,6 +17,7 @@ from kompany.core.approval_judgment import judgment_confirms_auto_approve
 from kompany.core.engine import KompanyEngine
 from kompany.core.judgment import Judgment, JudgmentProvider
 from kompany.plugins.contract import AutonomyTier, CostEstimate, Integration, SideEffect, Tool
+from kompany.core.approval_identity import Actor
 
 
 class _In(BaseModel):
@@ -134,7 +135,7 @@ def test_borderline_values_do_not_trip_the_threshold():
 
 def test_auto_approve_unaffected_with_no_provider_installed(engine):
     """The default state of every install: wiring is inert."""
-    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False)
+    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False, actor=Actor("dashboard"))
 
     card = engine.propose_action(
         "test.send", {"text": "auto"}, summary="Send", requested_by="linkedin_growth"
@@ -145,7 +146,7 @@ def test_auto_approve_unaffected_with_no_provider_installed(engine):
 
 
 def test_judgment_can_turn_an_eligible_policy_into_a_hold(engine):
-    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False)
+    engine.set_tool_policy("linkedin_growth", "test.send", allowed=True, requires_approval=False, actor=Actor("dashboard"))
     engine.judgment_provider = _FixedProvider(value=0.9, confidence=0.9)
 
     card = engine.propose_action(
@@ -176,7 +177,7 @@ def test_providers_are_discovered_once_at_boot_not_per_decision(engine):
     loader_mod.registered = _counting
     try:
         engine.set_tool_policy(
-            "linkedin_growth", "test.send", allowed=True, requires_approval=False
+            "linkedin_growth", "test.send", allowed=True, requires_approval=False, actor=Actor("dashboard")
         )
         for i in range(3):
             engine.propose_action(

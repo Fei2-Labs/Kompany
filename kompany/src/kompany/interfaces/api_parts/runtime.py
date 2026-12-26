@@ -139,8 +139,10 @@ def list_tool_policies(agent_role: str | None = None) -> list[dict[str, Any]]:
 
 
 @router.post("/tools/policies")
-def set_tool_policy(req: ToolPolicyRequest) -> dict[str, Any]:
+def set_tool_policy(req: ToolPolicyRequest, request: Request) -> dict[str, Any]:
     """Create or update a tool authorization policy."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     return engine.set_tool_policy(
         req.agent_role,
@@ -148,6 +150,7 @@ def set_tool_policy(req: ToolPolicyRequest) -> dict[str, Any]:
         req.allowed,
         reason=req.reason,
         requires_approval=req.requires_approval,
+        actor=request_actor(request),
     )
 
 

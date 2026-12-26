@@ -46,6 +46,7 @@ from kompany.state.projects import Projects
 from kompany.state.remote_replay import RemoteReplayStore
 from kompany.state.runtime import RuntimeStateStore
 from kompany.state.tool_authorization import ToolAuthorizationStore
+from kompany.core.approval_identity import Actor
 
 
 class _TestSettings:
@@ -323,7 +324,7 @@ def test_episode_payload_carries_approval_events(tmp_path):
         if r.predecessor_id == a.id
     ]
     assert len(successors) == 1
-    engine.approve_request(successors[0].id, comment_body="green light")
+    engine.approve_request(successors[0].id, comment_body="green light", actor=Actor("dashboard"))
 
     # Materialize the episode.
     payload = engine.episodes.materialize("proj-x")

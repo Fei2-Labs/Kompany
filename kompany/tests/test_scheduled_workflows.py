@@ -27,6 +27,7 @@ from kompany.core.scheduled_workflows import (
 from kompany.core.ticker import Ticker
 from kompany.state.daemon_ticks import DaemonTickStore
 from kompany.state.database import Database
+from kompany.core.approval_identity import Actor
 
 STHLM = ZoneInfo("Europe/Stockholm")
 KNOWN = {
@@ -666,7 +667,7 @@ def test_real_engine_run_records_trigger_and_keeps_the_approval_gate(monkeypatch
     assert successor.id != card.id and successor.payload["trigger"] == trigger
     assert sched.tick(at(21, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
     # Approving resumes the run; it pauses again at the next gate, new card.
-    eng.approve_request(successor.id)
+    eng.approve_request(successor.id, actor=Actor("dashboard"))
     gate2 = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
     assert gate2.payload["step_id"] == "publish" and gate2.payload["trigger"] == trigger
     assert sched.tick(at(22, 6, 2))[0].startswith("scheduled_workflow_skipped_overlap:")
@@ -689,7 +690,7 @@ def test_real_engine_run_records_trigger_and_keeps_the_approval_gate(monkeypatch
         return agent
 
     eng.registry.get = get
-    eng.approve_request(gate2.id)
+    eng.approve_request(gate2.id, actor=Actor("dashboard"))
     assert during["row"] == "running"
     assert during["actions"][0].startswith("scheduled_workflow_skipped_overlap:gated-daily:")
     first = rows(eng)[0]
@@ -1034,7 +1035,7 @@ def test_workflow_requiring_today_runs_from_a_schedule_and_resume_keeps_the_date
     card = next(r for r in eng.approvals.list_pending() if r.action_type == "workflow_step")
     assert card.payload["inputs"]["today"] == "2026-12-19"
     # Approved days later: the resumed run keeps the occurrence's date.
-    eng.approve_request(card.id)
+    eng.approve_request(card.id, actor=Actor("dashboard"))
     assert plugin.seen == ["2026-12-19", "2026-12-19"]
     assert rows(eng)[0]["status"] == "completed"
 

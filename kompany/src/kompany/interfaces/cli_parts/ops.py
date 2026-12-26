@@ -32,6 +32,12 @@ target_app = typer.Typer(
 app.add_typer(target_app, name="target")
 
 
+
+def _cli_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @target_app.command("show")
 def target_show(
     config: str = typer.Option(None, "--config", "-c"),
@@ -381,8 +387,8 @@ def release_delivery(
     """Release a delivery package after delivery_approval is approved."""
     engine = _get_engine(config)
     try:
-        result = engine.release_delivery(approval_id)
-    except ValueError as exc:
+        result = engine.release_delivery(approval_id, actor=_cli_actor())
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:
@@ -408,8 +414,8 @@ def execute_packet(
     engine = _get_engine(config)
     try:
         with console.status("[bold]Executing approved decision packet..."):
-            result = engine.execute_decision_packet(approval_id)
-    except ValueError as exc:
+            result = engine.execute_decision_packet(approval_id, actor=_cli_actor())
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:

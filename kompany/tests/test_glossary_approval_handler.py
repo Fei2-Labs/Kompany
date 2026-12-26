@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from kompany.state.models import ApprovalRequest
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture
@@ -172,7 +173,7 @@ def _seed_glossary_review(engine, project_id: str = "p1") -> tuple[str, str]:
 def test_approve_glossary_review_closes_health_event(engine) -> None:
     approval_id, event_id = _seed_glossary_review(engine)
 
-    result = engine.approve_request(approval_id, approved_by="founder")
+    result = engine.approve_request(approval_id, actor=Actor("dashboard"))
     assert result is not None
     assert result["status"] == "approved"
 
@@ -198,7 +199,7 @@ def test_reject_glossary_review_dismisses_health_event(engine) -> None:
 
     result = engine.reject_request(
         approval_id,
-        rejected_by="founder",
+        actor=Actor("dashboard"),
         reason="false positive",
     )
     assert result is not None

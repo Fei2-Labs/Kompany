@@ -10,6 +10,7 @@ from kompany.core.engine import KompanyEngine
 from kompany.core.workflows_registry import WorkflowNotFound
 from kompany.plugins.contract import CostEstimate, ToolContext, Workflow
 from kompany.state.models import ApprovalRequest
+from kompany.core.approval_identity import Actor
 
 
 @dataclass
@@ -125,12 +126,12 @@ def test_plugin_effect_runs_on_approve_and_reject(engine):
     req = engine.approvals.create(
         ApprovalRequest(action_type="test_gate", summary="gate", payload={})
     )
-    out = engine.approve_request(req.id)
+    out = engine.approve_request(req.id, actor=Actor("dashboard"))
     assert out["effect"] == {"status": "plugin_approved", "id": req.id}
     req2 = engine.approvals.create(
         ApprovalRequest(action_type="test_gate", summary="gate", payload={})
     )
-    out2 = engine.reject_request(req2.id, reason="no")
+    out2 = engine.reject_request(req2.id, reason="no", actor=Actor("dashboard"))
     assert out2["effect"] == {"status": "plugin_rejected"}
 
 
@@ -142,7 +143,7 @@ def test_plugin_effect_exception_is_contained_and_audited(engine):
     req = engine.approvals.create(
         ApprovalRequest(action_type="boom_gate", summary="x", payload={})
     )
-    out = engine.approve_request(req.id)
+    out = engine.approve_request(req.id, actor=Actor("dashboard"))
     assert out["status"] == "approved"
     assert out["effect"]["status"] == "effect_failed"
     assert any(

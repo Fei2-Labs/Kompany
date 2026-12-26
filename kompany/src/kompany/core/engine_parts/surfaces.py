@@ -197,8 +197,28 @@ class FounderSurfacesMixin:
         allowed: bool,
         reason: str = "",
         requires_approval: bool = False,
+        *,
+        actor,
     ) -> dict:
-        """Create or update a tool authorization policy."""
+        """Create or update a tool authorization policy.
+
+        Tightening is open to every entrance. Loosening (allowing a tool, or
+        dropping its approval step) goes through the engine's approval check.
+        """
+        from kompany.core.approval_identity import POLICY_LOOSEN, require_actor
+
+        actor = require_actor(actor)
+        current = self.tool_authorization.get(agent_role, tool_name)
+        loosens = bool(allowed) and (
+            current is None
+            or not current.allowed
+            or (current.requires_approval and not requires_approval)
+        )
+        if loosens:
+            self.check_authority(
+                actor, POLICY_LOOSEN,
+                detail={"agent_role": agent_role, "tool_name": tool_name},
+            )
         policy = self.tool_authorization.set(
             agent_role=agent_role,
             tool_name=tool_name,
@@ -210,7 +230,7 @@ class FounderSurfacesMixin:
         self.audit.record(
             "tool_authorization.policy_updated",
             f"Tool policy updated for {agent_role}:{tool_name}",
-            detail=payload,
+            detail={**payload, "actor": actor.record(), "loosened": loosens},
             agent_role=agent_role,
         )
         return payload
@@ -552,8 +572,10 @@ class FounderSurfacesMixin:
             not manual_approval_only
             and self._auto_approve_eligible(tool, payload, requested_by)
         ):
+            from kompany.core.approval_identity import AUTO_APPROVE_POLICY, Actor
+
             auto = self.approve_request(
-                request.id, approved_by="auto_approve_policy"
+                request.id, actor=Actor(AUTO_APPROVE_POLICY)
             )
             if auto is not None:
                 return auto

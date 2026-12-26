@@ -226,7 +226,8 @@ class ProjectExecutionMixin:
     def execute_decision_packet(
         self,
         approval_id: str,
-        executor: str = "master",
+        *,
+        actor,
     ) -> dict:
         """Execute a user-approved decision-chain packet under governance.
 
@@ -236,6 +237,14 @@ class ProjectExecutionMixin:
                           → C-level review (cro/cfo/cos/ceo)
                           → delivery approval request (no auto-delivery)
         """
+        from kompany.core.approval_identity import EXECUTE_APPROVED, require_actor
+
+        actor = require_actor(actor)
+        self.check_authority(
+            actor, EXECUTE_APPROVED, request=self.approvals.get(approval_id),
+            detail={"approval_id": approval_id},
+        )
+        executor = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
                 return self._execute_decision_packet_inner(approval_id, executor)
@@ -352,13 +361,22 @@ class ProjectExecutionMixin:
     def release_delivery(
         self,
         approval_id: str,
-        released_by: str = "master",
+        *,
+        actor,
     ) -> dict:
         """Release outputs to the user once a delivery_approval is approved.
 
         Idempotent: a second call returns ``status="already_delivered"`` with
         no project mutation and no duplicate audit entry.
         """
+        from kompany.core.approval_identity import EXECUTE_APPROVED, require_actor
+
+        actor = require_actor(actor)
+        self.check_authority(
+            actor, EXECUTE_APPROVED, request=self.approvals.get(approval_id),
+            detail={"approval_id": approval_id},
+        )
+        released_by = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
                 return self._release_delivery_inner(approval_id, released_by)

@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 from kompany.core.engine import KompanyEngine
 from kompany.interfaces.mcp_dispatch import dispatch_tool
 from kompany.state.models import LedgerCategory, Project, ProjectType
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture
@@ -44,7 +45,7 @@ def test_request_books_nothing_and_shows_the_overdraw(engine):
 
 
 def test_company_paid_passes_envelope_and_balance(engine):
-    out = engine.approve_request(_file(engine, occurred_at="2026-01-02T10:00:00+01:00"))
+    out = engine.approve_request(_file(engine, occurred_at="2026-01-02T10:00:00+01:00"), actor=Actor("dashboard"))
     assert out["effect"]["status"] == "booked"
     assert engine.ledger.get_balance() == pytest.approx(-30.0)
     assert engine.project_budget("p1")["remaining"] == pytest.approx(-70.0)
@@ -54,7 +55,7 @@ def test_company_paid_passes_envelope_and_balance(engine):
 
 
 def test_founder_paid_books_expense_and_debt_but_no_income(engine):
-    engine.approve_request(_file(engine, paid_by_founder=True))
+    engine.approve_request(_file(engine, paid_by_founder=True), actor=Actor("dashboard"))
     assert engine.ledger.get_balance() == pytest.approx(50.0)
     assert engine.ledger.owed_to_founder() == pytest.approx(80.0)
     budget = engine.project_budget("p1")
@@ -78,11 +79,11 @@ def test_expense_and_debt_land_together_or_not_at_all(engine, monkeypatch):
 
     monkeypatch.setattr(engine.ledger, "record", fail_on_debt)
     with pytest.raises(RuntimeError):
-        engine.approve_request(aid)
+        engine.approve_request(aid, actor=Actor("dashboard"))
     assert len(_rows(engine)) == 1
     monkeypatch.undo()
     # Approving again books it.
-    assert engine.approve_request(aid)["effect"]["status"] == "booked"
+    assert engine.approve_request(aid, actor=Actor("dashboard"))["effect"]["status"] == "booked"
     assert len(_rows(engine)) == 3
 
 
@@ -90,8 +91,8 @@ def test_one_receipt_is_booked_once(engine):
     aid = _file(engine)
     with pytest.raises(ValueError, match="already asks"):
         _file(engine)
-    engine.approve_request(aid)
-    engine.approve_request(aid)
+    engine.approve_request(aid, actor=Actor("dashboard"))
+    engine.approve_request(aid, actor=Actor("dashboard"))
     assert len(_rows(engine)) == 2
     with pytest.raises(ValueError, match="already booked"):
         _file(engine)
@@ -100,8 +101,10 @@ def test_one_receipt_is_booked_once(engine):
 @pytest.mark.parametrize("approver", ["auto_approve_policy", "system"])
 def test_only_the_founder_can_approve(engine, approver):
     aid = _file(engine)
-    with pytest.raises(ValueError, match="Only the founder"):
-        engine.approve_request(aid, approved_by=approver)
+    from kompany.core.approval_identity import ApprovalRefused
+
+    with pytest.raises(ApprovalRefused):
+        engine.approve_request(aid, actor=Actor(approver))
     assert engine.approvals.get(aid).status.value == "pending"
     assert len(_rows(engine)) == 1
 
@@ -112,13 +115,13 @@ def test_only_the_founder_can_approve(engine, approver):
 def test_agents_cannot_approve_through_mcp(engine, tool):
     aid = _file(engine)
     out = dispatch_tool(engine, tool, {"approval_id": aid, "text": f"/approve {aid}"})
-    assert "Only the founder" in out["error"]
+    assert "error" in out or out.get("status") == "denied"
     assert engine.approvals.get(aid).status.value == "pending"
     assert len(_rows(engine)) == 1
 
 
 def test_reject_books_nothing(engine):
-    out = engine.reject_request(_file(engine), reason="wrong")
+    out = engine.reject_request(_file(engine), reason="wrong", actor=Actor("dashboard"))
     assert out["effect"] == {"status": "declined"}
     assert len(_rows(engine)) == 1
     assert len(_audit(engine, "ledger.paid_expense_rejected")) == 1
@@ -127,7 +130,7 @@ def test_reject_books_nothing(engine):
 def test_normal_spending_keeps_the_envelope_limit(engine):
     with pytest.raises(ValueError, match="Envelope overdraw"):
         engine.record_project_expense("p1", 10.01, "too much")
-    engine.approve_request(_file(engine, amount=5.0))
+    engine.approve_request(_file(engine, amount=5.0), actor=Actor("dashboard"))
     with pytest.raises(ValueError, match="Envelope overdraw"):
         engine.record_project_expense("p1", 5.01, "too much")
 

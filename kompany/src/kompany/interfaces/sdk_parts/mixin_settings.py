@@ -15,6 +15,12 @@ from .namespaces import (
 )
 
 
+
+def _sdk_actor():
+    from kompany.core.approval_identity import SDK, Actor
+
+    return Actor(SDK)
+
 class KompanySettingsOps:
     """Mixin: glossary, episodes, health, approvals, inbox, runtime, credentials,
     tool policies, memories, model source, founder profile/rules, workspaces,
@@ -375,6 +381,7 @@ class KompanySettingsOps:
             allowed,
             reason=reason,
             requires_approval=requires_approval,
+            actor=_sdk_actor(),
         )
 
     def authorize_tool(
@@ -429,12 +436,12 @@ class KompanySettingsOps:
         return self._engine.list_approvals()
 
     def approve(self, approval_id: str) -> dict[str, Any] | None:
-        """Approve a pending request."""
-        return self._engine.approve_request(approval_id)
+        """Approve a pending request as the SDK entrance (the engine decides)."""
+        return self._engine.approve_request(approval_id, actor=_sdk_actor())
 
     def reject(self, approval_id: str, reason: str = "") -> dict[str, Any] | None:
         """Reject a pending request."""
-        return self._engine.reject_request(approval_id, reason=reason)
+        return self._engine.reject_request(approval_id, actor=_sdk_actor(), reason=reason)
 
     def inbox(
         self,

@@ -12,6 +12,12 @@ from kompany.state.models import (
 from ._shared import IllegalApprovalTransition, _publish_inbox_updated
 
 
+def _require_resolver(name: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("an approval needs the name of who resolved it")
+    return name.strip()
+
+
 class _TransitionsMixin:
     """State-machine transition methods for :class:`ApprovalRequests`."""
 
@@ -29,33 +35,39 @@ class _TransitionsMixin:
     def approve(
         self,
         request_id: str,
-        approved_by: str = "master",
+        *,
+        approved_by: str,
         comment_body: str | None = None,
     ) -> ApprovalRequest | None:
+        """Mark a card approved. ``approved_by`` is required: no default identity."""
+        approved_by = _require_resolver(approved_by)
         result = self._resolve(request_id, ApprovalStatus.APPROVED, approved_by, None)
         if result is not None and comment_body:
             self.add_comment(
                 approval_id=request_id,
                 body=comment_body,
                 by_type="user",
-                by_id=approved_by if approved_by != "master" else None,
+                by_id=approved_by,
             )
         return result
 
     def reject(
         self,
         request_id: str,
-        rejected_by: str = "master",
+        *,
+        rejected_by: str,
         reason: str | None = None,
         comment_body: str | None = None,
     ) -> ApprovalRequest | None:
+        """Mark a card rejected. ``rejected_by`` is required: no default identity."""
+        rejected_by = _require_resolver(rejected_by)
         result = self._resolve(request_id, ApprovalStatus.REJECTED, rejected_by, reason)
         if result is not None and comment_body:
             self.add_comment(
                 approval_id=request_id,
                 body=comment_body,
                 by_type="user",
-                by_id=rejected_by if rejected_by != "master" else None,
+                by_id=rejected_by,
             )
         return result
 

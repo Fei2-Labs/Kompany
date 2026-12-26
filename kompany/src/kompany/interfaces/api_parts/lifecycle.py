@@ -39,11 +39,13 @@ class ExecutePacketRequest(BaseModel):
 
 
 @router.post("/decision-packet/execute")
-def execute_decision_packet(req: ExecutePacketRequest) -> dict[str, Any]:
+def execute_decision_packet(req: ExecutePacketRequest, request: Request) -> dict[str, Any]:
     """Execute an approved decision-chain packet under governance."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     try:
-        return engine.execute_decision_packet(req.approval_id)
+        return engine.execute_decision_packet(req.approval_id, actor=request_actor(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -53,11 +55,13 @@ class ReleaseDeliveryRequest(BaseModel):
 
 
 @router.post("/delivery/release")
-def release_delivery(req: ReleaseDeliveryRequest) -> dict[str, Any]:
+def release_delivery(req: ReleaseDeliveryRequest, request: Request) -> dict[str, Any]:
     """Release a delivery package after delivery_approval is approved."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     try:
-        return engine.release_delivery(req.approval_id)
+        return engine.release_delivery(req.approval_id, actor=request_actor(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

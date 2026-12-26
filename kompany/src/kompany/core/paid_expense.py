@@ -5,8 +5,9 @@ stops at the project envelope. Money that is already gone has to reach the
 ledger anyway, even when that takes the envelope or the balance below zero.
 
 ``request_paid_expense`` only files a card. The rows are written when the
-founder approves it, and ``require_founder`` keeps agents (MCP) and automatic
-approval away from that step.
+founder approves it; the engine's approval check
+(``core/approval_identity.py``) keeps agents and automatic approval away from
+that step.
 
 Paid privately by the founder: the expense is booked together with a
 ``founder_advance`` row of the same size. Company cash does not move, and the
@@ -26,19 +27,6 @@ from kompany.state.models import ApprovalRequest
 
 ACTION_PAID_EXPENSE = "paid_expense"
 FOUNDER = "master"
-
-
-def require_founder(request: ApprovalRequest | None, approved_by: str | None) -> None:
-    """Raise unless a paid-expense card is approved by the founder."""
-    if (
-        request is not None
-        and request.action_type == ACTION_PAID_EXPENSE
-        and approved_by != FOUNDER
-    ):
-        raise ValueError(
-            "Only the founder can approve a paid expense "
-            "(board, or `kompany approve <id>`)."
-        )
 
 
 def _key(receipt: str) -> str:
@@ -185,5 +173,4 @@ __all__ = [
     "approve_paid_expense",
     "reject_paid_expense",
     "request_paid_expense",
-    "require_founder",
 ]

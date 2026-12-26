@@ -22,6 +22,22 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+def _cli_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
+
+def _approve(engine, approval_id: str, comment: str | None):
+    from kompany.core.approval_identity import ApprovalRefused
+
+    try:
+        return engine.approve_request(approval_id, actor=_cli_actor(), comment_body=comment)
+    except ApprovalRefused as exc:
+        console.print(f"[red]Approval refused: {exc}[/red]")
+        raise typer.Exit(1) from exc
+
+
 @app.command()
 def approvals(
     config: str = typer.Option(None, "--config", "-c"),
@@ -61,7 +77,7 @@ def approve(
 ):
     """Approve a pending request."""
     engine = _get_engine(config)
-    payload = engine.approve_request(approval_id)
+    payload = _approve(engine, approval_id, None)
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
@@ -80,7 +96,7 @@ def reject(
 ):
     """Reject a pending request."""
     engine = _get_engine(config)
-    payload = engine.reject_request(approval_id, reason=reason)
+    payload = engine.reject_request(approval_id, actor=_cli_actor(), reason=reason)
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
@@ -192,7 +208,7 @@ def approval_approve(
 ):
     """Approve an approval, optionally with a comment."""
     engine = _get_engine(config)
-    payload = engine.approve_request(approval_id, comment_body=comment or None)
+    payload = _approve(engine, approval_id, comment or None)
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
@@ -213,7 +229,7 @@ def approval_reject(
     """Reject an approval with a required reason."""
     engine = _get_engine(config)
     payload = engine.reject_request(
-        approval_id, reason=reason, comment_body=comment or None
+        approval_id, actor=_cli_actor(), reason=reason, comment_body=comment or None
     )
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")

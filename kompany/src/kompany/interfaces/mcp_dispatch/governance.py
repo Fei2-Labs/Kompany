@@ -12,7 +12,6 @@ from typing import Any
 
 from kompany.core.engine import KompanyEngine
 from kompany.core.harness_execution.permission_gate import handle_permission_gate
-from kompany.core.paid_expense import require_founder
 
 
 class UnknownToolError(LookupError):
@@ -23,13 +22,11 @@ class UnknownToolError(LookupError):
     """
 
 
-def _founder_only(engine: KompanyEngine, approval_id: str) -> dict | None:
-    """Error for a card an MCP caller (an agent) may not approve."""
-    try:
-        require_founder(engine.approvals.get(approval_id), "mcp")
-    except ValueError as exc:
-        return {"error": str(exc)}
-    return None
+def mcp_actor():
+    """MCP says it is MCP; the engine decides what that may do."""
+    from kompany.core.approval_identity import MCP, Actor
+
+    return Actor(MCP)
 
 
 def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
@@ -61,6 +58,7 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
             arguments["allowed"],
             reason=arguments.get("reason", ""),
             requires_approval=arguments.get("requires_approval", False),
+            actor=mcp_actor(),
         )
 
     if name == "kompany_authorize_tool":
@@ -83,15 +81,13 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return engine.list_approvals()
 
     if name == "kompany_approve":
-        blocked = _founder_only(engine, arguments["approval_id"])
-        if blocked:
-            return blocked
-        result = engine.approve_request(arguments["approval_id"])
+        result = engine.approve_request(arguments["approval_id"], actor=mcp_actor())
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
 
     if name == "kompany_reject":
         result = engine.reject_request(
             arguments["approval_id"],
+            actor=mcp_actor(),
             reason=arguments.get("reason", ""),
         )
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
@@ -104,11 +100,9 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
 
     if name == "kompany_approval_approve":
-        blocked = _founder_only(engine, arguments["approval_id"])
-        if blocked:
-            return blocked
         result = engine.approve_request(
             arguments["approval_id"],
+            actor=mcp_actor(),
             comment_body=arguments.get("comment") or None,
         )
         return result or {"error": f"Approval '{arguments['approval_id']}' not found"}
@@ -116,6 +110,7 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
     if name == "kompany_approval_reject":
         result = engine.reject_request(
             arguments["approval_id"],
+            actor=mcp_actor(),
             reason=arguments["reason"],
             comment_body=arguments.get("comment") or None,
         )

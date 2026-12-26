@@ -13,6 +13,7 @@ from kompany.core.agent_tools.workspace_tools import build_harness_registry
 from kompany.core.engine import KompanyEngine
 from kompany.core.harness import native_tools
 from kompany.core.harness.offline import offline_argv
+from kompany.core.approval_identity import Actor
 
 _SEND = """\
 import socket, subprocess, sys
@@ -101,6 +102,6 @@ def test_online_command_waits_for_approval_then_runs(tmp_path, outside, engine):
     card = engine.approvals.get(approval_id)
     assert card.payload["inputs"] == {"command": command, "workspace": str(tmp_path)}
 
-    engine.approve_request(approval_id)
+    engine.approve_request(approval_id, actor=Actor("dashboard"))
     thread.join(10)
     assert got == [b"left the machine"]

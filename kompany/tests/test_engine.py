@@ -9,6 +9,7 @@ import pytest
 
 from kompany.core.engine import KompanyEngine
 from kompany.state.models import LedgerCategory
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture
@@ -339,7 +340,7 @@ def _wire_packet_execution(engine):
 def _approve_packet(engine, raw_input="Buy a Mac Studio", target_amount=5000.0):
     packet = engine.prepare_decision_packet(raw_input, target_amount=target_amount)
     approval_id = packet["approval_id"]
-    engine.approve_request(approval_id)
+    engine.approve_request(approval_id, actor=Actor("dashboard"))
     return approval_id, packet
 
 
@@ -349,7 +350,7 @@ def test_execute_decision_packet_rejects_unapproved(engine):
 
     import pytest as _pytest
     with _pytest.raises(ValueError, match="not approved"):
-        engine.execute_decision_packet(packet["approval_id"])
+        engine.execute_decision_packet(packet["approval_id"], actor=Actor("dashboard"))
 
 
 def test_execute_decision_packet_rejects_wrong_action_type(engine):
@@ -360,11 +361,11 @@ def test_execute_decision_packet_rejects_wrong_action_type(engine):
         summary="not a packet",
         payload={},
     ))
-    engine.approvals.approve(request.id)
+    engine.approvals.approve(request.id, approved_by="dashboard")
 
     import pytest as _pytest
     with _pytest.raises(ValueError, match="decision_chain_execution"):
-        engine.execute_decision_packet(request.id)
+        engine.execute_decision_packet(request.id, actor=Actor("dashboard"))
 
 
 def test_execute_decision_packet_runs_full_pipeline(engine):
@@ -372,7 +373,7 @@ def test_execute_decision_packet_runs_full_pipeline(engine):
     _wire_packet_execution(engine)
     approval_id, _packet = _approve_packet(engine)
 
-    report = engine.execute_decision_packet(approval_id)
+    report = engine.execute_decision_packet(approval_id, actor=Actor("dashboard"))
 
     assert report["status"] == "awaiting_delivery_approval"
     assert report["project_id"]
@@ -420,7 +421,7 @@ def test_execute_decision_packet_needs_revision_when_tasks_fail(engine):
             return _A()
     engine.registry = AllFail()
 
-    report = engine.execute_decision_packet(approval_id)
+    report = engine.execute_decision_packet(approval_id, actor=Actor("dashboard"))
 
     assert report["status"] == "needs_revision"
     assert report["tasks_failed"] >= 1
@@ -431,9 +432,9 @@ def _execute_packet_and_approve_delivery(engine):
     """Helper: run the full pipeline and approve the resulting delivery_approval."""
     _wire_packet_execution(engine)
     approval_id, _packet = _approve_packet(engine)
-    report = engine.execute_decision_packet(approval_id)
+    report = engine.execute_decision_packet(approval_id, actor=Actor("dashboard"))
     delivery_id = report["delivery_approval_id"]
-    engine.approve_request(delivery_id)
+    engine.approve_request(delivery_id, actor=Actor("dashboard"))
     return delivery_id, report
 
 
@@ -442,7 +443,7 @@ def test_release_delivery_rejects_unknown_approval(engine):
 
     import pytest as _pytest
     with _pytest.raises(ValueError, match="not a delivery_approval"):
-        engine.release_delivery("no-such-id")
+        engine.release_delivery("no-such-id", actor=Actor("dashboard"))
     event_types = [e["event_type"] for e in engine.audit.recent(limit=5)]
     assert "governed_execution.release_blocked" in event_types
 
@@ -458,31 +459,31 @@ def test_release_delivery_rejects_wrong_action_type(engine):
 
     import pytest as _pytest
     with _pytest.raises(ValueError, match="not a delivery_approval"):
-        engine.release_delivery(request.id)
+        engine.release_delivery(request.id, actor=Actor("dashboard"))
 
 
 def test_release_delivery_rejects_unapproved(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=50.0)
     _wire_packet_execution(engine)
     approval_id, _ = _approve_packet(engine)
-    report = engine.execute_decision_packet(approval_id)
+    report = engine.execute_decision_packet(approval_id, actor=Actor("dashboard"))
 
     # delivery_approval is still pending
     import pytest as _pytest
     with _pytest.raises(ValueError, match="not approved"):
-        engine.release_delivery(report["delivery_approval_id"])
+        engine.release_delivery(report["delivery_approval_id"], actor=Actor("dashboard"))
 
 
 def test_release_delivery_full_path_and_idempotent(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=50.0)
     delivery_id, report = _execute_packet_and_approve_delivery(engine)
 
-    package = engine.release_delivery(delivery_id)
+    package = engine.release_delivery(delivery_id, actor=Actor("dashboard"))
 
     assert package["status"] == "delivered"
     assert package["project_id"] == report["project_id"]
     assert package["released_at"]
-    assert package["released_by"] == "master"
+    assert package["released_by"] == "dashboard"
     # Project marked completed
     project = engine.projects.get(report["project_id"])
     assert project.status.value == "completed"
@@ -495,7 +496,7 @@ def test_release_delivery_full_path_and_idempotent(engine):
         1 for e in engine.audit.recent(limit=80)
         if e["event_type"] == "governed_execution.released"
     )
-    package2 = engine.release_delivery(delivery_id)
+    package2 = engine.release_delivery(delivery_id, actor=Actor("dashboard"))
     released_count_after = sum(
         1 for e in engine.audit.recent(limit=80)
         if e["event_type"] == "governed_execution.released"
@@ -510,11 +511,11 @@ def test_release_delivery_returns_needs_revision_when_rejected(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=50.0)
     _wire_packet_execution(engine)
     approval_id, _ = _approve_packet(engine)
-    report = engine.execute_decision_packet(approval_id)
+    report = engine.execute_decision_packet(approval_id, actor=Actor("dashboard"))
     delivery_id = report["delivery_approval_id"]
-    engine.reject_request(delivery_id, reason="outputs incomplete")
+    engine.reject_request(delivery_id, reason="outputs incomplete", actor=Actor("dashboard"))
 
-    package = engine.release_delivery(delivery_id)
+    package = engine.release_delivery(delivery_id, actor=Actor("dashboard"))
 
     assert package["status"] == "needs_revision"
     assert "incomplete" in package["notes"]
@@ -543,7 +544,7 @@ def test_run_retrospective_records_one_reflection_per_agent(engine):
     project_id = report["project_id"]
 
     # Auto-fired during release_delivery; calling explicitly should be idempotent.
-    engine.release_delivery(delivery_id)
+    engine.release_delivery(delivery_id, actor=Actor("dashboard"))
     result = engine.run_retrospective(project_id)
 
     assert result["status"] == "already_recorded"
@@ -565,7 +566,7 @@ def test_run_retrospective_is_idempotent(engine):
     project_id = report["project_id"]
 
     # First release auto-fires the retrospective.
-    engine.release_delivery(delivery_id)
+    engine.release_delivery(delivery_id, actor=Actor("dashboard"))
     completed_before = sum(
         1 for e in engine.audit.recent(limit=80)
         if e["event_type"] == "learning.retrospective_completed"
@@ -592,7 +593,7 @@ def test_release_delivery_auto_fires_retrospective(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=50.0)
     delivery_id, report = _execute_packet_and_approve_delivery(engine)
 
-    engine.release_delivery(delivery_id)
+    engine.release_delivery(delivery_id, actor=Actor("dashboard"))
 
     event_types = [e["event_type"] for e in engine.audit.recent(limit=80)]
     assert "learning.retrospective_completed" in event_types
@@ -753,7 +754,7 @@ def test_observability_snapshot_recent_ticks_empty_by_default(engine):
 
 
 def test_observability_snapshot_reports_tool_gate_summary(engine):
-    engine.set_tool_policy("researcher", "web_search", True, reason="allowed")
+    engine.set_tool_policy("researcher", "web_search", True, reason="allowed", actor=Actor("dashboard"))
 
     snapshot = engine.observability_snapshot()
 
@@ -776,7 +777,7 @@ def test_engine_set_tool_policy_allows_and_audits(engine):
         "researcher",
         "web_search",
         True,
-        reason="Researcher may search public docs.",
+        reason="Researcher may search public docs.", actor=Actor("dashboard"),
     )
 
     result = engine.authorize_tool("researcher", "web_search", purpose="market research")
@@ -809,7 +810,7 @@ def test_engine_use_tool_denied_does_not_execute_handler(engine):
 
 
 def test_engine_use_tool_allowed_executes_handler_and_audits(engine):
-    engine.set_tool_policy("researcher", "web_search", True, reason="allowed")
+    engine.set_tool_policy("researcher", "web_search", True, reason="allowed", actor=Actor("dashboard"))
 
     result = engine.use_tool(
         "researcher",
@@ -831,7 +832,7 @@ def test_engine_use_tool_sensitive_policy_requests_approval_without_execution(en
         "backup_restore",
         True,
         reason="Restore needs approval.",
-        requires_approval=True,
+        requires_approval=True, actor=Actor("dashboard"),
     )
     calls = []
 
@@ -863,10 +864,10 @@ def test_engine_use_tool_sensitive_policy_executes_after_matching_approval(engin
         "backup_restore",
         True,
         reason="Restore needs approval.",
-        requires_approval=True,
+        requires_approval=True, actor=Actor("dashboard"),
     )
     requested = engine.use_tool("ciso", "backup_restore", purpose="restore backup")
-    engine.approve_request(requested["approval_id"])
+    engine.approve_request(requested["approval_id"], actor=Actor("dashboard"))
 
     result = engine.use_tool(
         "ciso",
@@ -887,10 +888,10 @@ def test_engine_use_tool_sensitive_policy_rejected_approval_does_not_execute(eng
         "backup_restore",
         True,
         reason="Restore needs approval.",
-        requires_approval=True,
+        requires_approval=True, actor=Actor("dashboard"),
     )
     requested = engine.use_tool("ciso", "backup_restore", purpose="restore backup")
-    engine.reject_request(requested["approval_id"], reason="too risky")
+    engine.reject_request(requested["approval_id"], reason="too risky", actor=Actor("dashboard"))
     calls = []
 
     result = engine.use_tool(
@@ -912,10 +913,10 @@ def test_engine_use_tool_sensitive_policy_mismatched_approval_does_not_execute(e
         "backup_restore",
         True,
         reason="Restore needs approval.",
-        requires_approval=True,
+        requires_approval=True, actor=Actor("dashboard"),
     )
     requested = engine.use_tool("ciso", "backup_restore", purpose="restore backup")
-    engine.approve_request(requested["approval_id"])
+    engine.approve_request(requested["approval_id"], actor=Actor("dashboard"))
     calls = []
 
     result = engine.use_tool(
@@ -932,7 +933,7 @@ def test_engine_use_tool_sensitive_policy_mismatched_approval_does_not_execute(e
 
 
 def test_engine_use_tool_sanitizes_execution_failures(engine):
-    engine.set_tool_policy("researcher", "web_search", True, reason="allowed")
+    engine.set_tool_policy("researcher", "web_search", True, reason="allowed", actor=Actor("dashboard"))
 
     def handler(arguments):
         raise RuntimeError("secret-token leaked")
@@ -1242,7 +1243,7 @@ def test_remote_command_denies_unauthorized_telegram_chat(engine):
         "source": "telegram",
         "text": "/status",
         "chat_id": "999",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "denied"
     assert result["command"] == "status"
@@ -1257,7 +1258,7 @@ def test_remote_command_denies_bad_mobile_token_without_leaking_it(engine):
         "source": "mobile",
         "text": "status",
         "bearer_token": "wrong-secret",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "denied"
     assert result["message"] == "mobile bearer token is invalid"
@@ -1272,7 +1273,7 @@ def test_remote_command_help(engine):
         "source": "mobile",
         "text": "help",
         "bearer_token": "mobile-secret",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "executed"
     assert result["command"] == "help"
@@ -1284,7 +1285,7 @@ def test_remote_command_status(engine):
         "source": "mobile",
         "text": "status",
         "bearer_token": "mobile-secret",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "executed"
     assert result["command"] == "status"
@@ -1302,12 +1303,12 @@ def test_remote_command_approvals_approve_and_reject(engine):
         "source": "telegram",
         "text": "approvals",
         "chat_id": "123",
-    })
+    }, actor=Actor("api"))
     approved = engine.handle_remote_command({
         "source": "telegram",
         "text": f"approve {approval_id}",
         "chat_id": "123",
-    })
+    }, actor=Actor("api"))
 
     assert approvals["status"] == "executed"
     assert approvals["result"]["approvals"][0]["id"] == approval_id
@@ -1323,7 +1324,7 @@ def test_remote_command_approvals_approve_and_reject(engine):
         "source": "mobile",
         "text": f"reject {reject_id} too risky",
         "bearer_token": "mobile-secret",
-    })
+    }, actor=Actor("api"))
 
     assert rejected["status"] == "executed"
     assert rejected["result"]["status"] == "rejected"
@@ -1335,7 +1336,7 @@ def test_remote_command_heartbeat(engine):
         "source": "mobile",
         "text": "heartbeat",
         "bearer_token": "mobile-secret",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "executed"
     assert result["command"] == "heartbeat"
@@ -1347,7 +1348,7 @@ def test_remote_command_unknown_command(engine):
         "source": "mobile",
         "text": "directive make money",
         "bearer_token": "mobile-secret",
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "unknown_command"
     assert result["command"] == "directive"
@@ -1367,8 +1368,8 @@ def test_remote_command_mobile_nonce_replays_approval_result(engine):
         "payload": {"nonce": "nonce-approve-1"},
     }
 
-    first = engine.handle_remote_command(request)
-    second = engine.handle_remote_command(request)
+    first = engine.handle_remote_command(request, actor=Actor("api"))
+    second = engine.handle_remote_command(request, actor=Actor("api"))
 
     assert first["status"] == "executed"
     assert first["replayed"] is False
@@ -1393,8 +1394,8 @@ def test_remote_command_telegram_update_id_replays_reject_result(engine):
         "payload": {"update_id": 777},
     }
 
-    first = engine.handle_remote_command(request)
-    second = engine.handle_remote_command(request)
+    first = engine.handle_remote_command(request, actor=Actor("api"))
+    second = engine.handle_remote_command(request, actor=Actor("api"))
 
     assert first["status"] == "executed"
     assert first["replayed"] is False
@@ -1416,8 +1417,8 @@ def test_remote_command_without_replay_key_preserves_current_behavior(engine):
         "bearer_token": "mobile-secret",
     }
 
-    first = engine.handle_remote_command(request)
-    second = engine.handle_remote_command(request)
+    first = engine.handle_remote_command(request, actor=Actor("api"))
+    second = engine.handle_remote_command(request, actor=Actor("api"))
 
     assert first["status"] == "executed"
     assert first["replayed"] is False
@@ -1436,8 +1437,8 @@ def test_remote_command_replay_detection_happens_after_auth(engine):
         "payload": {"nonce": "bad-auth-nonce"},
     }
 
-    first = engine.handle_remote_command(request)
-    second = engine.handle_remote_command(request)
+    first = engine.handle_remote_command(request, actor=Actor("api"))
+    second = engine.handle_remote_command(request, actor=Actor("api"))
 
     assert first["status"] == "denied"
     assert first["replayed"] is False
@@ -1468,7 +1469,7 @@ def test_remote_command_auto_cleanup_removes_expired_replay_before_check(engine)
         "text": "status",
         "bearer_token": "mobile-secret",
         "payload": {"nonce": "expired-nonce"},
-    })
+    }, actor=Actor("api"))
 
     assert result["status"] == "executed"
     assert result["message"] == "Kompany status snapshot"
@@ -1571,7 +1572,7 @@ def test_approval_required_creates_pending_request(engine):
     assert pending[0]["id"] == approval_id
     assert pending[0]["status"] == "pending"
 
-    approved = engine.approve_request(approval_id)
+    approved = engine.approve_request(approval_id, actor=Actor("dashboard"))
     assert approved is not None
     assert approved["status"] == "approved"
     assert engine.list_approvals() == []

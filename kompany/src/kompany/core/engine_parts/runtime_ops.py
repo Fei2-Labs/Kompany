@@ -123,8 +123,15 @@ class RuntimeOpsMixin:
             deliveries.append(delivery)
         return deliveries
 
-    def handle_remote_command(self, request: RemoteCommandRequest | dict) -> dict:
-        """Authenticate and execute a bounded inbound remote command."""
+    def handle_remote_command(self, request: RemoteCommandRequest | dict, *, actor) -> dict:
+        """Authenticate and execute a bounded inbound remote command.
+
+        ``actor`` is the entrance the command arrived through (REST or MCP);
+        ``approve`` goes through the same check as every other approval.
+        """
+        from kompany.core.approval_identity import require_actor
+
+        actor = require_actor(actor)
         if isinstance(request, dict):
             request = RemoteCommandRequest.model_validate(request)
         auth_error = self._remote_auth_error(request)
@@ -155,7 +162,7 @@ class RuntimeOpsMixin:
                 )
                 return {**replayed, "replayed": True}
 
-        result = self._execute_remote_command(request.source, command, args)
+        result = self._execute_remote_command(request.source, command, args, actor)
         result["replayed"] = False
         if replay_key:
             self.remote_replay.store(request.source, replay_key, command, result)
@@ -219,6 +226,7 @@ class RuntimeOpsMixin:
         source: str,
         command: str,
         args: list[str],
+        actor,
     ) -> dict:
         if command in {"help", ""}:
             return RemoteCommandResult(
@@ -267,7 +275,17 @@ class RuntimeOpsMixin:
                 result=self.heartbeat_once(),
             ).model_dump(mode="json")
         if command == "approve" and args:
-            approval = self.approve_request(args[0])
+            from kompany.core.approval_identity import ApprovalRefused
+
+            try:
+                approval = self.approve_request(args[0], actor=actor)
+            except ApprovalRefused as exc:
+                return RemoteCommandResult(
+                    source=source,
+                    status="denied",
+                    command=command,
+                    message=f"Approval refused: {exc}. Approve it in the dashboard.",
+                ).model_dump(mode="json")
             return RemoteCommandResult(
                 source=source,
                 status="executed" if approval else "unknown_command",
@@ -277,7 +295,7 @@ class RuntimeOpsMixin:
             ).model_dump(mode="json")
         if command == "reject" and args:
             reason = " ".join(args[1:]) if len(args) > 1 else "remote rejection"
-            approval = self.reject_request(args[0], reason=reason)
+            approval = self.reject_request(args[0], actor=actor, reason=reason)
             return RemoteCommandResult(
                 source=source,
                 status="executed" if approval else "unknown_command",

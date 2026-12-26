@@ -20,10 +20,9 @@ from typing import Any
 
 from kompany.core.engine import KompanyEngine
 from kompany.interfaces.mcp_dispatch.governance import (
-    _founder_only,
     dispatch_governance_tool,
+    mcp_actor,
 )
-from kompany.remote import parse_remote_text
 
 
 def _session_to_dict(session: Any) -> dict[str, Any]:
@@ -76,8 +75,18 @@ def _turn_to_dict(turn: Any) -> dict[str, Any]:
 def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
     """Execute one MCP tool against ``engine`` and return its payload.
 
-    Raises :class:`UnknownToolError` for unrecognized tool names.
+    Raises :class:`UnknownToolError` for unrecognized tool names. A refusal
+    by the engine's approval check comes back as ``{"error": ...}``.
     """
+    from kompany.core.approval_identity import ApprovalRefused
+
+    try:
+        return _dispatch_tool(engine, name, arguments)
+    except ApprovalRefused as exc:
+        return {"error": f"refused: {exc}. Approve it in the dashboard."}
+
+
+def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
     if name == "kompany_init":
         engine.initialize_company(
             name=arguments["name"],
@@ -325,23 +334,19 @@ def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
 
     if name == "kompany_execute_decision_packet":
         try:
-            result = engine.execute_decision_packet(arguments["approval_id"])
+            result = engine.execute_decision_packet(arguments["approval_id"], actor=mcp_actor())
             return result
         except ValueError as exc:
             return {"error": str(exc)}
 
     if name == "kompany_remote_command":
-        command, args = parse_remote_text(arguments["text"])
-        blocked = _founder_only(engine, args[0]) if command == "approve" and args else None
-        if blocked:
-            return blocked
         return engine.handle_remote_command({
             "source": arguments.get("source", "mobile"),
             "text": arguments["text"],
             "chat_id": arguments.get("chat_id", ""),
             "bearer_token": arguments.get("bearer_token", ""),
             "payload": arguments.get("payload", {}),
-        })
+        }, actor=mcp_actor())
 
     if name == "kompany_remote_replay_cleanup":
         return engine.cleanup_remote_replays(
@@ -473,7 +478,7 @@ def dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
 
     if name == "kompany_release_delivery":
         try:
-            result = engine.release_delivery(arguments["approval_id"])
+            result = engine.release_delivery(arguments["approval_id"], actor=mcp_actor())
             return result
         except ValueError as exc:
             return {"error": str(exc)}

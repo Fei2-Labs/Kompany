@@ -114,7 +114,7 @@ def test_gate_creates_approval_and_allows_on_midpoll_approve(tmp_path):
     def founder_approves():
         pending = engine.approvals.list_pending()
         assert len(pending) == 1
-        engine.approvals.approve(pending[0].id)
+        engine.approvals.approve(pending[0].id, approved_by="dashboard")
 
     timeline = FakeTimeline(action=founder_approves, on_sleep_call=2)
     result = handle_permission_gate(
@@ -145,7 +145,7 @@ def test_gate_denies_on_reject_with_reason(tmp_path):
 
     def founder_rejects():
         pending = engine.approvals.list_pending()
-        engine.approvals.reject(pending[0].id, reason="no paid calls")
+        engine.approvals.reject(pending[0].id, reason="no paid calls", rejected_by="dashboard")
 
     timeline = FakeTimeline(action=founder_rejects, on_sleep_call=1)
     result = handle_permission_gate(
@@ -191,7 +191,7 @@ def test_gate_tolerates_non_dict_input(tmp_path):
     engine = GateEngine(tmp_path)
 
     def founder_approves():
-        engine.approvals.approve(engine.approvals.list_pending()[0].id)
+        engine.approvals.approve(engine.approvals.list_pending()[0].id, approved_by="dashboard")
 
     timeline = FakeTimeline(action=founder_approves, on_sleep_call=1)
     result = handle_permission_gate(
@@ -241,7 +241,7 @@ def test_reask_redeems_post_timeout_approval_instantly(tmp_path):
     engine = GateEngine(tmp_path)
     _gate_until_timeout(engine)  # times out, request stays pending
     pending = engine.approvals.list_pending()
-    engine.approvals.approve(pending[0].id)  # founder acts later
+    engine.approvals.approve(pending[0].id, approved_by="dashboard")  # founder acts later
 
     timeline = FakeTimeline()
     result = handle_permission_gate(
@@ -263,7 +263,7 @@ def test_inloop_approval_is_stamped_redeemed(tmp_path):
     engine = GateEngine(tmp_path)
 
     def founder_approves():
-        engine.approvals.approve(engine.approvals.list_pending()[0].id)
+        engine.approvals.approve(engine.approvals.list_pending()[0].id, approved_by="dashboard")
 
     timeline = FakeTimeline(action=founder_approves, on_sleep_call=1)
     result = handle_permission_gate(
@@ -281,7 +281,7 @@ def test_reask_after_rejection_files_fresh_request(tmp_path):
 
     def founder_rejects():
         engine.approvals.reject(
-            engine.approvals.list_pending()[0].id, reason="not now"
+            engine.approvals.list_pending()[0].id, reason="not now", rejected_by="dashboard"
         )
 
     timeline = FakeTimeline(action=founder_rejects, on_sleep_call=1)

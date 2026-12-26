@@ -22,6 +22,12 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+
+def _cli_remote_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @app.command("decision-packet")
 def decision_packet(
     text: str = typer.Argument(..., help="Directive to prepare"),
@@ -126,7 +132,7 @@ def remote_command(
         "chat_id": chat_id,
         "bearer_token": bearer_token,
         "payload": replay_payload,
-    })
+    }, actor=_cli_remote_actor())
     if as_json:
         _emit_json(payload)
         return

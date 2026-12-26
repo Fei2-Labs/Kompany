@@ -144,7 +144,9 @@ def resolve_alert(source: str) -> dict[str, Any]:
     existing = _find_pending_alert(engine, source)
     if existing is None:
         return {"status": "no_pending", "source": source}
-    result = engine.approve_request(existing.id, approved_by="system")
+    from kompany.core.approval_identity import SYSTEM, Actor
+
+    result = engine.approve_request(existing.id, actor=Actor(SYSTEM))
     if result is None:
         return {"status": "no_pending", "source": source}
     return {"id": existing.id, "status": "resolved", "source": source}

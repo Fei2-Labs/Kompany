@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from kompany.core.watchdog import KIND_RUNWAY_ALERT
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +62,7 @@ def test_full_chain_onboard_revise_approve_runway_episode(engine) -> None:
     successor_id = revision["successor"]["id"]
 
     # ----- Step 4: founder approves the successor -------------------------
-    engine.approve_request(successor_id, approved_by="master")
+    engine.approve_request(successor_id, actor=Actor("dashboard"))
     agreed = engine.get_targets_bundle().agreed
     assert agreed is not None and agreed.source == "agreed"
 
@@ -118,7 +119,7 @@ def test_full_chain_with_directive_processed_against_agreed(engine) -> None:
         override_deadline=_future_iso(30),
     )
     out = engine.run_target_feasibility_review(skip_llm=True)
-    engine.approve_request(out["id"], approved_by="master")
+    engine.approve_request(out["id"], actor=Actor("dashboard"))
 
     # The composed summary picks up the ``agreed`` numbers.
     summary = engine._compose_targets_summary()

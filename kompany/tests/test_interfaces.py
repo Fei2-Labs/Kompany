@@ -132,16 +132,16 @@ class FakeEngine:
     def list_approvals(self):
         return [self._approval] if self._approval["status"] == "pending" else []
 
-    def approve_request(self, approval_id, approved_by="master", comment_body=None):
+    def approve_request(self, approval_id, *, actor, comment_body=None):
         if approval_id != self._approval["id"] or self._approval["status"] != "pending":
             return None
-        self._approval = {**self._approval, "status": "approved", "resolved_by": approved_by}
+        self._approval = {**self._approval, "status": "approved", "resolved_by": actor.recorded_as}
         return self._approval
 
-    def reject_request(self, approval_id, rejected_by="master", reason="", comment_body=None):
+    def reject_request(self, approval_id, *, actor, reason="", comment_body=None):
         if approval_id != self._approval["id"] or self._approval["status"] != "pending":
             return None
-        self._approval = {**self._approval, "status": "rejected", "resolved_by": rejected_by, "resolution_reason": reason}
+        self._approval = {**self._approval, "status": "rejected", "resolved_by": actor.recorded_as, "resolution_reason": reason}
         return self._approval
 
     def observability_snapshot(self):
@@ -343,7 +343,7 @@ class FakeEngine:
             return [p for p in policies if p["agent_role"] == agent_role]
         return policies
 
-    def set_tool_policy(self, agent_role, tool_name, allowed, reason="", requires_approval=False):
+    def set_tool_policy(self, agent_role, tool_name, allowed, reason="", requires_approval=False, *, actor):
         return {
             "agent_role": agent_role,
             "tool_name": tool_name,
@@ -370,7 +370,7 @@ class FakeEngine:
             return auth
         return {**auth, "status": "allowed", "approval_id": approval_id}
 
-    def handle_remote_command(self, request):
+    def handle_remote_command(self, request, *, actor):
         if not isinstance(request, dict):
             request = request.model_dump()
         command = request["text"].strip().split()[0].removeprefix("/") if request["text"].strip() else "help"
@@ -400,7 +400,7 @@ class FakeEngine:
             "cutoff": "2026-05-16 09:00:00",
         }
 
-    def release_delivery(self, approval_id):
+    def release_delivery(self, approval_id, *, actor):
         if approval_id != "app-delivery":
             raise ValueError(f"Approval '{approval_id}' is not a delivery_approval")
         return {
@@ -417,7 +417,7 @@ class FakeEngine:
             "notes": "",
         }
 
-    def execute_decision_packet(self, approval_id):
+    def execute_decision_packet(self, approval_id, *, actor):
         if approval_id != "app-approved":
             raise ValueError(f"Approval '{approval_id}' is not approved")
         return {
@@ -438,13 +438,13 @@ class FakeEngine:
             "total_ai_cost": 0.0,
         }
 
-    def reject_request(self, approval_id, rejected_by="master", reason=None, comment_body=None):
+    def reject_request(self, approval_id, *, actor, reason=None, comment_body=None):
         if approval_id != self._approval["id"] or self._approval["status"] != "pending":
             return None
         self._approval = {
             **self._approval,
             "status": "rejected",
-            "resolved_by": rejected_by,
+            "resolved_by": actor.recorded_as,
             "resolution_reason": reason,
         }
         return self._approval

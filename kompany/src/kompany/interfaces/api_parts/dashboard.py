@@ -192,14 +192,20 @@ def dashboard_action(
     elif action == "approve":
         if not req.approval_id:
             raise HTTPException(status_code=400, detail="approval_id is required")
-        approval = engine.approve_request(req.approval_id)
+        from kompany.interfaces.api_guard import request_actor
+
+        approval = engine.approve_request(req.approval_id, actor=request_actor(request))
         if approval is None:
             raise HTTPException(status_code=404, detail="approval not found")
         result = {"approval": approval}
     elif action == "reject":
         if not req.approval_id:
             raise HTTPException(status_code=400, detail="approval_id is required")
-        approval = engine.reject_request(req.approval_id, reason=req.reason or "dashboard rejection")
+        from kompany.interfaces.api_guard import request_actor
+
+        approval = engine.reject_request(
+            req.approval_id, actor=request_actor(request), reason=req.reason or "dashboard rejection"
+        )
         if approval is None:
             raise HTTPException(status_code=404, detail="approval not found")
         result = {"approval": approval}

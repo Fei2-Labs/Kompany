@@ -9,6 +9,7 @@ from kompany.core.bare_project import ACTION_PROJECT_CREATE, is_ledger_only
 from kompany.core.engine import KompanyEngine
 from kompany.core.runner import ProjectRunner
 from kompany.state.models import Project, ProjectStatus, ProjectType
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def test_request_files_approval_and_creates_nothing(engine):
 def test_approve_creates_ledger_only_project_that_books_revenue(engine, monkeypatch):
     _no_decompose(monkeypatch)
     res = engine.request_project_create("Shop", "revenue")
-    out = engine.approve_request(res["approval_id"])
+    out = engine.approve_request(res["approval_id"], actor=Actor("dashboard"))
     pid = out["effect"]["project_id"]
     project = engine.projects.get(pid)
     assert project.status == ProjectStatus.ACTIVE and is_ledger_only(project)
@@ -57,14 +58,14 @@ def test_approve_creates_ledger_only_project_that_books_revenue(engine, monkeypa
     assert engine.projects.list_tasks(pid) == []
     assert len(_audit(engine, "project.created")) == 1
     # Replayed approval does not create a second project.
-    engine.approve_request(res["approval_id"])
+    engine.approve_request(res["approval_id"], actor=Actor("dashboard"))
     assert [p.name for p in engine.projects.list_all()].count("Shop") == 1
 
 
 def test_ledger_only_project_never_runs(engine, monkeypatch):
     _no_decompose(monkeypatch)
     res = engine.request_project_create("Bucket")
-    pid = engine.approve_request(res["approval_id"])["effect"]["project_id"]
+    pid = engine.approve_request(res["approval_id"], actor=Actor("dashboard"))["effect"]["project_id"]
     runner = ProjectRunner(engine)
     assert runner.run_one_pending(pid) is None
     runner._ensure_tasks(engine.projects.get(pid))
@@ -92,7 +93,7 @@ def test_duplicate_names_are_refused(engine):
 def test_name_taken_while_waiting_is_not_created_twice(engine):
     res = engine.request_project_create("Race")
     engine.projects.create(Project(id="p9", name="race", type=ProjectType.REVENUE))
-    out = engine.approve_request(res["approval_id"])
+    out = engine.approve_request(res["approval_id"], actor=Actor("dashboard"))
     assert out["effect"] == {"status": "duplicate", "project_id": "p9"}
     assert [p.name.casefold() for p in engine.projects.list_all()].count("race") == 1
 
@@ -100,7 +101,7 @@ def test_name_taken_while_waiting_is_not_created_twice(engine):
 def test_reject_is_audited_and_creates_nothing(engine):
     before = len(engine.projects.list_all())
     res = engine.request_project_create("Nope")
-    out = engine.reject_request(res["approval_id"], reason="not now")
+    out = engine.reject_request(res["approval_id"], reason="not now", actor=Actor("dashboard"))
     assert out["effect"] == {"status": "declined"}
     assert len(engine.projects.list_all()) == before
     assert len(_audit(engine, "project.create_rejected")) == 1
@@ -117,7 +118,7 @@ def test_invalid_input(engine, args, match):
 
 def test_budget_is_funded_on_approval(engine):
     res = engine.request_project_create("Funded", budget=20.0)
-    pid = engine.approve_request(res["approval_id"])["effect"]["project_id"]
+    pid = engine.approve_request(res["approval_id"], actor=Actor("dashboard"))["effect"]["project_id"]
     assert engine.project_budget(pid)["funded"] == pytest.approx(20.0)
 
 
