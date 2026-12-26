@@ -88,3 +88,68 @@ def test_a_packet_older_than_the_history_needs_a_new_approval(plain):
     assert "new approval" in again.get_approval(old)["execution_state"]
     with pytest.raises(ValueError):
         again.execute_decision_packet(old, actor=Actor("dashboard"))
+
+
+def _packet_card(e, packet_id, summary):
+    card = e.approvals.create(ApprovalRequest(
+        action_type="decision_chain_execution", summary=summary,
+        payload={"packet": {"id": packet_id}}, requested_by="ceo",
+    ))
+    e.db.execute(
+        "UPDATE approval_requests SET status='approved', resolved_by='master', resolved_at=datetime('now') WHERE id=?",
+        (card.id,),
+    )
+    e.db.commit()
+    return card.id
+
+
+def _old_project(e, packet_id, project_id="p-old"):
+    # Projects from before the card id was written name only the packet.
+    e.db.execute(
+        "INSERT INTO projects (id, name, type, status, plan) VALUES (?, 'Old example', 'revenue', 'active', ?)",
+        (project_id, json.dumps({"packet": {"id": packet_id}})),
+    )
+    e.db.commit()
+
+
+def test_an_old_project_without_card_id_and_audit_row_is_unclear(plain):
+    from kompany.core.executed_approvals import list_executed
+
+    aid = _packet_card(plain, "pk-example-1", "old packet, project names only the packet")
+    _old_project(plain, "pk-example-1")
+    again = KompanyEngine()
+    payload = again.approvals.get(aid).payload
+    assert payload["execution_outcome"]["status"] == "unknown"
+    assert "look at the project first" in again.get_approval(aid)["execution_state"]
+    with pytest.raises(ValueError):
+        again.execute_decision_packet(aid, actor=Actor("dashboard"))
+    listed = {r["id"]: r for r in list_executed(again.settings.data_dir / "kompany.db")["packets"]}
+    assert listed[aid]["outcome"].startswith("unclear")
+
+
+def test_a_revised_copy_with_the_same_packet_is_never_marked_executed(plain):
+    old = _packet_card(plain, "pk-example-2", "first version")
+    new = _packet_card(plain, "pk-example-2", "[Revised] first version")
+    _old_project(plain, "pk-example-2", "p-old-2")
+    again = KompanyEngine()
+    for aid in (old, new):
+        status = again.approvals.get(aid).payload["execution_outcome"]["status"]
+        assert status == "unknown", (aid, status)
+
+
+def test_a_card_that_could_not_be_checked_does_not_run(engine, monkeypatch):  # noqa: F811
+    from kompany.core import executed_approvals
+
+    engine.initialize_company(name="Example Co", goal="Example goal", capital=50.0)
+    _wire_packet_execution(engine)
+    aid, _ = _approve_packet(engine)
+
+    def broken(*a, **k):
+        raise RuntimeError("example check failure")
+
+    monkeypatch.setattr(executed_approvals, "mark_legacy_executions", broken)
+    before = len(engine.projects.list_all())
+    with pytest.raises(RuntimeError):
+        engine.execute_decision_packet(aid, actor=Actor("dashboard"))
+    assert len(engine.projects.list_all()) == before
+    assert "execution_claimed_at" not in engine.approvals.get(aid).payload

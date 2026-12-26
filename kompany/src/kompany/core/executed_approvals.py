@@ -59,11 +59,17 @@ def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
         materialized = _audit_by_approval(conn, "governed_execution.materialized")
         released = _audit_by_approval(conn, "governed_execution.released")
         project_packets: dict[str, list[dict]] = {}
+        anonymous_packets: dict[str, list[dict]] = {}
         for row in _rows(conn, "SELECT id, plan, created_at FROM projects"):
             packet = _json(row["plan"]).get("packet") or {}
-            aid = packet.get("approval_id") if isinstance(packet, dict) else None
+            if not isinstance(packet, dict):
+                continue
+            aid = packet.get("approval_id")
             if aid:
                 project_packets.setdefault(str(aid), []).append({"project_id": row["id"], "at": row["created_at"]})
+            elif packet.get("id"):
+                anonymous_packets.setdefault(str(packet["id"]), []).append(
+                    {"project_id": row["id"], "at": row["created_at"]})
 
         packets: list[dict] = []
         deliveries: list[dict] = []
@@ -90,11 +96,28 @@ def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
                     evidence.append("audit")
                 if row["id"] in project_packets:
                     evidence.append("project")
+                packet_id = str((payload.get("packet") or {}).get("id") or "") if isinstance(payload.get("packet"), dict) else ""
+                same_packet = anonymous_packets.get(packet_id, []) if packet_id else []
+                if same_packet and not evidence:
+                    evidence.append("packet id only")
+                    packets.append({
+                        **base,
+                        "executed_at": min(p["at"] for p in same_packet if p["at"]),
+                        "times_executed": None,
+                        "outcome": "unclear: a project for the same packet exists without naming the card; "
+                                   "started or executed before the upgrade, look at the project first",
+                        "project_ids": sorted(p["project_id"] for p in same_packet),
+                        "evidence": evidence,
+                    })
+                    continue
                 if not evidence:
                     continue
                 times = [payload.get("execution_claimed_at")] + [a["at"] for a in materialized.get(row["id"], [])] \
                     + [p["at"] for p in project_packets.get(row["id"], [])]
-                outcome = (payload.get("execution_outcome") or {}).get("status") or "unknown (no outcome recorded)"
+                recorded = payload.get("execution_outcome") or {}
+                outcome = recorded.get("status") or "unknown (no outcome recorded)"
+                if outcome == "unknown":
+                    outcome = f"unclear: {recorded.get('reason') or 'it cannot be told whether it ran'}"
                 projects = sorted({a.get("project_id") for a in materialized.get(row["id"], []) if a.get("project_id")}
                                   | {p["project_id"] for p in project_packets.get(row["id"], [])})
                 packets.append({
@@ -155,7 +178,7 @@ def mark_legacy_executions(engine: Any, only: str | None = None) -> dict[str, li
     db = engine.db
     with db.write_transaction():
         rows = db.execute(
-            """SELECT id, resolved_at FROM approval_requests
+            """SELECT id, resolved_at, json_extract(payload, '$.packet.id') AS packet_id FROM approval_requests
                 WHERE action_type = 'decision_chain_execution' AND status = 'approved'
                   AND json_extract(payload, '$.execution_claimed_at') IS NULL"""
             + (" AND id = ?" if only else ""),
@@ -170,10 +193,18 @@ def mark_legacy_executions(engine: Any, only: str | None = None) -> dict[str, li
             detail = _json(row["detail"])
             if detail.get("approval_id"):
                 evidence.setdefault(str(detail["approval_id"]), []).append((row["timestamp"], detail.get("project_id")))
+        anonymous_packets: dict[str, list[str]] = {}
         for row in db.execute("SELECT id, plan, created_at FROM projects").fetchall():
             packet = _json(row["plan"]).get("packet") or {}
-            if isinstance(packet, dict) and packet.get("approval_id"):
+            if not isinstance(packet, dict):
+                continue
+            if packet.get("approval_id"):
                 evidence.setdefault(str(packet["approval_id"]), []).append((row["created_at"], row["id"]))
+            elif packet.get("id"):
+                # Older projects name only the packet. A revision copies the
+                # whole packet, so the same packet id can belong to two cards:
+                # this proves that one of them ran, not which.
+                anonymous_packets.setdefault(str(packet["id"]), []).append(row["id"])
         oldest = db.execute("SELECT MIN(timestamp) AS t FROM audit_log").fetchone()["t"]
         for row in rows:
             aid = row["id"]
@@ -183,6 +214,13 @@ def mark_legacy_executions(engine: Any, only: str | None = None) -> dict[str, li
                 outcome = {"status": LEGACY_STARTED,
                            "project_ids": sorted({p for _, p in found if p})}
                 executed.append(aid)
+            elif row["packet_id"] and str(row["packet_id"]) in anonymous_packets:
+                at = None
+                outcome = {"status": "unknown",
+                           "reason": "a project for the same packet exists without naming the card; "
+                                     "started or executed before the upgrade, look at the project first",
+                           "project_ids": sorted(anonymous_packets[str(row["packet_id"])])}
+                unknown.append(aid)
             elif oldest is None or (row["resolved_at"] or "") < oldest:
                 at = None
                 outcome = {"status": "unknown",
