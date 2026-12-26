@@ -400,6 +400,22 @@ class KompanySettings(BaseSettings):
             custom = data.get("custom_llm", {})
             if "api_key" in custom:
                 overrides["CUSTOM_LLM_API_KEY"] = custom["api_key"]
+            # Dashboard login token: same order as the custom_llm key above
+            # (this file over the environment; the vault fills it only when
+            # both are empty). Warn when the file is readable by others.
+            if data.get("web_dashboard_token"):
+                overrides["WEB_DASHBOARD_TOKEN"] = str(data["web_dashboard_token"])
+                try:
+                    mode = Path(config_path).stat().st_mode
+                    if mode & 0o077:
+                        import logging
+
+                        logging.getLogger(__name__).warning(
+                            "%s holds the dashboard token and is readable by other users; "
+                            "run: chmod 600 %s", config_path, config_path,
+                        )
+                except OSError:
+                    pass
             if "base_url" in custom:
                 overrides["CUSTOM_LLM_BASE_URL"] = custom["base_url"]
             # Active model source from YAML (kind, billing_mode,
