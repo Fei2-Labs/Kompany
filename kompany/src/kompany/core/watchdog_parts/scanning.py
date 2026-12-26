@@ -297,8 +297,8 @@ class ScanningMixin:
 
         1. Pull ``cash`` + ``burn_rate`` + ``deadline`` + raw ``targets``
            from :attr:`runway_provider`. ``None`` disables the scan for
-           this tick (engine hasn't wired it yet, no agreed targets
-           exist, ledger unavailable, etc.).
+           this tick (engine hasn't wired it yet, ledger unavailable,
+           etc.) and leaves open alerts alone.
         2. Skip when ``burn_rate <= 0`` (not enough signal yet) or no
            deadline is set.
         3. Compute projected burn = ``burn_rate * hours_remaining``.

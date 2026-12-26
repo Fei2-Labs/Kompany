@@ -259,32 +259,38 @@ class Ledger:
         return [dict(r) for r in rows]
 
     def recent_burn_rate(self, window_hours: int = 24) -> float:
-        """Recurring cost in USD/hour: AI usage plus subscription fees.
+        """Recurring cost in USD/hour: AI usage plus the subscription fee.
 
-        AI cost is averaged over the last ``window_hours``, the monthly
-        subscription fee over 30 days. Other expenses are left out: they have
-        already lowered the cash balance, and one evening of booking old
-        invoices must not read as a daily cost. Returns ``0.0`` when nothing
-        recurring was booked.
+        AI cost is averaged over the last ``window_hours``. The subscription
+        fee is booked once per calendar month, so the current fee is the
+        latest booking of the last 31 days, spread over 30 days; two monthly
+        bookings close together are still one monthly fee. Other expenses
+        are left out: they have already lowered the cash balance, and one
+        evening of booking old invoices must not read as a daily cost.
+        Returns ``0.0`` when nothing recurring was booked.
         """
         if window_hours <= 0:
             raise ValueError("window_hours must be > 0")
         # shortcut: a regular bill booked as a plain expense is not projected;
         # needs a "recurring" mark on ledger rows.
-        month_hours = 30 * 24
-        rate = 0.0
-        for category, hours in (
-            (LedgerCategory.AI_COST, int(window_hours)),
-            (LedgerCategory.SUBSCRIPTION_FEE, month_hours),
-        ):
-            row = self.db.execute(
+        with self.db.read_snapshot():
+            ai = self.db.execute(
                 """SELECT COALESCE(SUM(amount), 0.0) AS total
                    FROM ledger
                    WHERE amount < 0 AND category = ?
                      AND timestamp >= datetime('now', ?)""",
-                (category.value, f"-{hours} hours"),
+                (LedgerCategory.AI_COST.value, f"-{int(window_hours)} hours"),
             ).fetchone()
-            rate += abs(float(row["total"] or 0.0)) / hours
+            fee = self.db.execute(
+                """SELECT amount FROM ledger
+                   WHERE amount < 0 AND category = ?
+                     AND timestamp >= datetime('now', '-31 days')
+                   ORDER BY timestamp DESC, id DESC LIMIT 1""",
+                (LedgerCategory.SUBSCRIPTION_FEE.value,),
+            ).fetchone()
+        rate = abs(float(ai["total"] or 0.0)) / window_hours
+        if fee is not None:
+            rate += abs(float(fee["amount"])) / (30 * 24)
         return rate
 
     def spent_in_window(self, days: int = 7) -> float:

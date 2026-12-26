@@ -195,14 +195,17 @@ def test_engine_runway_snapshot_uses_agreed_targets(tmp_path, monkeypatch):
     assert snapshot2["deadline"].startswith("2098-01-01")
 
 
-def test_engine_runway_snapshot_none_without_deadline(tmp_path, monkeypatch):
+def test_engine_runway_snapshot_without_deadline_says_so(tmp_path, monkeypatch):
+    """No deadline is a reading, not a failed read: the snapshot says ``deadline=None``."""
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path))
     from kompany.core.engine import KompanyEngine
 
     engine = KompanyEngine()
     # apply blank — no manifest deadline.
     engine.apply_template("blank")
-    assert engine._runway_snapshot() is None
+    snapshot = engine._runway_snapshot()
+    assert snapshot is not None
+    assert snapshot["deadline"] is None
 
 
 def test_alert_closes_when_the_projection_fits_the_cash_again(world) -> None:
@@ -365,3 +368,85 @@ async def test_scanner_opens_and_closes_the_alert_beside_a_running_tick(tmp_path
     assert seen.is_set()
     closed = engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="resolved")
     assert [e["resolved_by"] for e in closed] == ["system"]
+
+
+def test_clearing_the_deadline_closes_the_alert_on_the_real_engine(tmp_path, monkeypatch) -> None:
+    """Real engine, real SQLite file: open the alert, clear the deadline, scan again."""
+    from kompany.state.targets import CompanyTargets
+
+    engine = _engine_with_deadline(tmp_path, monkeypatch)
+    cash = engine.ledger.get_balance()
+    engine.ledger.record_ai_cost(amount_usd=max(cash, 1.0) / 10, description="busy day")
+    engine.watchdog.scan_once()
+    [alert] = engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open")
+
+    current = engine.get_targets()
+    engine.set_targets(current.model_copy(update={"deadline": None, "source": "agreed"}))
+    assert engine.get_targets().deadline is None
+    engine.watchdog.scan_once()
+
+    assert engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open") == []
+    closed = engine.health_events.get(alert["id"])
+    assert (closed["status"], closed["resolved_by"]) == ("resolved", "system")
+
+
+def test_two_monthly_fees_in_thirty_days_are_one_monthly_cost(tmp_path, monkeypatch) -> None:
+    """The fee is booked per calendar month, so two bookings can sit inside 30 days.
+
+    72 USD a month is 0.10 USD/h. With 100 USD left and about 30 days to go
+    that fits, so no alert. Summing both bookings would read 0.20 USD/h and
+    open one.
+    """
+    from kompany.state.ledger import LedgerCategory
+
+    engine = _engine_with_deadline(tmp_path, monkeypatch)
+    last_month = (datetime.now(timezone.utc) - timedelta(days=20)).strftime("%Y-%m-%d %H:%M:%S")
+    engine.ledger.record(
+        amount=-72.0, description="Subscription fee: last month",
+        category=LedgerCategory.SUBSCRIPTION_FEE, timestamp=last_month,
+    )
+    engine.ledger.record(
+        amount=-72.0, description="Subscription fee: this month", category=LedgerCategory.SUBSCRIPTION_FEE,
+    )
+    engine.ledger.record(
+        amount=100.0 - engine.ledger.get_balance(), description="top up to 100", category=LedgerCategory.INCOME,
+    )
+    snapshot = engine._runway_snapshot()
+    assert snapshot["cash"] == pytest.approx(100.0)
+    assert snapshot["burn_rate"] == pytest.approx(0.1)
+    engine.watchdog.scan_once()
+    assert engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open") == []
+
+
+def test_runway_snapshot_reads_balance_and_rate_together(tmp_path, monkeypatch) -> None:
+    """A tick thread writing between the balance and the rate read must wait.
+
+    The write lands after the snapshot, so the snapshot pairs the balance and
+    the rate from the same moment, and the next snapshot sees both changed.
+    """
+    import threading
+
+    engine = _engine_with_deadline(tmp_path, monkeypatch)
+    cash = engine.ledger.get_balance()
+    real_balance = engine.ledger.get_balance
+    writer: list[threading.Thread] = []
+
+    def balance_then_tick_writes() -> float:
+        value = real_balance()
+        if not writer:
+            thread = threading.Thread(
+                target=engine.ledger.record_ai_cost, kwargs={"amount_usd": 24.0, "description": "tick"}
+            )
+            writer.append(thread)
+            thread.start()
+            thread.join(timeout=0.5)  # long enough to land if nothing stopped it
+            assert thread.is_alive(), "the tick wrote in the middle of the snapshot"
+        return value
+
+    monkeypatch.setattr(engine.ledger, "get_balance", balance_then_tick_writes)
+    first = engine._runway_snapshot()
+    writer[0].join(timeout=5)
+    assert not writer[0].is_alive()
+    assert (first["cash"], first["burn_rate"]) == (pytest.approx(cash), 0.0)
+    second = engine._runway_snapshot()
+    assert (second["cash"], second["burn_rate"]) == (pytest.approx(cash - 24.0), pytest.approx(1.0))

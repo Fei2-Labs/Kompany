@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from kompany.state.database import Database
 from kompany.state.ledger import Ledger
 from kompany.state.models import LedgerCategory
+
+
+def _ago(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _ledger(tmp_path) -> Ledger:
@@ -58,6 +64,36 @@ def test_monthly_subscription_is_spread_over_the_month(tmp_path):
     led = _ledger(tmp_path)
     led.record(amount=-72.0, description="plan", category=LedgerCategory.SUBSCRIPTION_FEE)
     assert led.recent_burn_rate() == pytest.approx(0.1)
+
+
+def test_two_calendar_month_fees_in_thirty_days_count_once(tmp_path):
+    """Booked once per calendar month: last month's and this month's fee are one monthly cost."""
+    led = _ledger(tmp_path)
+    led.record(
+        amount=-72.0, description="plan last month",
+        category=LedgerCategory.SUBSCRIPTION_FEE, timestamp=_ago(days=20),
+    )
+    led.record(amount=-72.0, description="plan this month", category=LedgerCategory.SUBSCRIPTION_FEE)
+    assert led.recent_burn_rate() == pytest.approx(0.1)
+
+
+def test_the_current_fee_is_the_latest_booking(tmp_path):
+    led = _ledger(tmp_path)
+    led.record(
+        amount=-72.0, description="old plan",
+        category=LedgerCategory.SUBSCRIPTION_FEE, timestamp=_ago(days=20),
+    )
+    led.record(amount=-144.0, description="bigger plan", category=LedgerCategory.SUBSCRIPTION_FEE)
+    assert led.recent_burn_rate() == pytest.approx(0.2)
+
+
+def test_a_fee_not_booked_for_over_a_month_is_not_projected(tmp_path):
+    led = _ledger(tmp_path)
+    led.record(
+        amount=-72.0, description="cancelled plan",
+        category=LedgerCategory.SUBSCRIPTION_FEE, timestamp=_ago(days=40),
+    )
+    assert led.recent_burn_rate() == 0.0
 
 
 @pytest.mark.parametrize("owed_to_founder", [False, True])
