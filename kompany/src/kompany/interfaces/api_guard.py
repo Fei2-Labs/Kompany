@@ -187,12 +187,13 @@ def request_actor(request: Request) -> Any:
     settings = _settings()
     if settings is None:
         return Actor(API)  # settings unreadable: never treat that as "no token"
+    # Whatever else it carries, a request with a token is a token caller.
+    if request.headers.get("authorization") or request.query_params.get("token"):
+        return Actor(API)
     expected = _configured_token(settings)
     if not expected:
         return Actor(DASHBOARD_LOCAL) if local_browser_request(request) else Actor(API)
     _remember_token()
-    if request.headers.get("authorization") or request.query_params.get("token"):
-        return Actor(API)
     session = request.cookies.get("kompany_dashboard_session", "")
     ttl = getattr(settings, "dashboard_session_ttl_seconds", 30 * 24 * 60 * 60)
     if session and _dashboard_session_valid(expected, session, ttl):
