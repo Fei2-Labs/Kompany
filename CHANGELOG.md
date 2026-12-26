@@ -4,6 +4,11 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-26
+
+### Added
+- **A workflow step can end the run when there is nothing to work on** (#199). A `python_callable` step raises `kompany.plugins.NoData` with a reason; the run stops at that step, so no later step runs and no model is called without input. The run returns `status: no_data`, `ok: false`, `no_data_at` and `reason`, is audited as `workflow.no_data` (never `workflow.completed`), the scheduled-run row stores `no_data` with the reason, and `kompany workflows run` prints it. A failed read stays an ordinary exception and is reported as `failed`. New read-only `ExecutorContext.read_episode(project_id)` lets a step load a project's stored episode and pass real records to the next prompt. Plugin contract 1.4.0 to 1.5.0, additive (#203).
+
 ## [0.1.37] - 2026-12-25
 
 ### Added
