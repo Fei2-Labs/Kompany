@@ -144,14 +144,39 @@ def set_tool_policy(req: ToolPolicyRequest, request: Request) -> dict[str, Any]:
     from kompany.interfaces.api_guard import request_actor
 
     engine = get_engine()
-    return engine.set_tool_policy(
-        req.agent_role,
-        req.tool_name,
-        req.allowed,
-        reason=req.reason,
-        requires_approval=req.requires_approval,
-        actor=request_actor(request),
-    )
+    try:
+        return engine.set_tool_policy(
+            req.agent_role,
+            req.tool_name,
+            req.allowed,
+            reason=req.reason,
+            requires_approval=req.requires_approval,
+            actor=request_actor(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tools/policies/loosened")
+def list_loosened_policies() -> list[dict[str, Any]]:
+    """Policies loosened for the founder by a named role, newest first."""
+    return get_engine().list_loosened_policies()
+
+
+class UndoLooseningRequest(BaseModel):
+    agent_role: str
+    tool_name: str
+
+
+@router.post("/tools/policies/undo-loosening")
+def undo_policy_loosening(req: UndoLooseningRequest, request: Request) -> dict[str, Any]:
+    """Put one loosened policy back to what it was (always allowed: it tightens)."""
+    from kompany.interfaces.api_guard import request_actor
+
+    try:
+        return get_engine().undo_policy_loosening(req.agent_role, req.tool_name, actor=request_actor(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/tools/authorize")

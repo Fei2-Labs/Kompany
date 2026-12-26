@@ -281,6 +281,11 @@ def refusal(
             return f"{entrance} callers cannot loosen a tool policy"
         if entrance == API:
             return "a token caller cannot loosen a tool policy; log in to the dashboard"
+        if entrance == CLI and not actor.delegated:
+            return (
+                "the command line cannot loosen a tool policy on its own; use the dashboard, "
+                "or name who acts for the founder with --as <role> --owner-words-file <file>"
+            )
         return None
     if action == PROTECTED_SETTING:
         if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):

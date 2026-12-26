@@ -232,10 +232,18 @@ class FounderSurfacesMixin:
             or not current.allowed
             or (current.requires_approval and not requires_approval)
         )
+        before = (
+            {"allowed": current.allowed, "requires_approval": current.requires_approval}
+            if current is not None else None
+        )
+        after = {"allowed": bool(allowed), "requires_approval": bool(requires_approval)}
         if loosens:
+            for part in (agent_role, tool_name):
+                if not str(part or "").strip() or any(c in str(part) for c in "*?[]"):
+                    raise ValueError("loosen one role and one tool at a time; wildcards are not accepted")
             self.check_authority(
                 actor, POLICY_LOOSEN,
-                detail={"agent_role": agent_role, "tool_name": tool_name},
+                detail={"agent_role": agent_role, "tool_name": tool_name, "before": before, "after": after},
             )
         policy = self.tool_authorization.set(
             agent_role=agent_role,
@@ -248,7 +256,106 @@ class FounderSurfacesMixin:
         self.audit.record(
             "tool_authorization.policy_updated",
             f"Tool policy updated for {agent_role}:{tool_name}",
-            detail={**payload, "actor": actor.record(), "loosened": loosens},
+            detail={**payload, "actor": actor.record(), "loosened": loosens,
+                    "before": before, "after": after},
+            agent_role=agent_role,
+        )
+        if loosens and actor.delegated:
+            self._notify_delegated_loosening(agent_role, tool_name, actor, before, after)
+        return payload
+
+    def _notify_delegated_loosening(self, agent_role, tool_name, actor, before, after) -> None:
+        """Tell the founder: a Needs You card, and Telegram when configured."""
+        from kompany.state.models import ApprovalRequest
+
+        summary = (
+            f"Tool policy loosened for the founder by {actor.delegate}: "
+            f"{agent_role} / {tool_name} (verbal, unsigned)"
+        )
+        self.approvals.create(ApprovalRequest(
+            action_type="system_alert",
+            summary=summary,
+            payload={
+                "source": f"policy-loosened:{agent_role}:{tool_name}",
+                "message": "Undo with `kompany tool-policy-undo "
+                           f"{agent_role} {tool_name}` or POST /tools/policies/undo-loosening.",
+                "agent_role": agent_role,
+                "tool_name": tool_name,
+                "before": before,
+                "after": after,
+                "by": actor.delegate,
+                "owner_words": actor.owner_words,
+            },
+            requested_by="system",
+            severity="high",
+        ))
+        try:
+            self.dispatch_notifications(
+                [{"kind": "policy_loosened", "summary": summary, "severity": "high"}],
+                adapter="auto",
+            )
+        except Exception:  # noqa: BLE001 — the card above is the durable notice
+            pass
+
+    def list_loosened_policies(self) -> list[dict]:
+        """Policies whose latest change was a loosening done for the founder."""
+        latest: dict[tuple[str, str], dict] = {}
+        rows = self.db.execute(
+            "SELECT detail, timestamp FROM audit_log WHERE event_type = 'tool_authorization.policy_updated' "
+            "ORDER BY id DESC"
+        ).fetchall()
+        import json as _json
+
+        for row in rows:
+            try:
+                detail = _json.loads(row["detail"]) if isinstance(row["detail"], str) else (row["detail"] or {})
+            except ValueError:
+                continue
+            key = (str(detail.get("agent_role")), str(detail.get("tool_name")))
+            if key in latest:
+                continue
+            latest[key] = {**detail, "at": row["timestamp"]}
+        out = []
+        for (role, tool), detail in latest.items():
+            who = detail.get("actor") or {}
+            if detail.get("loosened") and who.get("on_behalf_of"):
+                out.append({
+                    "agent_role": role,
+                    "tool_name": tool,
+                    "by": who.get("by"),
+                    "on_behalf_of": who.get("on_behalf_of"),
+                    "signed": who.get("signed", False),
+                    "owner_words": who.get("owner_words"),
+                    "before": detail.get("before"),
+                    "after": detail.get("after"),
+                    "at": detail.get("at"),
+                })
+        return sorted(out, key=lambda r: r["at"] or "", reverse=True)
+
+    def undo_policy_loosening(self, agent_role: str, tool_name: str, *, actor) -> dict:
+        """Put a policy back to what it was before a loosening done for the founder.
+
+        Undoing only tightens, so every entrance may do it.
+        """
+        match = next(
+            (r for r in self.list_loosened_policies()
+             if r["agent_role"] == agent_role and r["tool_name"] == tool_name),
+            None,
+        )
+        if match is None:
+            raise ValueError(f"No loosening done for the founder is open for {agent_role}/{tool_name}")
+        before = match.get("before") or {"allowed": False, "requires_approval": True}
+        payload = self.set_tool_policy(
+            agent_role, tool_name, bool(before["allowed"]),
+            reason="undo loosening done for the founder",
+            requires_approval=bool(before["requires_approval"]),
+            actor=actor,
+        )
+        self.audit.record(
+            "tool_authorization.loosening_undone",
+            f"Undid loosening of {agent_role}:{tool_name}",
+            detail={"agent_role": agent_role, "tool_name": tool_name, "restored": before,
+                    "undone_by": actor.record()},
             agent_role=agent_role,
         )
         return payload
