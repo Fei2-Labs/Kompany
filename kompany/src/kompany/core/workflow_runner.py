@@ -21,7 +21,7 @@ from typing import Any, Callable, Mapping
 
 import yaml
 
-from kompany.plugins.contract import AutonomyTier, CostEstimate
+from kompany.plugins.contract import AutonomyTier, CostEstimate, NoData
 
 
 class WorkflowYAMLInvalid(ValueError):
@@ -45,6 +45,12 @@ class StepResult:
     cost_usd: float = 0.0
     skipped: bool = False
     error: str | None = None
+    no_data: str | None = None
+    """Why the step had nothing to work on; set, it ends the run early."""
+
+
+def no_data_result(step_id: str, exc: NoData) -> StepResult:
+    return StepResult(step_id=step_id, no_data=str(exc) or "no data")
 
 
 @dataclass
@@ -60,7 +66,12 @@ class WorkflowRunResult:
 
     @property
     def ok(self) -> bool:
-        return all(s.error is None for s in self.steps)
+        return all(s.error is None and s.no_data is None for s in self.steps)
+
+    @property
+    def no_data_step(self) -> StepResult | None:
+        """The step that ended the run because it had nothing to work on."""
+        return next((s for s in self.steps if s.no_data is not None), None)
 
 
 # A StepExecutor takes the step dict + accumulated prior outputs + a free-form
@@ -304,12 +315,14 @@ class WorkflowRunner:
                 step = {**step, "autonomy_tier": "auto"}
             try:
                 step_res = self._step_executor(step, outputs, ctx)
+            except NoData as exc:
+                step_res = no_data_result(step["id"], exc)
             except Exception as exc:  # noqa: BLE001 — surface via StepResult.error
                 step_res = StepResult(
                     step_id=step["id"], error=f"{type(exc).__name__}: {exc}"
                 )
             result.steps.append(step_res)
-            if step_res.error:
+            if step_res.error or step_res.no_data is not None:
                 break
             outputs[step_res.step_id] = step_res.output
 

@@ -183,6 +183,13 @@ def workflows_run_cmd(
             f"(${result['total_cost_usd']:.2f} spent so far, run {result['run_id']})"
         )
         return
+    if result["status"] == "no_data":
+        console.print(
+            f"Workflow {workflow_id}: [yellow]no data[/yellow] at '{result['no_data_at']}' — "
+            f"{result['reason']}. Stopped there; "
+            f"${result['total_cost_usd']:.2f} spent (run {result['run_id']})"
+        )
+        return
     status = "[green]ok[/green]" if result["ok"] else "[red]failed[/red]"
     console.print(
         f"Workflow {workflow_id}: {status} — {len(result['steps'])} step(s), "

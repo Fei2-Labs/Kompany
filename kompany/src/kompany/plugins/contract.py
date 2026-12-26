@@ -39,6 +39,16 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+class NoData(Exception):
+    """Contract 1.5.0: a ``python_callable`` step found nothing to work on.
+
+    Raise it with a short reason to end the workflow run at that step. No
+    later step runs, so nothing is spent on a model call without input. The
+    run is reported with ``status: no_data``: neither completed nor failed.
+    Use an ordinary exception when the data exists but cannot be read.
+    """
+
+
 class SideEffect(str, Enum):
     """How invasive is a Tool call.
 
