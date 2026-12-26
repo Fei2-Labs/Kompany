@@ -152,7 +152,7 @@ def test_invalid_input(engine, args, match):
     assert engine.approvals.list_pending() == []
 
 
-def test_cli_file_approve_and_show_debt(engine, monkeypatch):
+def test_cli_file_approve_and_show_debt(engine, monkeypatch, tmp_path):
     from kompany.interfaces import cli
 
     for mod in ("projects", "approvals"):
@@ -164,7 +164,10 @@ def test_cli_file_approve_and_show_debt(engine, monkeypatch):
     assert r.exit_code == 0, r.output
     aid = engine.approvals.list_pending()[-1].id
     assert aid in r.output
-    assert run(cli.app, ["approve", aid]).exit_code == 0
+    # The command line approves only when it names who acts for the founder.
+    words = tmp_path / "owner-words.txt"
+    words.write_text("Yes, go ahead. (made-up text)", encoding="utf-8")
+    assert run(cli.app, ["approve", aid, "--as", "cfo", "--owner-words-file", str(words)]).exit_code == 0
     assert '"owed_to_founder": 80.0' in run(cli.app, ["budgets", "--json"]).output
     again = run(cli.app, ["paid-expense", "p1", "80", "tools", "--receipt", "r1"])
     assert again.exit_code == 1 and "already booked" in again.output

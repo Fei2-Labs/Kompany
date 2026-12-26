@@ -140,6 +140,11 @@ def refusal(actor: Actor, action: str, *, action_type: str | None = None, settin
             return f"{entrance} callers cannot approve cards"
         if entrance == API:
             return "a token caller cannot approve cards; log in to the dashboard"
+        if entrance == CLI and not actor.delegated:
+            return (
+                "the command line cannot approve on its own; approve in the dashboard, "
+                "or name who acts for the founder with --as <role> --owner-words-file <file>"
+            )
         return None
     if action == SESSION_GO:
         if entrance == TELEGRAM:

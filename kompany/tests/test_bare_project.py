@@ -122,7 +122,7 @@ def test_budget_is_funded_on_approval(engine):
     assert engine.project_budget(pid)["funded"] == pytest.approx(20.0)
 
 
-def test_cli_project_create_then_approve(engine, monkeypatch):
+def test_cli_project_create_then_approve(engine, monkeypatch, tmp_path):
     from kompany.interfaces import cli
     import kompany.interfaces.cli_parts.common as common
 
@@ -138,6 +138,9 @@ def test_cli_project_create_then_approve(engine, monkeypatch):
     approval_id = engine.approvals.list_pending()[-1].id
     dup = runner.invoke(cli.app, ["project-create", "--name", "web shop"])
     assert dup.exit_code == 1 and "duplicate name" in dup.output
-    assert runner.invoke(cli.app, ["approve", approval_id]).exit_code == 0
+    # The command line approves only when it names who acts for the founder.
+    words = tmp_path / "owner-words.txt"
+    words.write_text("Yes, go ahead. (made-up text)", encoding="utf-8")
+    assert runner.invoke(cli.app, ["approve", approval_id, "--as", "coo", "--owner-words-file", str(words)]).exit_code == 0
     listed = runner.invoke(cli.app, ["projects", "--json"])
     assert "Web shop" in listed.output

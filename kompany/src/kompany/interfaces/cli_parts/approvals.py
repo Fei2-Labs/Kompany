@@ -22,17 +22,18 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+from kompany.interfaces.cli_parts.delegation import AS_HELP, WORDS_HELP, cli_actor
+
+
 def _cli_actor():
-    from kompany.core.approval_identity import CLI, Actor
-
-    return Actor(CLI)
+    return cli_actor()
 
 
-def _approve(engine, approval_id: str, comment: str | None):
+def _approve(engine, approval_id: str, comment: str | None, actor):
     from kompany.core.approval_identity import ApprovalRefused
 
     try:
-        return engine.approve_request(approval_id, actor=_cli_actor(), comment_body=comment)
+        return engine.approve_request(approval_id, actor=actor, comment_body=comment)
     except ApprovalRefused as exc:
         console.print(f"[red]Approval refused: {exc}[/red]")
         raise typer.Exit(1) from exc
@@ -72,12 +73,19 @@ def approvals(
 @app.command()
 def approve(
     approval_id: str = typer.Argument(..., help="Approval request ID"),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Approve a pending request."""
+    """Approve a pending request for the founder (approve in the dashboard otherwise).
+
+    The command line alone cannot approve. With --as and --owner-words-file the
+    approval is recorded as that role acting for the founder, verbal and unsigned.
+    """
+    actor = cli_actor(as_role, owner_words_file)
     engine = _get_engine(config)
-    payload = _approve(engine, approval_id, None)
+    payload = _approve(engine, approval_id, None, actor)
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
@@ -203,12 +211,15 @@ def approval_show(
 def approval_approve(
     approval_id: str = typer.Argument(..., help="Approval request ID"),
     comment: str = typer.Option("", "--comment"),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json"),
 ):
-    """Approve an approval, optionally with a comment."""
+    """Approve for the founder, optionally with a comment (see ``kompany approve``)."""
+    actor = cli_actor(as_role, owner_words_file)
     engine = _get_engine(config)
-    payload = _approve(engine, approval_id, comment or None)
+    payload = _approve(engine, approval_id, comment or None, actor)
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
