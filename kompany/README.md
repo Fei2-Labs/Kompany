@@ -49,7 +49,7 @@ Provider detection is automatic based on model name prefix (e.g. `gpt-` → Open
 
 `kompany-mcp` serves the tools over stdio (Claude Code and similar), unchanged.
 
-`kompany-mcp-http` serves the same tools over Streamable HTTP at `/mcp` (for the MCP hub and ChatGPT). It needs the
+`kompany-mcp-http` serves the read-only tools over Streamable HTTP at `/mcp` (for remote clients). It needs the
 `mcp` extra:
 
 ```bash
@@ -57,6 +57,10 @@ KOMPANY_MCP_TOKEN=<at least 32 characters> KOMPANY_MCP_HOST=<bind address> KOMPA
 ```
 
 Every request needs `Authorization: Bearer <KOMPANY_MCP_TOKEN>` (401 otherwise; failed attempts are rate-limited) and
-the server refuses to start without a token. It exposes every tool, including the ones that approve, spend, restore
-backups or change credentials, so keep it on loopback or a private network and let the hub's tool allowlist decide
-what a client may call. Run one process only. Optional `KOMPANY_MCP_ALLOWED_HOSTS` limits the Host header.
+the server refuses to start without a token. It offers only the read tools named in `READ_ONLY_TOOLS`
+(`interfaces/mcp_http.py`); every other tool, including one added to the engine later, is refused until someone adds
+it to that list on purpose. Calls are forwarded to the running engine: when the engine cannot be reached, the call
+fails, and the service never opens the database itself. At start it compares its version with the engine's
+(`GET /version`) and refuses to start, filing a system alert, when they differ or the engine cannot be reached, so
+upgrade it together with the engine and restart only this service. Keep it on loopback or a private network. Run one
+process only. Optional `KOMPANY_MCP_ALLOWED_HOSTS` limits the Host header.
