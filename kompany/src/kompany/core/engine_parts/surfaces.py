@@ -226,40 +226,48 @@ class FounderSurfacesMixin:
         from kompany.core.approval_identity import POLICY_LOOSEN, require_actor
 
         actor = require_actor(actor)
-        current = self.tool_authorization.get(agent_role, tool_name)
-        loosens = bool(allowed) and (
-            current is None
-            or not current.allowed
-            or (current.requires_approval and not requires_approval)
-        )
-        before = (
-            {"allowed": current.allowed, "requires_approval": current.requires_approval}
-            if current is not None else None
-        )
-        after = {"allowed": bool(allowed), "requires_approval": bool(requires_approval)}
-        if loosens:
-            for part in (agent_role, tool_name):
-                if not str(part or "").strip() or any(c in str(part) for c in "*?[]"):
-                    raise ValueError("loosen one role and one tool at a time; wildcards are not accepted")
-            self.check_authority(
-                actor, POLICY_LOOSEN,
+        refused: str | None = None
+        # Reading the policy, judging the change and writing it (with its
+        # audit row) is one transaction, so the judgement always matches the
+        # policy that is actually replaced, also across processes.
+        with self.db.write_transaction():
+            current = self.tool_authorization.get(agent_role, tool_name)
+            loosens = bool(allowed) and (
+                current is None
+                or not current.allowed
+                or (current.requires_approval and not requires_approval)
+            )
+            before = (
+                {"allowed": current.allowed, "requires_approval": current.requires_approval}
+                if current is not None else None
+            )
+            after = {"allowed": bool(allowed), "requires_approval": bool(requires_approval)}
+            if loosens:
+                for part in (agent_role, tool_name):
+                    if not str(part or "").strip() or any(c in str(part) for c in "*?[]"):
+                        raise ValueError("loosen one role and one tool at a time; wildcards are not accepted")
+                refused = self.authority_reason(actor, POLICY_LOOSEN)
+            if refused is None:
+                policy = self.tool_authorization.set(
+                    agent_role=agent_role,
+                    tool_name=tool_name,
+                    allowed=allowed,
+                    reason=reason,
+                    requires_approval=requires_approval,
+                )
+                payload = policy.model_dump(mode="json")
+                self.audit.record(
+                    "tool_authorization.policy_updated",
+                    f"Tool policy updated for {agent_role}:{tool_name}",
+                    detail={**payload, "actor": actor.record(), "loosened": loosens,
+                            "before": before, "after": after},
+                    agent_role=agent_role,
+                )
+        if refused is not None:
+            self.refuse(
+                actor, POLICY_LOOSEN, refused,
                 detail={"agent_role": agent_role, "tool_name": tool_name, "before": before, "after": after},
             )
-        policy = self.tool_authorization.set(
-            agent_role=agent_role,
-            tool_name=tool_name,
-            allowed=allowed,
-            reason=reason,
-            requires_approval=requires_approval,
-        )
-        payload = policy.model_dump(mode="json")
-        self.audit.record(
-            "tool_authorization.policy_updated",
-            f"Tool policy updated for {agent_role}:{tool_name}",
-            detail={**payload, "actor": actor.record(), "loosened": loosens,
-                    "before": before, "after": after},
-            agent_role=agent_role,
-        )
         if loosens and actor.delegated:
             self._notify_delegated_loosening(agent_role, tool_name, actor, before, after)
         return payload
