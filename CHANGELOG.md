@@ -4,6 +4,23 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Approvals record the real approver.** Every approval, rejection, packet execution, delivery release, tool policy change and remote command carries the entrance it came through (`dashboard`, `cli`, `api`, `mcp`, `sdk`, `telegram`, or an automatic approver), stored in `resolved_by` and the audit log; nothing falls back to the founder, and the storage layer needs the name too. The engine decides what each entrance may do (`core/approval_identity.py`); refusals write an `approval.refused` audit row and leave the card as it was. The ledger keeps its founder marker unchanged.
+- **Where cards are approved.** The dashboard and the desktop app with the login cookie approve as before. REST calls with a Bearer header or `?token=`, MCP (stdio, `/mcp/tool` and remote commands) and the Python SDK can no longer approve cards, continue a waiting session or loosen a tool policy; MCP can also no longer change the Telegram chat ids, the dashboard or mobile tokens or the vault key. Rejecting, tightening and reading stay open. Telegram continues waiting sessions from an allowed chat as before. The auto-approve policy approves only tool actions, the system resolves only system alerts.
+- **Command line approval names who acts for the founder.** `kompany approve <id>`, `kompany approval approve <id>`, loosening with `kompany set-tool-policy` and GO for a waiting session with `kompany directive` need `--as <role> --owner-words-file <file>`; the action is recorded as that role for the founder, verbal and unsigned, and pages show it that way. This is a record of what someone states, not a check. Loosening a policy this way notifies the founder; `kompany tool-policy-loosened` and `kompany tool-policy-undo <role> <tool>` (also `GET /tools/policies/loosened`, `POST /tools/policies/undo-loosening`) list and undo such loosenings. One role and one tool at a time; wildcards are refused.
+- **New users and desktop users set up a login before they approve most cards.** Without a dashboard token, a browser on the same machine may approve only `system_alert`, `glossary_review`, `directive_execution`, `delivery_approval`, `override`, and `project_create` with a budget of 0; it is recorded as "approved locally without login". Other cards, executing an approved packet, releasing a delivery, GO for a waiting session and loosening a policy wait for a login, and the card says how to set one up: create a token of at least 32 characters, put `web_dashboard_token: <token>` in `config.yaml` in the engine's data folder (readable only by your user) or run `kompany credential-set web_dashboard_token` for that folder, restart the engine or the app, and log in once. Direct directives and project execution start work without an approval card, with or without a login.
+- **Without a dashboard token the API answers only local host names** (`127.0.0.1`, `localhost`, `[::1]`) and names listed in `KOMPANY_ALLOWED_HOSTS`; other requests get 421.
+- **`kompany-mcp-http` offers only read tools and never opens the database.** It serves a fixed list of read tools; any other tool, also one added to the engine later, stays closed until it is added on purpose. Calls go to the running engine; when the engine cannot be reached the call fails.
+
+### Fixed
+- **An approved decision packet runs once.** A second execution, in a row or at the same moment, is refused; a run that failed or stopped keeps its claim, and the card says that a new card is needed. A delivery is released once.
+
+### Upgrade notes
+- **Some installations refuse to start after the upgrade.** `KOMPANY_ALLOWED_HOSTS` with a wildcard, an entry starting with a dot or an empty entry stops the server: list exact host names separated by commas. Without a dashboard token, a `KOMPANY_ALLOWED_HOSTS` entry that names another host also stops it: set `WEB_DASHBOARD_TOKEN` (or `web_dashboard_token` in `config.yaml`); a token is needed behind any proxy. Set `KOMPANY_ALLOW_OPEN_BIND=1` only if the proxy in front itself checks who calls.
+- **`kompany-mcp-http` refuses to start** when its version differs from the engine's or the engine cannot be reached, and files a system alert. Upgrade it together with the engine and restart only this service.
+- **Scripts that approved through the API with a token, through MCP, the SDK or plain `kompany approve` stop working.** Approve in the dashboard, or use the command line form with `--as` and `--owner-words-file`.
+- Going back to the previous version needs no database step: no table or column changed. Cards approved meanwhile keep the new `resolved_by` values, which the previous version shows as plain text.
+
 ## [0.1.38] - 2026-12-26
 
 ### Added

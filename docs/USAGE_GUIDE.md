@@ -428,7 +428,7 @@ Pass any of them in `--json-inputs` to override the engine's value. A fresh comp
 kompany workflows run landing-page-launch --json-inputs '{"product": "Invoice reconciliation for Shopify stores, done by AI overnight"}'
 ```
 
-The last step (`ship_authorization`) is `autonomy_tier: approval`. The run stops there with `status: paused` and files a `workflow_step` card in your inbox carrying the launch packet, the CEO's prompt preview and the step's cost estimate. Approve the card (`kompany inbox` to see it, then `kompany approval approve <id>`; the web inbox; or `POST /approvals/{id}/approve`) and the run resumes at that step; reject it and the run stops with a `workflow.cancelled` audit row. The four steps before the gate are never re-run.
+The last step (`ship_authorization`) is `autonomy_tier: approval`. The run stops there with `status: paused` and files a `workflow_step` card in your inbox carrying the launch packet, the CEO's prompt preview and the step's cost estimate. Approve the card (`kompany inbox` to see it, then approve it in the web inbox; see [Who approves](#who-approves) for the command line and the API) and the run resumes at that step; reject it and the run stops with a `workflow.cancelled` audit row. The four steps before the gate are never re-run.
 
 ### Where the cost lands
 
@@ -501,7 +501,7 @@ Categories:
 - `refund` — Returned funds
 - `founder_advance` — Money the founder paid privately; the rows add up to what the company owes the founder. Not income
 
-An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP. Paying the founder back is not booked yet.
+An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP, the SDK or automatic approval. Paying the founder back is not booked yet.
 
 ---
 
@@ -583,6 +583,28 @@ Three kinds of cards land in the INBOX from harness execution:
 - **`project_envelope_topup` — the project's budget envelope is exhausted.** Tasks are parked (never refused) and one top-up card per project shows the suggested amount. Approving actually moves money: the envelope is funded from unallocated treasury and parked tasks run on the project's next execution. If the treasury can't cover it yet, the approval stands — it retries once funds free up. Rejecting parks the project with explicit next steps.
 - **`harness_budget_increase` — a session hit its per-task cap.** The run pauses (the session is saved) and the card shows the cap, the amount spent, and the proposed increase. Approving raises the task's cap for real — re-run the project and the session continues from where it stopped. The payload slots `approved_top_up_usd` / `approved_increase_usd` are honored ahead of the suggested amounts — the hook for founder-edited amounts in a future inbox UI.
 
+### Who approves
+
+Every approval records who really approved it. The card keeps the entrance in `resolved_by` and the pages show a readable label; nothing falls back to the founder.
+
+| Entrance | Approve a card | GO for a waiting session | Loosen a tool policy | Recorded as |
+|---|---|---|---|---|
+| Dashboard or desktop app, logged in (login cookie) | yes | yes | yes | `dashboard` |
+| Telegram, from a chat in `telegram_allowed_chat_ids` | no cards | yes | no | `telegram` |
+| Command line with `--as <role> --owner-words-file <file>` | yes | yes | yes | the role, "for the founder (verbal, unsigned)" |
+| Command line without them | no | no | no | refused |
+| REST with `Authorization: Bearer` or `?token=` | no | no | no | refused |
+| MCP (stdio, `/mcp/tool`, remote commands) and the Python SDK | no | no | no | refused |
+| Local browser, no dashboard token set | only `system_alert`, `glossary_review`, `directive_execution`, `delivery_approval`, `override`, `project_create` with budget 0 | no | no | `dashboard-local`, "approved locally without login" |
+
+Rejecting, tightening a policy and reading stay open to every entrance. The automatic approvers keep their own cards: the auto-approve policy approves only tool actions, the system resolves only system alerts. Refusals write an `approval.refused` audit row and leave the card as it was.
+
+The command line form is a record, not proof: `--as cfo --owner-words-file words.txt` stores the role and the founder's words with the card, marked as a verbal authorization that is not signed. The same holds for policy loosening (`kompany set-tool-policy ... --as ...`), which also notifies the founder; `kompany tool-policy-loosened` lists such loosenings and `kompany tool-policy-undo <role> <tool>` puts one back. GO for a waiting session from `kompany directive` works the same way.
+
+Without a dashboard token there is no login. A browser on the same machine (loopback address, no forwarding headers, Host `127.0.0.1`, `localhost` or `[::1]`, Origin equal to the engine's own address or the desktop app) may approve only the card types above; any other card says why it waits and how to set up a login: create a token of at least 32 characters, put `web_dashboard_token: <token>` in `config.yaml` in the engine's data folder (readable only by your user), or run `kompany credential-set web_dashboard_token` for that data folder (it asks for the value without showing it); restart the engine or the app; log in once with the token. Executing an approved packet, releasing a delivery, GO for a waiting session and loosening a policy need the login too. Once an engine has had a token, losing it does not turn local approval back on. Direct directives and project execution start work without an approval card, with or without a login.
+
+An approved decision packet runs once: a second execution, also at the same moment, is refused, and a run that failed or stopped keeps its claim, so a new card is needed. A delivery is released once.
+
 ### If the CLI Is Missing
 
 If the CLI for your chosen source isn't on PATH (say you picked the Claude subscription but `claude` isn't installed), nothing crashes: the engine records a `harness_vehicle_missing` health event with an install hint, and tasks fall back to the legacy single-shot, text-only mode until you install the CLI or switch the source in Settings.
@@ -605,7 +627,8 @@ kompany tools propose email.send \
   --json-inputs '{"to": "lead@example.com", "subject": "Hi", "body": "Hello"}' \
   --summary "Outreach to lead" --reason "follow up on signup"
 kompany inbox                       # the card appears here
-kompany approve <approval-id>       # executes the send for real
+# approve the card in the dashboard: that executes the send for real
+# (from the command line: kompany approve <approval-id> --as <role> --owner-words-file <file>)
 ```
 
 Same operations everywhere: REST `GET /tools` + `POST /tools/propose`, MCP `kompany_tools_list` / `kompany_tools_propose`, SDK `k.tools_list()` / `k.tools_propose(...)`.
