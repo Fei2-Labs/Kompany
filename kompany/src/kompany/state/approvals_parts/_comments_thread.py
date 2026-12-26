@@ -143,16 +143,32 @@ class _CommentsThreadMixin:
     # ------------------------------------------------------------------
 
     def update_payload(self, request_id: str, patch: dict) -> ApprovalRequest | None:
-        """Merge ``patch`` into the request's payload without changing status."""
-        request = self.get(request_id)
-        if request is None:
-            return None
-        merged = {**(request.payload or {}), **patch}
-        self.db.execute(
-            "UPDATE approval_requests SET payload = ? WHERE id = ?",
-            (json.dumps(merged), request_id),
-        )
-        self.db.commit()
+        """Merge ``patch`` into the request's payload without changing status.
+
+        The merge happens in the database (one ``json_set`` per top-level key),
+        so a concurrent writer's keys, such as a run-once claim, are never
+        replaced by an older copy. The claim markers themselves can only be
+        set by the claim (``CLAIM_MARKERS``).
+        """
+        from kompany.state.approvals_parts._shared import CLAIM_MARKERS
+
+        blocked = sorted(set(patch) & CLAIM_MARKERS)
+        if blocked:
+            raise ValueError(f"payload keys {blocked} are set only by the run-once claim")
+        if patch:
+            path_args: list[str] = []
+            params: list[str] = []
+            for key, value in patch.items():
+                path_args.append("?, json(?)")
+                params += ["$." + json.dumps(str(key)), json.dumps(value, default=str)]
+            result = self.db.execute(
+                "UPDATE approval_requests SET payload = json_set(COALESCE(payload, '{}'), "
+                + ", ".join(path_args) + ") WHERE id = ?",
+                (*params, request_id),
+            )
+            self.db.commit()
+            if result.rowcount == 0:
+                return None
         return self.get(request_id)
 
     def set_predecessor(

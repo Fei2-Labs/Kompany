@@ -106,11 +106,14 @@ def file_alert(req: AlertRequest) -> dict[str, Any]:
         # the latest failure rather than the first one. Stays pending.
         engine.db.execute(
             """UPDATE approval_requests
-               SET summary = ?, payload = ?, severity = ?, created_at = ?
+               SET summary = ?,
+                   payload = json_set(COALESCE(payload, '{}'), '$.source', ?, '$.message', ?),
+                   severity = ?, created_at = ?
                WHERE id = ?""",
             (
                 req.title,
-                json.dumps({"source": req.source, "message": req.message}),
+                req.source,
+                req.message,
                 req.severity,
                 now_iso,
                 existing.id,

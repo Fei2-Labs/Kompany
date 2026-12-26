@@ -17,6 +17,15 @@ COMMENT_BY_TYPES: frozenset[str] = frozenset({"user", "agent", "system"})
 _MAX_THREAD_HOPS = 10
 
 
+# Payload keys only the run-once claim writes (see core/engine_parts/execution.py).
+CLAIM_MARKERS = frozenset({
+    "execution_claimed_at",
+    "execution_claimed_by",
+    "release_claimed_at",
+    "release_claimed_by",
+})
+
+
 class IllegalApprovalTransition(ValueError):
     """Raised when a state transition is not legal under the state machine.
 
