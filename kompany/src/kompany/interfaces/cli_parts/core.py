@@ -152,10 +152,7 @@ _CHANNEL_PAUSE_STATUSES = frozenset({"clarify", "gated"})
 
 
 
-def _directive_actor():
-    from kompany.core.approval_identity import CLI, Actor
-
-    return Actor(CLI)
+from kompany.interfaces.cli_parts.delegation import AS_HELP, WORDS_HELP, cli_actor  # noqa: E402
 
 @app.command()
 def directive(
@@ -173,6 +170,8 @@ def directive(
         "-i",
         help="Stay in the session: answer the CEO's clarify questions and GO/abandon gates on stdin until it resolves.",
     ),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
     """Send a directive into the CEO channel.
@@ -181,17 +180,22 @@ def directive(
     clarify question or posts a spend gate, the result carries a session_id —
     re-invoke with ``--session <id>`` to continue (scripts), or use
     ``--interactive`` to answer inline on stdin until the session resolves.
+
+    GO for a waiting session (go / g / yes / y, also at the interactive
+    prompt) needs ``--as <role> --owner-words-file <file>``: it is recorded as
+    that role acting for the founder, unsigned. Abandoning needs neither.
     """
+    actor = cli_actor(as_role, owner_words_file)
     engine = _get_engine(config)
     with console.status("[bold]CEO processing directive..."):
-        result = engine.process_directive(text, session_id=session, actor=_directive_actor())
+        result = engine.process_directive(text, session_id=session, actor=actor)
 
     if as_json:
         _emit_json(result.to_dict())
         return
 
     if interactive:
-        _run_channel_interactive(engine, result)
+        _run_channel_interactive(engine, result, actor)
         return
 
     _render_directive_result(result)
@@ -223,7 +227,7 @@ def _render_directive_result(result) -> None:
     console.print(Panel(result.message, title=title))
 
 
-def _run_channel_interactive(engine, result) -> None:
+def _run_channel_interactive(engine, result, actor) -> None:
     """Drive a session to resolution: answer clarify questions and GO/abandon
     gates on stdin. The engine enforces the clarify cap, so this loop cannot
     run forever — at the cap the CEO returns a non-pausing status."""
@@ -241,7 +245,7 @@ def _run_channel_interactive(engine, result) -> None:
                 reply = typer.prompt("GO / abandon").strip().lower()
                 if reply in {"go", "g", "yes", "y"}:
                     with console.status("[bold]Executing..."):
-                        result = engine.channel_go(sid, actor=_directive_actor())
+                        result = engine.channel_go(sid, actor=actor)
                     break
                 if reply in {"abandon", "a", "no", "n"}:
                     result = engine.channel_abandon(sid)
@@ -261,7 +265,7 @@ def _run_channel_interactive(engine, result) -> None:
             result = engine.channel_abandon(sid)
             continue
         with console.status("[bold]CEO processing reply..."):
-            result = engine.process_directive(reply, session_id=sid, actor=_directive_actor())
+            result = engine.process_directive(reply, session_id=sid, actor=actor)
 
 
 channel_app = typer.Typer(

@@ -275,6 +275,11 @@ def refusal(
             return f"{entrance} callers cannot continue a waiting session"
         if entrance == API:
             return "a token caller cannot continue a waiting session; log in to the dashboard"
+        if entrance == CLI and not actor.delegated:
+            return (
+                "the command line cannot continue a waiting session on its own; use the dashboard, "
+                "or name who acts for the founder with --as <role> --owner-words-file <file>"
+            )
         return None
     if action == POLICY_LOOSEN:
         if entrance in (MCP, SDK, TELEGRAM, AUTO_APPROVE_POLICY, SYSTEM):
