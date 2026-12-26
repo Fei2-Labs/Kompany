@@ -41,15 +41,7 @@ class _TransitionsMixin:
     ) -> ApprovalRequest | None:
         """Mark a card approved. ``approved_by`` is required: no default identity."""
         approved_by = _require_resolver(approved_by)
-        result = self._resolve(request_id, ApprovalStatus.APPROVED, approved_by, None)
-        if result is not None and comment_body:
-            self.add_comment(
-                approval_id=request_id,
-                body=comment_body,
-                by_type="user",
-                by_id=approved_by,
-            )
-        return result
+        return self._resolve_atomic(request_id, ApprovalStatus.APPROVED, approved_by, None, comment_body)
 
     def reject(
         self,
@@ -61,15 +53,67 @@ class _TransitionsMixin:
     ) -> ApprovalRequest | None:
         """Mark a card rejected. ``rejected_by`` is required: no default identity."""
         rejected_by = _require_resolver(rejected_by)
-        result = self._resolve(request_id, ApprovalStatus.REJECTED, rejected_by, reason)
-        if result is not None and comment_body:
-            self.add_comment(
-                approval_id=request_id,
-                body=comment_body,
-                by_type="user",
-                by_id=rejected_by,
+        return self._resolve_atomic(request_id, ApprovalStatus.REJECTED, rejected_by, reason, comment_body)
+
+    def _resolve_atomic(
+        self,
+        request_id: str,
+        status: ApprovalStatus,
+        resolved_by: str,
+        reason: str | None,
+        comment_body: str | None,
+    ) -> ApprovalRequest | None:
+        """Check the current state and move it in one transaction."""
+        with self.db.write_transaction():
+            existing = self.get(request_id)
+            if existing is None:
+                return None
+            if existing.status == status:
+                return existing  # idempotent, see _resolve
+            self._assert_transition(existing.status, status)
+            self.transition(
+                request_id, from_status=existing.status, to_status=status,
+                resolved_by=resolved_by, reason=reason,
             )
-        return result
+            if comment_body:
+                self.add_comment(approval_id=request_id, body=comment_body, by_type="user", by_id=resolved_by)
+        _publish_inbox_updated(f"resolved.{status.value}", request_id)
+        return self.get(request_id)
+
+    def transition(
+        self,
+        request_id: str,
+        *,
+        from_status: ApprovalStatus,
+        to_status: ApprovalStatus,
+        resolved_by: str,
+        reason: str | None = None,
+        payload_patch: dict | None = None,
+    ) -> None:
+        """Move a card from ``from_status`` only; fail when it changed meanwhile.
+
+        ``payload_patch`` keys are merged into the payload in the same
+        statement. Call inside ``db.write_transaction()`` together with the
+        audit row that belongs to the change.
+        """
+        import json
+
+        sets = "status = ?, resolved_by = ?, resolution_reason = ?, resolved_at = datetime('now')"
+        params: list = [to_status.value, resolved_by, reason]
+        if payload_patch:
+            pairs = []
+            for key, value in payload_patch.items():
+                pairs.append("?, json(?)")
+                params += ["$." + json.dumps(str(key)), json.dumps(value, default=str)]
+            sets += ", payload = json_set(COALESCE(payload, '{}'), " + ", ".join(pairs) + ")"
+        result = self.db.execute(
+            f"UPDATE approval_requests SET {sets} WHERE id = ? AND status = ?",
+            (*params, request_id, from_status.value),
+        )
+        if result.rowcount != 1:
+            raise IllegalApprovalTransition(
+                f"approval {request_id} changed while it was being resolved; try again"
+            )
 
     def request_revision(
         self,

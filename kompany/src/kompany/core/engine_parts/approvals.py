@@ -148,9 +148,18 @@ class ApprovalsMixin:
         The one place that decides what an entrance may do; interfaces only
         say which entrance they are (``core/approval_identity.py``).
         """
-        from kompany.core.approval_identity import ApprovalRefused, refusal, require_actor
+        from kompany.core.approval_identity import require_actor
 
         actor = require_actor(actor)
+        reason = self.authority_reason(actor, action, request=request)
+        if reason is None:
+            return
+        self.refuse(actor, action, reason, request=request, detail=detail)
+
+    def authority_reason(self, actor, action: str, *, request: ApprovalRequest | None = None) -> str | None:
+        """Why ``actor`` may not do ``action``; ``None`` when it may. Writes nothing."""
+        from kompany.core.approval_identity import refusal
+
         reason = self._local_mode_refusal(actor)
         if reason is None:
             reason = refusal(
@@ -161,8 +170,20 @@ class ApprovalsMixin:
                 payload=request.payload if request is not None else None,
                 handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
             )
-        if reason is None:
-            return
+        return reason
+
+    def refuse(
+        self,
+        actor,
+        action: str,
+        reason: str,
+        *,
+        request: ApprovalRequest | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Write the approval.refused audit row and raise ApprovalRefused."""
+        from kompany.core.approval_identity import ApprovalRefused
+
         record = {"action": action, **actor.record(), "reason": reason}
         if request is not None:
             record.update(approval_id=request.id, action_type=request.action_type)
@@ -254,6 +275,7 @@ class ApprovalsMixin:
         *,
         actor,
         comment_body: str | None = None,
+        audit_context: dict | None = None,
     ) -> dict | None:
         """Approve a pending request on behalf of ``actor`` (required).
 
@@ -262,33 +284,62 @@ class ApprovalsMixin:
         delegated approval also stores ``approval_identity`` in its payload.
         """
         from kompany.core.approval_identity import APPROVE, require_actor
+        from kompany.state.models import ApprovalStatus
 
         actor = require_actor(actor)
-        existing = self.approvals.get(request_id)
-        if existing is None:
-            return None
-        self.check_authority(actor, APPROVE, request=existing)
-        request = self.approvals.approve(
-            request_id,
-            approved_by=actor.recorded_as,
-            comment_body=comment_body,
-        )
-        if request is not None and existing.status.value != "approved" and actor.delegated:
-            request = self.approvals.update_payload(
-                request_id, {"approval_identity": actor.record()}
-            ) or request
+        refused: str | None = None
+        retry = False
+        # The state check, the move to approved, the identity and the audit
+        # row are one transaction: either all are stored or none.
+        with self.db.write_transaction():
+            existing = self.approvals.get(request_id)
+            if existing is None:
+                return None
+            refused = self.authority_reason(actor, APPROVE, request=existing)
+            if refused is None:
+                if existing.status == ApprovalStatus.APPROVED:
+                    retry = True  # effects may run again; no second approver
+                else:
+                    self.approvals._assert_transition(existing.status, ApprovalStatus.APPROVED)
+                    self.approvals.transition(
+                        request_id,
+                        from_status=existing.status,
+                        to_status=ApprovalStatus.APPROVED,
+                        resolved_by=actor.recorded_as,
+                        payload_patch={"approval_identity": actor.record()} if actor.delegated else None,
+                    )
+                    if comment_body:
+                        self.approvals.add_comment(
+                            approval_id=request_id, body=comment_body, by_type="user", by_id=actor.recorded_as,
+                        )
+                    self.audit.record(
+                        "approval.approved",
+                        "Approved pending request",
+                        detail={
+                            "approval_id": existing.id,
+                            "action_type": existing.action_type,
+                            **actor.record(),
+                            **(audit_context or {}),
+                        },
+                        directive_id=existing.directive_id,
+                        project_id=existing.project_id,
+                    )
+        if refused is not None:
+            self.refuse(actor, APPROVE, refused, request=existing)
+        from kompany.state.approvals_parts._shared import _publish_inbox_updated
+
+        _publish_inbox_updated("resolved.approved", request_id)
+        request = self.approvals.get(request_id)
         if request:
-            self.audit.record(
-                "approval.approved",
-                "Approved pending request",
-                detail={
-                    "approval_id": request.id,
-                    "action_type": request.action_type,
-                    **actor.record(),
-                },
-                directive_id=request.directive_id,
-                project_id=request.project_id,
-            )
+            if retry:
+                self.audit.record(
+                    "approval.effect_retried",
+                    "Ran the effects of an approved card again",
+                    detail={"approval_id": request.id, "action_type": request.action_type,
+                            "resolved_by": request.resolved_by, **actor.record()},
+                    directive_id=request.directive_id,
+                    project_id=request.project_id,
+                )
             # Action-type-specific post-resolve hook. Keep this list short
             # and inline so new action_types are easy to spot.
             # Plugin-registered gate (contract 1.1.0) wins over built-ins.
@@ -340,26 +391,40 @@ class ApprovalsMixin:
         """Reject a pending request. Any entrance may reject; ``actor`` is recorded."""
         from kompany.core.approval_identity import require_actor
 
+        from kompany.state.models import ApprovalStatus
+
         actor = require_actor(actor)
-        request = self.approvals.reject(
-            request_id,
-            rejected_by=actor.recorded_as,
-            reason=reason,
-            comment_body=comment_body,
-        )
+        with self.db.write_transaction():
+            existing = self.approvals.get(request_id)
+            if existing is None:
+                return None
+            if existing.status != ApprovalStatus.REJECTED:
+                self.approvals._assert_transition(existing.status, ApprovalStatus.REJECTED)
+                self.approvals.transition(
+                    request_id, from_status=existing.status, to_status=ApprovalStatus.REJECTED,
+                    resolved_by=actor.recorded_as, reason=reason,
+                )
+                if comment_body:
+                    self.approvals.add_comment(
+                        approval_id=request_id, body=comment_body, by_type="user", by_id=actor.recorded_as,
+                    )
+                self.audit.record(
+                    "approval.rejected",
+                    "Rejected pending request",
+                    detail={
+                        "approval_id": existing.id,
+                        "action_type": existing.action_type,
+                        "reason": reason,
+                        **actor.record(),
+                    },
+                    directive_id=existing.directive_id,
+                    project_id=existing.project_id,
+                )
+        from kompany.state.approvals_parts._shared import _publish_inbox_updated
+
+        _publish_inbox_updated("resolved.rejected", request_id)
+        request = self.approvals.get(request_id)
         if request:
-            self.audit.record(
-                "approval.rejected",
-                "Rejected pending request",
-                detail={
-                    "approval_id": request.id,
-                    "action_type": request.action_type,
-                    "reason": reason,
-                    **actor.record(),
-                },
-                directive_id=request.directive_id,
-                project_id=request.project_id,
-            )
             plugin_effect = _plugin_approval_effect(self, request, "reject")
             if plugin_effect is not None:
                 payload = request.model_dump(mode="json")

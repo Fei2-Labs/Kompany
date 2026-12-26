@@ -67,6 +67,9 @@ class Database:
         # load only the sections whose endpoints happened to win the
         # race). This lock serializes all access.
         self._lock = threading.RLock()
+        # >0 while write_transaction() is open: store methods' own commit()
+        # calls then do nothing, so their writes land in that transaction.
+        self._tx_depth = 0
         self._init_schema()
         self._migrate()
 
@@ -125,7 +128,39 @@ class Database:
 
     def commit(self) -> None:
         with self._lock:
+            if self._tx_depth:
+                return
             self.conn.commit()
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[None]:
+        """One write transaction, taken with BEGIN IMMEDIATE.
+
+        Other connections (also other processes) wait for it, reads inside see
+        the state the writes are based on, and everything commits or rolls
+        back together. Nested use joins the outer transaction.
+        """
+        with self._lock:
+            if self._tx_depth:
+                self._tx_depth += 1
+                try:
+                    yield
+                finally:
+                    self._tx_depth -= 1
+                return
+            conn = self.conn
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            self._tx_depth = 1
+            try:
+                yield
+            except BaseException:
+                self._tx_depth = 0
+                conn.rollback()
+                raise
+            self._tx_depth = 0
+            conn.commit()
 
     def close(self) -> None:
         with self._lock:
