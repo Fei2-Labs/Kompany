@@ -218,8 +218,10 @@ def approval_executed(
 ):
     """List decision packets already executed and deliveries already released.
 
-    Read-only. Run it before going back to an older version, keep the list,
-    and do not execute those approvals again there.
+    Read-only, one consistent snapshot. Stop the engine first: a list taken
+    while it runs can be out of date a moment later. Run it before going back
+    to an older version, keep the list, and do not execute those approvals
+    again there.
     """
     from kompany.config.settings import KompanySettings
     from kompany.core.executed_approvals import list_executed
@@ -229,9 +231,12 @@ def approval_executed(
         console.print(f"[red]No database at {db_path}.[/red]")
         raise typer.Exit(1)
     data = list_executed(db_path)
+    note = ("Stop the engine before relying on this list: while it runs, new executions or releases "
+            "can happen after the list was read.")
     if as_json:
-        _emit_json(data)
+        _emit_json({**data, "note": note})
         return
+    console.print(f"[yellow]{note}[/yellow]")
     table = Table(title=f"Executed decision packets ({len(data['packets'])})")
     for col in ("ID", "Title", "Executed at", "Times", "Outcome", "Evidence"):
         table.add_column(col)

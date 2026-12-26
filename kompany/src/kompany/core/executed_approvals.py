@@ -50,9 +50,12 @@ def _audit_by_approval(conn: sqlite3.Connection, event_type: str) -> dict[str, l
 def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
     """Executed packets and released deliveries, from a read-only connection."""
     uri = f"file:{Path(db_path)}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
+    conn = sqlite3.connect(uri, uri=True, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
+        # One read transaction: every SELECT below sees the same snapshot,
+        # so a write that lands meanwhile is either wholly in or wholly out.
+        conn.execute("BEGIN")
         materialized = _audit_by_approval(conn, "governed_execution.materialized")
         released = _audit_by_approval(conn, "governed_execution.released")
         project_packets: dict[str, list[dict]] = {}
@@ -123,6 +126,8 @@ def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
                 })
         return {"packets": packets, "deliveries": deliveries}
     finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         conn.close()
 
 
