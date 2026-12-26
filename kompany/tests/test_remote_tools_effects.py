@@ -30,6 +30,15 @@ def seeded(tmp_path, monkeypatch):
                                               payload={"source": "example"}, requested_by="system"))
     event = e.health_events.record(kind="glossary_drift_alert", detail={"note": "made-up"})
     session = e.channel.create_session()
+    # Made-up rows so that every "show" tool finds what it is asked for.
+    e.rebuild_episode("p-example")
+    template_id = e.list_templates()[0]["id"]
+    e.add_glossary_term("example-term", "A made-up term for this test.")
+    update_id = e.self_update_proposals.create("Example instruction (made-up)")
+    e.extensions.upsert({"id": "example-extension", "name": "Example", "version": "0.1.0",
+                         "description": "made-up", "core_api": ">=0.1"},
+                        artifact_hash="0" * 64, pkg_path=str(tmp_path / "example-extension"))
+    evolution_id = e.artifact_proposals.create("soul", "cmo", "Example instruction (made-up)")
     # One doctor run first, so its own first-run bookkeeping is not counted
     # against the remote call.
     e.doctor()
@@ -40,10 +49,12 @@ def seeded(tmp_path, monkeypatch):
         "session_id": session.id,
         "agent_role": "cmo",
         "role": "cmo",
-        "template_id": "example-template",
+        "template_id": template_id,
         "term": "example-term",
-        "proposal_id": "example-proposal",
+        "proposal_id": None,
         "extension_id": "example-extension",
+        "self_update_id": update_id,
+        "evolution_id": evolution_id,
     }
     return e, ids
 
@@ -69,7 +80,10 @@ def _files(data_dir: Path) -> dict:
 
 def _args(tool, ids) -> dict:
     schema = tool.inputSchema or {}
-    return {name: ids[name] for name in schema.get("required", [])}
+    args = {name: ids[name] for name in schema.get("required", [])}
+    if "proposal_id" in args:
+        args["proposal_id"] = ids["self_update_id"] if "self_update" in tool.name else ids["evolution_id"]
+    return args
 
 
 def test_every_listed_tool_changes_nothing(seeded, monkeypatch):
@@ -87,6 +101,7 @@ def test_every_listed_tool_changes_nothing(seeded, monkeypatch):
     monkeypatch.setattr(EventHub, "publish", recording_publish)
     data_dir = Path(engine.settings.data_dir)
     writers: dict[str, list[str]] = {}
+    errors: dict[str, str] = {}
     listed = [t for t in TOOLS if t.name in mcp_http.READ_ONLY_TOOLS]
     assert len(listed) == 46
     for tool in listed:
@@ -94,9 +109,11 @@ def test_every_listed_tool_changes_nothing(seeded, monkeypatch):
         db_before, files_before = _db_state(engine), _files(data_dir)
         events.clear()
         try:
-            dispatch_tool(engine, tool.name, args)
-        except Exception:  # noqa: BLE001 — a failing read still must not write
-            pass
+            result = dispatch_tool(engine, tool.name, args)
+            if isinstance(result, dict) and result.get("error"):
+                errors[tool.name] = str(result["error"])[:120]
+        except Exception as exc:  # noqa: BLE001 — recorded: an error proves nothing about writes
+            errors[tool.name] = f"{type(exc).__name__}: {exc}"[:120]
         changes = []
         db_after = _db_state(engine)
         for table in sorted(set(db_before) | set(db_after)):
@@ -110,7 +127,10 @@ def test_every_listed_tool_changes_nothing(seeded, monkeypatch):
             changes.append("events " + ",".join(sorted(set(events))))
         if changes:
             writers[tool.name] = changes
+    print("TOOLS THAT RETURNED AN ERROR (not proven):", json.dumps(errors, indent=1))
     assert writers == {}, json.dumps(writers, indent=1)
+    # Every tool must answer normally; an error would leave its write path untested.
+    assert errors == {}, json.dumps(errors, indent=1)
 
 
 def test_doctor_from_the_remote_service_does_not_persist(seeded):
