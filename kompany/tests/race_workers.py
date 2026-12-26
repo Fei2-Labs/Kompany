@@ -172,3 +172,20 @@ def approve_after(approval_id: str, read_done, go_on, out) -> None:
         out.put(("error", type(exc).__name__, str(exc)))
     finally:
         go_on.set()
+
+
+def approve_and_die_at_stamp(approval_id: str) -> None:
+    """Approve; die (SIGKILL) at the moment the effect stamps the card."""
+    from kompany.core.approval_identity import Actor
+    from kompany.state.approvals_parts import _comments_thread
+
+    original = _comments_thread._CommentsThreadMixin.update_payload
+
+    def die_at_stamp(self, request_id, patch):
+        if patch.get("effect_applied"):
+            os.kill(os.getpid(), signal.SIGKILL)
+            time.sleep(5)
+        return original(self, request_id, patch)
+
+    _comments_thread._CommentsThreadMixin.update_payload = die_at_stamp
+    _engine().approve_request(approval_id, actor=Actor("dashboard"))
