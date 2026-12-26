@@ -179,6 +179,13 @@ def set_tool_policy(
     ))
 
 
+@app.command("dashboard-logout-everywhere")
+def dashboard_logout_everywhere(config: str = typer.Option(None, "--config", "-c")):
+    """End every dashboard login session; everybody logs in again with the token."""
+    _get_engine(config).end_all_dashboard_sessions(actor=_cli_actor())
+    console.print("All dashboard sessions ended. Log in again with the token.")
+
+
 @app.command("tool-policy-loosened")
 def tool_policy_loosened(
     config: str = typer.Option(None, "--config", "-c"),

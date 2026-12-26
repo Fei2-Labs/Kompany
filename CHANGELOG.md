@@ -16,6 +16,8 @@ All notable changes to Kompany are documented here.
 - **Remote read tools write nothing.** `kompany-mcp-http` calls the doctor, the observability snapshot and the persona state without saving anything; the local commands still save their reports.
 - **Approval details show what happened to a run** in plain words: started and no result yet, finished, failed, unknown, or started or executed before the upgrade (`kompany approval show`, the board).
 
+- **Login sessions can be ended everywhere.** The login cookie is signed with the token and a random secret kept on the server, so it cannot be computed from the token alone. `kompany dashboard-logout-everywhere` and the "Log out everywhere" button in Settings replace that secret and end every session. A token holder can still log in through the form; passkeys are a later step.
+
 ### Fixed
 - **An approval, its identity and its audit row are stored together.** A card is never approved without the record of who approved it; a second approval of an approved card adds no second approver. A tool policy change is judged against the policy it actually replaces. Payload updates merge in the database, so no writer drops another's keys.
 - **A dashboard token kept in the vault counts** at start, when it is set and in the start check for outside host names.
@@ -30,6 +32,7 @@ All notable changes to Kompany are documented here.
 - **Packets approved before this version:** at start, a packet whose audit log or project shows that it already ran is marked "started or executed before the upgrade, look at the project first" and does not run again. A packet whose history cannot tell, or whose project names only the packet and not the card, is marked unknown and needs a new approval. Do not start a packet a second time after a timeout or an error; look at its project first.
 - **Scripts that started packets or released deliveries with a token, the SDK or plain commands stop working.** Use the board buttons, or the command line form with `--as` and words that name the card.
 - **Stop or upgrade every other program that opens the same data folder** before starting this version: older engines, an older `kompany-mcp-http`, or older `kompany`/`kompany-mcp` installs in other virtual environments do not know the run-once claim or the approval rules. Then check that no process of an older version is left.
+- **Everybody logs in once after the upgrade**: cookies from before carry no server secret and are refused. The desktop app logs in again by itself.
 - Going back to the previous version needs no database step: no table or column changed. Cards approved meanwhile keep the new `resolved_by` values, which the previous version shows as plain text. **Before going back, stop the engine, run `kompany approval executed` (read-only; `--json` for a file) and keep the list:** older versions do not know the run-once claim, so do not execute those decision packets or release those deliveries again there.
 
 ## [0.1.38] - 2026-12-26

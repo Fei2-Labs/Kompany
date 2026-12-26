@@ -26,7 +26,7 @@ from fastapi import (  # noqa: F401
     HTTPException,
     Request,
 )
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse  # noqa: F401
+from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse, StreamingResponse  # noqa: F401
 from pydantic import BaseModel, ConfigDict, Field  # noqa: F401
 
 from kompany.core.event_hub import get_event_hub  # noqa: F401
@@ -169,6 +169,17 @@ def dashboard_logout() -> RedirectResponse:
     return response
 
 
+@router.post("/dashboard/logout-everywhere")
+def dashboard_logout_everywhere(request: Request) -> JSONResponse:
+    """End every login session (this one too): all cookies stop working."""
+    from kompany.interfaces.api_guard import request_actor
+
+    get_engine().end_all_dashboard_sessions(actor=request_actor(request))
+    response = JSONResponse({"status": "ended"})
+    response.delete_cookie("kompany_dashboard_session", httponly=True, samesite="lax")
+    return response
+
+
 @router.post("/dashboard/action")
 def dashboard_action(
     req: DashboardActionRequest,
@@ -251,6 +262,17 @@ def _dashboard_session_value(token: str) -> str:
     return f"{issued_at}.{_dashboard_session_signature(token, issued_at)}"
 
 
+def _session_secret() -> str:
+    """The server-side session secret of the running engine ("" without one)."""
+    try:
+        from kompany.interfaces import api
+
+        engine = api._engine
+        return engine.dashboard_session_secret() if engine is not None else ""
+    except Exception:  # noqa: BLE001 — no secret: cookies cannot be checked
+        return ""
+
+
 def _dashboard_session_valid(token: str, session: str, ttl_seconds: int) -> bool:
     issued_at, separator, signature = session.partition(".")
     if not separator or not issued_at.isdigit():
@@ -262,8 +284,10 @@ def _dashboard_session_valid(token: str, session: str, ttl_seconds: int) -> bool
 
 
 def _dashboard_session_signature(token: str, issued_at: str) -> str:
+    # Keyed by the token and a random secret kept on the server, so a cookie
+    # cannot be computed from the token alone and all of them can be ended.
     return hmac.new(
-        token.encode("utf-8"),
+        (token + ":" + _session_secret()).encode("utf-8"),
         f"kompany-dashboard-session:{issued_at}".encode("utf-8"),
         "sha256",
     ).hexdigest()
