@@ -225,7 +225,7 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         return engine.outbox_list(limit=int(arguments.get("limit", 20)))
 
     if name == "kompany_anima_state":
-        return engine.anima_state()
+        return engine.anima_state(persist=bool(arguments.get("persist", True)))
 
     if name == "kompany_reports":
         from kompany.core import founder_report as _fr
@@ -361,10 +361,10 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
             return {"error": str(exc)}
 
     if name == "kompany_observability":
-        return engine.observability_snapshot()
+        return engine.observability_snapshot(persist=bool(arguments.get("persist", True)))
 
     if name == "kompany_doctor":
-        return engine.doctor()
+        return engine.doctor(persist=bool(arguments.get("persist", True)))
 
     if name == "kompany_runtime_status":
         return engine.get_runtime_state()

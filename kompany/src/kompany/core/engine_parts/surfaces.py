@@ -64,11 +64,11 @@ class FounderSurfacesMixin:
     # ----- Anima persona surface (06-12-anima-persona PRD D5)
     # Thin wrappers — logic lives in ``core/anima.py``.
 
-    def anima_state(self) -> dict:
+    def anima_state(self, persist: bool = True) -> dict:
         """Current persona state (valence, energy, tone, last_diary_date)."""
         from kompany.core import anima
 
-        return anima.anima_state_op(self)
+        return anima.anima_state_op(self, persist=persist)
 
     def anima_diary_list(self, limit: int = 30) -> list[dict]:
         """Most recent diary entries, newest first."""

@@ -31,8 +31,13 @@ class RuntimeOpsMixin:
         self,
         dispatch: bool = False,
         adapter: str = "dry-run",
+        record: bool = True,
     ) -> dict:
-        """Inspect runtime state and emit notification-ready events."""
+        """Inspect runtime state and emit notification-ready events.
+
+        ``record=False`` only reads: no subscription fee is booked, nothing
+        is audited and nothing is dispatched.
+        """
         runtime = self.get_runtime_state()
         approvals = self.list_approvals()
         active_projects = self.projects.list_active()
@@ -59,7 +64,7 @@ class RuntimeOpsMixin:
                 summary=f"{len(active_projects)} active project(s) in progress.",
                 payload={"project_ids": [p.id for p in active_projects]},
             ))
-        fee_event = self._book_subscription_fee_if_due()
+        fee_event = self._book_subscription_fee_if_due() if record else None
         if fee_event is not None:
             notifications.append(fee_event)
 
@@ -70,6 +75,8 @@ class RuntimeOpsMixin:
             notifications=notifications,
         )
         payload = report.model_dump(mode="json")
+        if not record:
+            return payload
         self.audit.record(
             "heartbeat.tick",
             "Heartbeat checked runtime, approvals, and projects",

@@ -49,6 +49,19 @@ READ_ONLY_TOOLS: tuple[str, ...] = (
     "kompany_self_update_role", "kompany_tool_policies",
 )
 
+# Tools that save something as a side effect when called locally; the
+# remote service always calls them with persist=False, so nothing is written.
+PERSIST_OFF_TOOLS = frozenset({"kompany_doctor", "kompany_observability", "kompany_anima_state"})
+
+
+def forward_arguments(name: str, arguments: dict | None) -> dict:
+    """The arguments the remote service forwards for ``name``."""
+    args = dict(arguments or {})
+    if name in PERSIST_OFF_TOOLS:
+        args["persist"] = False
+    return args
+
+
 ENGINE_UNREACHABLE = "the Kompany engine is not reachable; this service does not open the database itself"
 
 
@@ -74,7 +87,9 @@ def build_server():
         if engine is None:
             raise RuntimeError(ENGINE_UNREACHABLE)
         try:
-            result = mcp_proxy.proxy_tool_call(engine.get("port", 0), name, arguments or {}, base_url=engine.get("url"))
+            result = mcp_proxy.proxy_tool_call(
+                engine.get("port", 0), name, forward_arguments(name, arguments), base_url=engine.get("url"),
+            )
         except mcp_proxy.SidecarProxyError as exc:
             raise RuntimeError(f"engine call failed: {exc}") from exc
         return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]

@@ -11,8 +11,12 @@ from kompany.state.models import ObservabilitySnapshot, RPGCharacter, RPGOfficeR
 
 
 class ObservabilityMixin:
-    def observability_snapshot(self) -> dict:
-        """Return an LLM-free operational snapshot for dashboards and RPG views."""
+    def observability_snapshot(self, persist: bool = True) -> dict:
+        """Return an LLM-free operational snapshot for dashboards and RPG views.
+
+        ``persist=False`` writes nothing: the heartbeat only reads (no fee
+        booking, no audit) and the snapshot itself is not audited.
+        """
         cfo = self.registry.get("cfo")
         finance = cfo.get_summary()
         runtime = self.get_runtime_state()
@@ -20,7 +24,7 @@ class ObservabilityMixin:
         active_projects = self.projects.list_active()
         all_agents = self._observability_agents()
         tool_policies = self.list_tool_policies()
-        notifications = self.heartbeat_once()["notifications"]
+        notifications = self.heartbeat_once(record=persist)["notifications"]
 
         project_rows = []
         task_totals = {"pending": 0, "active": 0, "completed": 0, "failed": 0}
@@ -94,6 +98,8 @@ class ObservabilityMixin:
             # ticks join the existing observability operation.
             recent_ticks=self.daemon_ticks.recent(10),
         ).model_dump(mode="json")
+        if not persist:
+            return snapshot
         self.audit.record(
             "observability.snapshot",
             "Generated observability snapshot",
