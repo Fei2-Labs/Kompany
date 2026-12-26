@@ -124,4 +124,81 @@ def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
         conn.close()
 
 
-__all__ = ["list_executed"]
+LEGACY_BY = "before-update"
+
+
+def mark_legacy_executions(engine: Any, only: str | None = None) -> dict[str, list[str]]:
+    """Give approved packets from before the run-once claim the claim they lack.
+
+    For each approved ``decision_chain_execution`` card without a claim:
+
+    * evidence that it ran (an audit row ``governed_execution.materialized``
+      or a project plan naming it) -> claimed, outcome "executed before the
+      update";
+    * no evidence, but approved before the oldest audit row, so the history
+      cannot tell -> claimed, outcome "unknown": it needs a new approval;
+    * no evidence and the history covers its approval -> left alone: it has
+      not run and may run once.
+
+    Idempotent: a card that has a claim is never touched again. One audit row
+    names the cards marked by this call.
+    """
+    executed: list[str] = []
+    unknown: list[str] = []
+    db = engine.db
+    with db.write_transaction():
+        rows = db.execute(
+            """SELECT id, resolved_at FROM approval_requests
+                WHERE action_type = 'decision_chain_execution' AND status = 'approved'
+                  AND json_extract(payload, '$.execution_claimed_at') IS NULL"""
+            + (" AND id = ?" if only else ""),
+            (only,) if only else (),
+        ).fetchall()
+        if not rows:
+            return {"executed": executed, "unknown": unknown}
+        evidence: dict[str, list[tuple[str, str | None]]] = {}
+        for row in db.execute(
+            "SELECT timestamp, detail FROM audit_log WHERE event_type = 'governed_execution.materialized'"
+        ).fetchall():
+            detail = _json(row["detail"])
+            if detail.get("approval_id"):
+                evidence.setdefault(str(detail["approval_id"]), []).append((row["timestamp"], detail.get("project_id")))
+        for row in db.execute("SELECT id, plan, created_at FROM projects").fetchall():
+            packet = _json(row["plan"]).get("packet") or {}
+            if isinstance(packet, dict) and packet.get("approval_id"):
+                evidence.setdefault(str(packet["approval_id"]), []).append((row["created_at"], row["id"]))
+        oldest = db.execute("SELECT MIN(timestamp) AS t FROM audit_log").fetchone()["t"]
+        for row in rows:
+            aid = row["id"]
+            found = evidence.get(aid)
+            if found:
+                at = min(t for t, _ in found if t)
+                outcome = {"status": "executed before the update",
+                           "project_ids": sorted({p for _, p in found if p})}
+                executed.append(aid)
+            elif oldest is None or (row["resolved_at"] or "") < oldest:
+                at = None
+                outcome = {"status": "unknown",
+                           "reason": "approved before the recorded history; it cannot be told whether it ran"}
+                unknown.append(aid)
+            else:
+                continue
+            db.execute(
+                """UPDATE approval_requests
+                      SET payload = json_set(COALESCE(payload, '{}'),
+                                             '$.execution_claimed_at', COALESCE(?, datetime('now')),
+                                             '$.execution_claimed_by', ?,
+                                             '$.execution_outcome', json(?))
+                    WHERE id = ? AND json_extract(payload, '$.execution_claimed_at') IS NULL""",
+                (at, LEGACY_BY, json.dumps(outcome), aid),
+            )
+        if executed or unknown:
+            engine.audit.record(
+                "governed_execution.legacy_marked",
+                "Marked packets approved before the run-once claim",
+                detail={"executed": executed, "unknown": unknown},
+            )
+    return {"executed": executed, "unknown": unknown}
+
+
+__all__ = ["LEGACY_BY", "list_executed", "mark_legacy_executions"]

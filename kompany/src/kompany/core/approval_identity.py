@@ -330,6 +330,11 @@ def execution_state(payload: dict | None) -> str | None:
         return "executed once; file a new card to run it again"
     if outcome == "failed":
         return "execution failed; it will not run again on its own, file a new card"
+    if outcome == "executed before the update":
+        return "executed before the update; it will not run again, file a new card to run it again"
+    if outcome == "unknown":
+        return ("unknown whether it ran: approved before the recorded history; it will not run on its own, "
+                "give it a new approval to run it")
     return "execution started and has no result; it will not run again on its own, file a new card"
 
 

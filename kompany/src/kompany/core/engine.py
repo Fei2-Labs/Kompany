@@ -207,6 +207,16 @@ class KompanyEngine(
                    ON CONFLICT(key) DO NOTHING"""
             )
             self.db.commit()
+        try:
+            # Packets approved before the run-once claim existed get their
+            # claim from the audit or project rows (core/executed_approvals.py).
+            from kompany.core.executed_approvals import mark_legacy_executions
+
+            mark_legacy_executions(self)
+        except Exception:  # noqa: BLE001 — execution re-checks each card before it runs
+            import logging
+
+            logging.getLogger(__name__).exception("could not mark packets from before the run-once claim")
         # Generic versioned documents + artifacts (contract 1.1.0). Plugins
         # scope by namespace; Core never interprets the content.
         self.documents = ProjectDocumentStore(self.db)

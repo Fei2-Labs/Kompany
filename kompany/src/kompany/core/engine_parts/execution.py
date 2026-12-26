@@ -276,6 +276,11 @@ class ProjectExecutionMixin:
             )
         packet = DecisionChainPacket.model_validate(packet_data)
 
+        # A packet that ran before the run-once claim existed gets its claim
+        # now, from the audit or project rows; then the claim below refuses it.
+        from kompany.core.executed_approvals import mark_legacy_executions
+
+        mark_legacy_executions(self, only=approval_id)
         # One approval runs once. Claim it in one statement before any work;
         # a second or concurrent attempt finds the claim and is refused. A
         # run that fails or dies after the claim stays claimed: a new card
