@@ -247,13 +247,14 @@ class ProjectExecutionMixin:
         executor = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
-                return self._execute_decision_packet_inner(approval_id, executor)
-        return self._execute_decision_packet_inner(approval_id, executor)
+                return self._execute_decision_packet_inner(approval_id, executor, actor)
+        return self._execute_decision_packet_inner(approval_id, executor, actor)
 
     def _execute_decision_packet_inner(
         self,
         approval_id: str,
         executor: str,
+        actor=None,
     ) -> dict:
         request = self.approvals.get(approval_id)
         if request is None:
@@ -285,7 +286,11 @@ class ProjectExecutionMixin:
         # a second or concurrent attempt finds the claim and is refused. A
         # run that fails or dies after the claim stays claimed: a new card
         # is needed, nothing runs a second time on its own.
-        if not self._claim_once(approval_id, "execution_claimed_at", executor):
+        if not self._claim_once(
+            approval_id, "execution_claimed_at", executor,
+            started=actor.record() if actor is not None else None,
+            event="governed_execution.started",
+        ):
             self.audit.record(
                 "governed_execution.already_claimed",
                 "Refused a second execution of an approved packet",
@@ -311,27 +316,46 @@ class ProjectExecutionMixin:
         })
         return report
 
-    def _claim_once(self, approval_id: str, key: str, by: str, unless: str | None = None) -> bool:
+    def _claim_once(
+        self,
+        approval_id: str,
+        key: str,
+        by: str,
+        unless: str | None = None,
+        started: dict | None = None,
+        event: str | None = None,
+    ) -> bool:
         """Stamp ``payload.<key>`` on an approved card unless already set.
 
-        One UPDATE under the database lock, so two threads or two processes
-        on the same file cannot both win. ``unless`` names another payload
-        key that, when set, also blocks the claim.
+        One conditional UPDATE in a write transaction, so two threads or two
+        processes on the same file cannot both win. ``unless`` names another
+        payload key that, when set, also blocks the claim. ``started`` (who
+        started it, with the founder's words) is stored in the same statement
+        under ``<name>_started_by``, and ``event`` is audited in the same
+        transaction.
         """
+        import json as _json
+
         extra = f" AND json_extract(payload, '$.{unless}') IS NULL" if unless else ""
+        base = key[: -len("_claimed_at")] if key.endswith("_claimed_at") else key
         by_key = key[: -len("_at")] + "_by" if key.endswith("_at") else key + "_by"
-        with self.db.locked():
+        started_sql = f", '$.{base}_started_by', json(?)" if started is not None else ""
+        params: tuple = (by,) + ((_json.dumps(started),) if started is not None else ()) + (approval_id,)
+        with self.db.write_transaction():
             result = self.db.execute(
                 f"""UPDATE approval_requests
                        SET payload = json_set(COALESCE(payload, '{{}}'),
                                               '$.{key}', datetime('now'),
-                                              '$.{by_key}', ?)
+                                              '$.{by_key}', ?{started_sql})
                      WHERE id = ? AND status = 'approved'
                        AND json_extract(payload, '$.{key}') IS NULL{extra}""",
-                (by, approval_id),
+                params,
             )
-            self.db.commit()
-        return result.rowcount == 1
+            won = result.rowcount == 1
+            if won and event:
+                self.audit.record(event, f"Claimed {approval_id} once",
+                                  detail={"approval_id": approval_id, **(started or {"entrance": by})})
+        return won
 
     def _run_claimed_packet(self, approval_id: str, request, packet) -> dict:
         from kompany.core.runner import ProjectRunner
@@ -437,13 +461,14 @@ class ProjectExecutionMixin:
         released_by = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
-                return self._release_delivery_inner(approval_id, released_by)
-        return self._release_delivery_inner(approval_id, released_by)
+                return self._release_delivery_inner(approval_id, released_by, actor)
+        return self._release_delivery_inner(approval_id, released_by, actor)
 
     def _release_delivery_inner(
         self,
         approval_id: str,
         released_by: str,
+        actor=None,
     ) -> dict:
         request = self.approvals.get(approval_id)
         if request is None or request.action_type != "delivery_approval":
@@ -517,7 +542,11 @@ class ProjectExecutionMixin:
 
         # Two releases at the same moment both pass the read above; only the
         # one that claims the card goes on.
-        if not self._claim_once(approval_id, "release_claimed_at", released_by, unless="released_at"):
+        if not self._claim_once(
+            approval_id, "release_claimed_at", released_by, unless="released_at",
+            started=actor.record() if actor is not None else None,
+            event="governed_execution.release_started",
+        ):
             current = self.approvals.get(approval_id)
             if (current.payload or {}).get("released_at"):
                 return self._release_delivery_inner(approval_id, released_by)

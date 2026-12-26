@@ -246,6 +246,7 @@ def refusal(
     settings: Any = None,
     payload: dict | None = None,
     handled_types: frozenset[str] | set[str] = frozenset(),
+    approval_id: str | None = None,
 ) -> str | None:
     """Why ``actor`` may not do ``action``; ``None`` when it may."""
     entrance = actor.entrance
@@ -299,9 +300,24 @@ def refusal(
             return f"{entrance} callers cannot change login, chat or vault settings"
         return None
     if action == EXECUTE_APPROVED:
-        if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):
-            return f"{entrance} callers cannot execute an approved card"
-        return None
+        if entrance == DASHBOARD:
+            return None
+        if entrance == CLI and actor.delegated:
+            words = actor.owner_words or ""
+            if not approval_id or approval_id.lower() not in words.lower():
+                return (f"the founder's words must name the card {approval_id}; "
+                        "write the founder's words for this start or release in the file")
+            given = ((payload or {}).get("approval_identity") or {}).get("owner_words")
+            if given and given.strip() == words.strip():
+                return ("words given for the approval do not count for starting or releasing it; "
+                        "write the founder's words for this start or release")
+            return None
+        if entrance == CLI:
+            return ("the command line cannot start a packet or release a delivery on its own; use the dashboard, "
+                    "or name who acts for the founder with --as <role> --owner-words-file <file> "
+                    "(the words must name the card)")
+        return (f"{entrance} callers cannot start an approved packet or release a delivery; "
+                "use the dashboard login")
     raise ValueError(f"unknown action {action!r}")
 
 

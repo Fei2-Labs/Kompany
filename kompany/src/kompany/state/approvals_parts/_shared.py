@@ -23,6 +23,8 @@ CLAIM_MARKERS = frozenset({
     "execution_claimed_by",
     "release_claimed_at",
     "release_claimed_by",
+    "execution_started_by",
+    "release_started_by",
 })
 
 

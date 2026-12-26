@@ -15,6 +15,7 @@ import { countByKind, KIND_ORDER, type NeedsKind } from '../studio/needsYou';
 import { useNeedsYou } from '../studio/useNeedsYou';
 import { PaneShell } from './PaneShell';
 import { LoosenedPolicies } from '../board/LoosenedPolicies';
+import { ReadyToRunPanel } from '../board/ReadyToRun';
 
 const HEADINGS: Record<NeedsKind, { title: string; hint: string }> = {
   money: { title: 'Money', hint: 'Spend the team cannot authorise alone.' },
@@ -99,6 +100,7 @@ export function NeedsYou({ channel }: { channel: UseChannel }) {
       emptyText="Nothing needs you. The team is working."
     >
       {showLookup && <ApprovalLookup id={wanted} />}
+      <ReadyToRunPanel />
       <LoosenedPolicies />
       <div className="ny-groups">
         {KIND_ORDER.filter((k) => counts[k] > 0).map((k) => (

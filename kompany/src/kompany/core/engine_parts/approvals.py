@@ -45,6 +45,33 @@ class ApprovalsMixin:
         rows.sort(key=lambda r: r["created_at"], reverse=True)
         return rows
 
+    def ready_to_run(self) -> list[dict]:
+        """Approved packets not yet started and approved deliveries not yet released."""
+        rows = self.db.execute(
+            """SELECT id FROM approval_requests
+                WHERE status = 'approved'
+                  AND ((action_type = 'decision_chain_execution'
+                        AND json_extract(payload, '$.execution_claimed_at') IS NULL)
+                    OR (action_type = 'delivery_approval'
+                        AND json_extract(payload, '$.release_claimed_at') IS NULL
+                        AND json_extract(payload, '$.released_at') IS NULL))
+                ORDER BY resolved_at"""
+        ).fetchall()
+        out = []
+        for row in rows:
+            request = self.approvals.get(row["id"])
+            if request is None:
+                continue
+            out.append({
+                "id": request.id,
+                "action_type": request.action_type,
+                "summary": request.summary,
+                "resolved_at": request.resolved_at,
+                "resolved_by_label": resolver_label(request.resolved_by, request.payload),
+                "run": "start" if request.action_type == "decision_chain_execution" else "release",
+            })
+        return out
+
     def get_approval(self, request_id: str) -> dict | None:
         """Return one approval + its full thread (predecessors + successors)
         + comments. Used by ``approval show`` across all four surfaces."""
@@ -170,6 +197,7 @@ class ApprovalsMixin:
                 settings=self.settings,
                 payload=request.payload if request is not None else None,
                 handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
+                approval_id=request.id if request is not None else None,
             )
         return reason
 

@@ -238,6 +238,12 @@ def list_approvals(status: str | None = None) -> list[dict[str, Any]]:
     return [r.model_dump(mode="json") for r in engine.approvals.list_by_status(status=status)]
 
 
+@router.get("/approvals/ready-to-run")
+def ready_to_run() -> list[dict[str, Any]]:
+    """Approved packets waiting to be started and deliveries waiting to be released."""
+    return get_engine().ready_to_run()
+
+
 @router.get("/approvals/{approval_id}")
 def show_approval(approval_id: str) -> dict[str, Any]:
     """Return one approval with its thread + comment timeline."""
