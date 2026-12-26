@@ -71,7 +71,7 @@ def test_start_marks_executed_packets_and_leaves_unrun_ones(plain):
     for aid in (ran, by_project):
         payload = again.approvals.get(aid).payload
         assert payload["execution_claimed_by"] == "before-update", aid
-        assert payload["execution_outcome"]["status"] == "executed before the update"
+        assert payload["execution_outcome"]["status"] == "started or executed before the upgrade"
     assert "execution_claimed_at" not in again.approvals.get(unrun).payload
     marked = audit_rows(again, "governed_execution.legacy_marked")
     assert len(marked) == 1 and set(marked[0]["executed"]) == {ran, by_project}

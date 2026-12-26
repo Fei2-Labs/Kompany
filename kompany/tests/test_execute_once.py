@@ -42,7 +42,7 @@ def test_second_execution_in_a_row_is_refused(engine):
     shown = engine.get_approval(approval_id)
     assert shown["payload"]["execution_outcome"]["status"] == "completed"
     assert shown["payload"]["execution_outcome"]["delivery_approval_id"] == report["delivery_approval_id"]
-    assert shown["execution_state"].startswith("executed once")
+    assert shown["execution_state"].startswith("finished")
 
 
 def test_two_executions_at_the_same_time_run_once(engine, monkeypatch):

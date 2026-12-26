@@ -521,20 +521,26 @@ class ProjectExecutionMixin:
             current = self.approvals.get(approval_id)
             if (current.payload or {}).get("released_at"):
                 return self._release_delivery_inner(approval_id, released_by)
-            raise ValueError(
-                f"Approval '{approval_id}' is already being released; "
-                "check the project before trying again"
-            )
-        project_id = payload.get("project_id")
-        if project_id:
-            self.projects.update_status(project_id, ProjectStatus.COMPLETED)
+            from kompany.core.approval_identity import release_state
 
+            raise ValueError(f"Approval '{approval_id}': {release_state(current.payload)}")
+        project_id = payload.get("project_id")
         from datetime import datetime as _dt, UTC as _UTC
-        released_at = _dt.now(_UTC).isoformat()
-        self.approvals.update_payload(
-            approval_id,
-            {"released_at": released_at, "released_by": released_by},
-        )
+
+        try:
+            if project_id:
+                self.projects.update_status(project_id, ProjectStatus.COMPLETED)
+            released_at = _dt.now(_UTC).isoformat()
+            self.approvals.update_payload(
+                approval_id,
+                {"released_at": released_at, "released_by": released_by,
+                 "release_outcome": {"status": "completed"}},
+            )
+        except BaseException as exc:
+            self.approvals.update_payload(approval_id, {
+                "release_outcome": {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]},
+            })
+            raise
         self.audit.record(
             "governed_execution.released",
             "Released delivery package to user",

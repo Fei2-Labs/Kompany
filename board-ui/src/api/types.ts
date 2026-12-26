@@ -84,6 +84,10 @@ export interface ApprovalRequest {
   resolved_by_label?: string | null;
   /** Why this card cannot be approved here without a dashboard login, and how to set one up. */
   approval_blocked?: string | null;
+  /** Plain words for the one allowed run of an approved packet (claimed, finished, failed, unknown). */
+  execution_state?: string | null;
+  /** Plain words for the one allowed release of a delivery. */
+  release_state?: string | null;
   resolution_reason: string | null;
   created_at: string;
   resolved_at: string | null;

@@ -20,6 +20,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from kompany.core.approval_identity import LEGACY_STARTED
+
 
 def _rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
     return conn.execute(sql, params).fetchall()
@@ -173,7 +175,7 @@ def mark_legacy_executions(engine: Any, only: str | None = None) -> dict[str, li
             found = evidence.get(aid)
             if found:
                 at = min(t for t, _ in found if t)
-                outcome = {"status": "executed before the update",
+                outcome = {"status": LEGACY_STARTED,
                            "project_ids": sorted({p for _, p in found if p})}
                 executed.append(aid)
             elif oldest is None or (row["resolved_at"] or "") < oldest:

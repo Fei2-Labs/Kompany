@@ -67,6 +67,8 @@ function ApprovalLookup({ id }: { id: string }) {
       <>
         Approval <b>{shortId(a.id)}</b> — “{a.summary}” — {STATUS_TEXT[a.status] ?? a.status}{by}{when}.
         {a.resolution_reason ? <> Reason: {a.resolution_reason}.</> : null}
+        {a.execution_state ? <> Execution: {a.execution_state}.</> : null}
+        {a.release_state ? <> Release: {a.release_state}.</> : null}
         {next ? <> It was replaced by <Link to={approvalHref(next.id)}>{shortId(next.id)}</Link>.</> : null}
       </>
     );

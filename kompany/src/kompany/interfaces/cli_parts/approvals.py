@@ -181,7 +181,11 @@ def approval_show(
         f"Status: {data['status']}  |  Severity: {data.get('severity', 'medium')}\n"
         f"Action: {data['action_type']}\n"
         f"Summary: {data['summary']}\n"
-        f"Created: {data.get('created_at', '')}",
+        f"Created: {data.get('created_at', '')}"
+        + (f"\nResolved by: {data.get('resolved_by_label') or data.get('resolved_by')}" if data.get("resolved_by") else "")
+        + (f"\nExecution: {data['execution_state']}" if data.get("execution_state") else "")
+        + (f"\nRelease: {data['release_state']}" if data.get("release_state") else "")
+        + (f"\nWaiting: {data['approval_blocked']}" if data.get("approval_blocked") else ""),
         title=f"Approval {approval_id}",
     ))
     if data["thread"] and len(data["thread"]) > 1:

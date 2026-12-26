@@ -320,6 +320,10 @@ def resolver_label(resolved_by: str | None, payload: dict | None) -> str | None:
     return resolved_by
 
 
+# Outcome written for packets that ran, or began to run, before the run-once claim.
+LEGACY_STARTED = "started or executed before the upgrade"
+
+
 def execution_state(payload: dict | None) -> str | None:
     """What happened to the one allowed execution of an approved card."""
     payload = payload or {}
@@ -327,20 +331,38 @@ def execution_state(payload: dict | None) -> str | None:
         return None
     outcome = (payload.get("execution_outcome") or {}).get("status")
     if outcome == "completed":
-        return "executed once; file a new card to run it again"
+        return "finished: it ran once; file a new card to run it again"
     if outcome == "failed":
-        return "execution failed; it will not run again on its own, file a new card"
-    if outcome == "executed before the update":
-        return "executed before the update; it will not run again, file a new card to run it again"
+        return ("failed: it ran once and stopped with an error; it will not run again on its own. "
+                "Check the project before starting new work, then file a new card")
+    if outcome == LEGACY_STARTED:
+        return ("started or executed before the upgrade, look at the project first; "
+                "it will not run again, file a new card to run it again")
     if outcome == "unknown":
-        return ("unknown whether it ran: approved before the recorded history; it will not run on its own, "
-                "give it a new approval to run it")
-    return "execution started and has no result; it will not run again on its own, file a new card"
+        reason = (payload.get("execution_outcome") or {}).get("reason") or "the history cannot tell"
+        return (f"unknown whether it ran ({reason}); it will not run on its own, "
+                "look at the project first and give it a new approval to run it")
+    return ("started and has no result yet: still running, or stopped before it finished. "
+            "The claim stays and it will not run again; check the project before starting new work")
+
+
+def release_state(payload: dict | None) -> str | None:
+    """What happened to the one allowed release of a delivery card."""
+    payload = payload or {}
+    if payload.get("released_at"):
+        return "released: the delivery was released once"
+    if not payload.get("release_claimed_at"):
+        return None
+    if (payload.get("release_outcome") or {}).get("status") == "failed":
+        return ("release failed: it stopped with an error and will not run again on its own; "
+                "check the project before trying again")
+    return ("release started and has no result yet: still running, or stopped before it finished. "
+            "The claim stays; check the project before trying again")
 
 
 __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "execution_state", "refusal", "require_actor", "resolver_label",
+    "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
 ]
