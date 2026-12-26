@@ -212,3 +212,12 @@ def test_old_approvals_stay_as_they_were_and_the_schema_does_not_change(tmp_path
     row = again.approvals.get(old)
     assert (row.status.value, row.resolved_by) == ("approved", "master")
     assert again.get_approval(old)["resolved_by"] == "master"
+
+
+def test_telegram_continues_sessions_but_does_not_approve_cards(engine):
+    from kompany.core.approval_identity import ApprovalRefused
+
+    aid = file_card(engine, "directive_execution")
+    with pytest.raises(ApprovalRefused):
+        engine.approve_request(aid, actor=_actor("telegram", chat_id="1001"))
+    assert status(engine, aid) == "pending"

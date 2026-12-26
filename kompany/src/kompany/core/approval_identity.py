@@ -258,6 +258,8 @@ def refusal(
             return None if action_type == "system_alert" else "the system only resolves system alerts"
         if entrance in (MCP, SDK):
             return f"{entrance} callers cannot approve cards"
+        if entrance == TELEGRAM:
+            return "cards are approved in the dashboard, not in Telegram"
         if entrance == API:
             return "a token caller cannot approve cards; log in to the dashboard"
         if entrance == CLI and not actor.delegated:
