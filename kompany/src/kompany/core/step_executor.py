@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from kompany.core.workflow_runner import StepResult
+from kompany.core.workflow_runner import StepResult, no_data_result
+from kompany.plugins.contract import NoData
 
 if TYPE_CHECKING:
     from kompany.agents.registry import AgentRegistry
@@ -61,6 +62,11 @@ class ExecutorContext:
     """Contract 1.2.0: the company's ``SkillStore`` (or None). A step that
     declares ``skills:`` gets trigger-word-retrieved skills of the declared
     scopes prepended to its prompt (08-29 R3 selective injection)."""
+    read_episode: Callable[[str], dict[str, Any] | None] | None = None
+    """Contract 1.5.0: read one project's stored episode by project id; None
+    when that project has none. Read-only. A ``python_callable`` step uses it
+    to put real records into the prompt of a later step. The field itself is
+    None when the runner is driven without an engine."""
 
 
 def _format(template: str, scope: Mapping[str, Any]) -> str:
@@ -133,6 +139,8 @@ def default_step_executor(
             )
         try:
             output = fn(prior_outputs, ctx)
+        except NoData as exc:
+            return no_data_result(step_id, exc)
         except Exception as exc:  # noqa: BLE001 — propagated via StepResult
             return StepResult(step_id=step_id, error=f"{type(exc).__name__}: {exc}")
         return StepResult(step_id=step_id, output=output, cost_usd=0.0)

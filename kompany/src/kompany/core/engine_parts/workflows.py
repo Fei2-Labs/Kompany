@@ -104,7 +104,11 @@ class WorkflowsMixin:
         spend). Otherwise cost PREVIEW is published before the first step
         (``workflow.cost_preview``); the LEDGER rows land per step via the
         agents' own LLM calls; the outcome is audited as
-        ``workflow.completed`` / ``workflow.failed``.
+        ``workflow.completed`` / ``workflow.failed`` / ``workflow.no_data``.
+
+        ``status: no_data`` means a ``python_callable`` step raised
+        ``NoData``: the run stopped there and no later step ran. ``ok`` is
+        False and ``no_data_at`` / ``reason`` say which step and why.
 
         ``trigger`` says what started the run when it was not a person, e.g.
         ``{"type": "schedule", "schedule_id": ..., "occurrence": ...}`` from
@@ -154,6 +158,7 @@ class WorkflowsMixin:
                 initial_inputs=initial_inputs,
                 tool_context=tool_ctx,
                 skills=getattr(self, "skills", None),
+                read_episode=self.episodes.get,
             )
             result = runner.run(
                 ctx, start_at=start_at, prior_outputs=prior_outputs, force_auto=force_auto
@@ -181,16 +186,23 @@ class WorkflowsMixin:
                     "steps": [{"step_id": s.step_id, "output": s.output, "cost_usd": s.cost_usd,
                                "error": s.error} for s in result.steps if s.step_id != paused.step_id],
                 }
-            outcome = "workflow.completed" if result.ok else "workflow.failed"
+            empty = result.no_data_step
+            if empty is not None:
+                status, action = "no_data", f"ended at {empty.step_id}: no data"
+                extra = {"no_data_at": empty.step_id, "reason": empty.no_data}
+            else:
+                status = action = "completed" if result.ok else "failed"
+                extra = {}
             self.audit.record(
-                outcome,
-                f"Workflow {workflow_id} {'completed' if result.ok else 'failed'}",
+                f"workflow.{status}",
+                f"Workflow {workflow_id} {action}",
                 detail={
                     "workflow_id": workflow_id,
                     "steps_run": len(result.steps),
                     "total_cost_usd": result.total_cost_usd,
                     "failed_step": failed[0].step_id if failed else None,
                     "error": failed[0].error if failed else None,
+                    **extra,
                     **trig,
                 },
                 directive_id=directive_id,
@@ -201,7 +213,8 @@ class WorkflowsMixin:
             "run_id": run_id,
             "project_id": project_id,
             "ok": result.ok,
-            "status": "completed" if result.ok else "failed",
+            "status": status,
+            **extra,
             "resumed_from": resumed_from,
             **trig,
             "estimated_cost_usd": estimate.total_usd,

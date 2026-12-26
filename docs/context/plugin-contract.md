@@ -1,6 +1,6 @@
 # Plugin Contract
 
-Status: v1.4.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
+Status: v1.5.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"; 1.5.0 additive bump 2026-12-26, see §"1.5.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
 
 The plugin contract is the stable Core↔Pro integration surface, defined in `kompany.plugins.*`. Pro / community packages register contributions via Python entry points and pin a Core version range in their `pyproject.toml`.
 
@@ -119,6 +119,15 @@ The seam was landed ahead of any provider so the surface is public API before th
 **`ToolContext` itself is unchanged.** Not a field, property or method is added: its class namespace is exactly 1.1.0's, so the import path, every field's name, type and default, the positional constructor order, `dataclasses.fields()`, `isinstance`, instance attribute assignment and plugin subclasses (including subclasses that declare a field named `grants`, `memory`, `cost_sink` or `workspace_id`, with or without a `default_factory`) all behave as before. Nothing is removed or renamed, and no plugin needs to change.
 
 Why an adapter and not the class: a dataclass base would put its fields before `run_id` and change positional construction and `fields()` order; and read-only properties on the class (the first attempt) broke plugins — a subclass with a `default_factory` field of the same name hit the inherited property, and `ctx.memory = store` raised `AttributeError`. A free function leaves the plugin class's namespace alone.
+
+## 1.5.0 additions (additive, 2026-12-26)
+
+| Surface | Addition | Purpose |
+|---|---|---|
+| `kompany.plugins.NoData` | exception raised by a `python_callable` step, with a short reason | Ends the run at that step. No later step runs, so no model is called without input. The run returns `status: no_data`, `ok: false`, `no_data_at` and `reason`, and is audited as `workflow.no_data`, never as `workflow.completed`. |
+| `ExecutorContext.read_episode` | `(project_id) -> dict \| None`, read-only; the field is `None` without an engine | A `python_callable` step can load a project's stored episode and hand it to a later step's prompt. |
+
+A workflow's LLM steps are plain agent calls: `tools` declared on a step or a soul are not dispatched there. Read what the model needs in a `python_callable` step and pass it on through the prompt. Raise an ordinary exception when a read fails, so the run is reported as `failed` and not as `no_data`.
 
 ## Workspace artifacts — the evolution lane (2026-09-07)
 

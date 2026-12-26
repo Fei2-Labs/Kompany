@@ -676,6 +676,7 @@ class WorkflowScheduler:
                 "total_cost_usd": result.get("total_cost_usd"),
                 "approval_id": result.get("approval_id"),
                 "paused_at": result.get("paused_at"),
+                "reason": _short(result["reason"]) if result.get("reason") else None,
                 "error": _short(failed[0]["error"]) if failed else None,
             }
         except Exception as exc:  # noqa: BLE001 — recorded; the next occurrence tries again
@@ -785,6 +786,7 @@ def resumed_run_claim(engine: Any, trigger: Mapping[str, Any] | None) -> Iterato
             "approval_id": result.get("approval_id"),
             "paused_at": result.get("paused_at"),
             "total_cost_usd": result.get("total_cost_usd"),
+            "reason": _short(result["reason"]) if result.get("reason") else None,
             "error": _short(failed[0]["error"]) if failed else None,
         }
         try:

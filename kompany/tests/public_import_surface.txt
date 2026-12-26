@@ -39,6 +39,7 @@ kompany.plugins:CostEstimate
 kompany.plugins:Integration
 kompany.plugins:Judgment
 kompany.plugins:JudgmentProvider
+kompany.plugins:NoData
 kompany.plugins:OutwardExecutor
 kompany.plugins:Question
 kompany.plugins:ScoreQuestion
@@ -59,6 +60,7 @@ kompany.plugins.contract:CostEstimate
 kompany.plugins.contract:Integration
 kompany.plugins.contract:Judgment
 kompany.plugins.contract:JudgmentProvider
+kompany.plugins.contract:NoData
 kompany.plugins.contract:OutwardExecutor
 kompany.plugins.contract:Question
 kompany.plugins.contract:ScoreQuestion
