@@ -58,3 +58,18 @@ def test_monthly_subscription_is_spread_over_the_month(tmp_path):
     led = _ledger(tmp_path)
     led.record(amount=-72.0, description="plan", category=LedgerCategory.SUBSCRIPTION_FEE)
     assert led.recent_burn_rate() == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("owed_to_founder", [False, True])
+def test_paid_expenses_are_one_off_not_a_rate(tmp_path, owed_to_founder):
+    """Receipts booked through the paid-expense path (#183) are not projected."""
+    led = _ledger(tmp_path)
+    led.record(amount=100.0, description="seed", category=LedgerCategory.INCOME)
+    led.book_paid_expense("p1", "r-now", 400.0, "tools", "founder", owed_to_founder=owed_to_founder)
+    led.book_paid_expense(
+        "p1", "r-old", 300.0, "hosting", "founder",
+        owed_to_founder=owed_to_founder, timestamp="2026-01-02 09:00:00",
+    )
+    assert led.recent_burn_rate() == 0.0
+    led.record_ai_cost(amount_usd=2.4, description="r1")
+    assert led.recent_burn_rate() == pytest.approx(0.1)

@@ -282,3 +282,86 @@ def test_engine_runway_snapshot_none_when_the_ledger_cannot_be_read(tmp_path, mo
 
     monkeypatch.setattr(engine.ledger, "recent_burn_rate", broken)
     assert engine._runway_snapshot() is None
+
+
+def _engine_with_deadline(tmp_path, monkeypatch):
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path / "d"))
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    from kompany.core.engine import KompanyEngine
+    from kompany.state.models import Project, ProjectType
+
+    engine = KompanyEngine()
+    engine.apply_template("saas-startup", override_deadline=_future(30)[:10])
+    engine.projects.create(Project(id="p1", name="Shop", type=ProjectType.REVENUE))
+    return engine
+
+
+@pytest.mark.parametrize("paid_by_founder", [False, True])
+def test_approved_paid_expenses_do_not_open_the_alert(tmp_path, monkeypatch, paid_by_founder) -> None:
+    """Already-paid expenses (#183) go through approval into the ledger, then the scan.
+
+    Even when they take the balance below zero they are not a daily cost, so
+    the alert stays closed until a recurring cost appears.
+    """
+    engine = _engine_with_deadline(tmp_path, monkeypatch)
+    cash = engine.ledger.get_balance()
+    for n in range(3):
+        approval = engine.request_paid_expense(
+            "p1", cash / 2, f"invoice {n}", f"r{n}", paid_by_founder=paid_by_founder
+        )["approval_id"]
+        assert engine.approve_request(approval)["effect"]["status"] == "booked"
+    snapshot = engine._runway_snapshot()
+    assert snapshot["burn_rate"] == 0.0
+    engine.watchdog.scan_once()
+    assert engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open") == []
+
+    engine.ledger.record_ai_cost(amount_usd=max(cash, 1.0) / 10, description="busy day")
+    engine.watchdog.scan_once()
+    assert len(engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open")) == 1
+
+
+async def test_scanner_opens_and_closes_the_alert_beside_a_running_tick(tmp_path, monkeypatch) -> None:
+    """The tick runs in a worker thread (#191); the scanner loop stays on the event loop.
+
+    While one tick is still running, the scanner sees the cost it booked and
+    opens the alert, then sees the income it booked and closes it.
+    """
+    import asyncio
+    import threading
+    import time
+
+    from kompany.core.ticker import Ticker
+    from kompany.state.daemon_ticks import DaemonTickStore
+    from kompany.state.ledger import LedgerCategory
+
+    from tests.test_ticker import FakeHub
+
+    engine = _engine_with_deadline(tmp_path, monkeypatch)
+    cash = engine.ledger.get_balance()
+    open_alerts = lambda: engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="open")  # noqa: E731
+    seen = threading.Event()
+
+    def wait_for(condition) -> None:
+        deadline = time.monotonic() + 5
+        while not condition():
+            assert time.monotonic() < deadline, "the scanner did not run during the tick"
+            time.sleep(0.01)
+
+    def tick() -> None:
+        engine.ledger.record_ai_cost(amount_usd=max(cash, 1.0) / 10, description="busy day")
+        wait_for(lambda: len(open_alerts()) == 1)
+        engine.ledger.record(amount=1_000_000.0, description="funding", category=LedgerCategory.INCOME)
+        wait_for(lambda: open_alerts() == [])
+        seen.set()
+
+    ticker = Ticker(engine=engine, ticks=DaemonTickStore(engine.db), hub=FakeHub())
+    ticker.tick_once = tick
+    engine.watchdog.scan_interval_seconds = 0.01
+    engine.watchdog.start()
+    try:
+        await asyncio.wait_for(ticker._tick_in_thread(), timeout=10)
+    finally:
+        await engine.watchdog.stop()
+    assert seen.is_set()
+    closed = engine.health_events.list(kind=KIND_RUNWAY_ALERT, status="resolved")
+    assert [e["resolved_by"] for e in closed] == ["system"]
