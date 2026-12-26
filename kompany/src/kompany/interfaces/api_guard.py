@@ -40,6 +40,8 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1"})
+# Host names a request may use when no dashboard token is configured.
+LOCAL_HOST_NAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "[::1]"})
 
 # Routes that carry their own authentication or must stay reachable so the
 # founder can log in / the supervisor can probe liveness. Exact paths only: a
@@ -97,6 +99,14 @@ def is_loopback_host(host: str) -> bool:
     return _host_only(host) in LOOPBACK_HOSTS
 
 
+def local_host_ok(request: Request) -> bool:
+    """Exactly one Host header, naming this machine (any port)."""
+    hosts = request.headers.getlist("host")
+    if len(hosts) != 1:
+        return False
+    return _host_only(hosts[0]) in LOCAL_HOST_NAMES
+
+
 def origin_allowed(origin: str, host_header: str) -> bool:
     """Same-origin (by Host header), configured CORS origin, or Tauri shell."""
     origin = (origin or "").strip().rstrip("/")
@@ -134,6 +144,14 @@ def _settings() -> Any:
         return api.get_engine().settings
     except Exception:  # noqa: BLE001 — no engine yet (first boot): gate on env only
         return None
+
+
+def _settings_if_loaded() -> Any:
+    """Settings of an engine that already exists; never creates one."""
+    from kompany.interfaces import api
+
+    engine = getattr(api, "_engine", None)
+    return getattr(engine, "settings", None) if engine is not None else None
 
 
 def _configured_token(settings: Any) -> str:
@@ -194,6 +212,8 @@ class ApiAccessGuard:
 
     def check(self, request: Request) -> Response | None:
         host_header = request.headers.get("host", "")
+        if not _configured_token(_settings_if_loaded()) and not local_host_ok(request):
+            return JSONResponse({"detail": "host not allowed"}, status_code=421)
         allowed_hosts = _allowed_hosts()
         if allowed_hosts and _host_only(host_header) not in allowed_hosts and not is_loopback_host(host_header):
             return JSONResponse({"detail": "host not allowed"}, status_code=421)
