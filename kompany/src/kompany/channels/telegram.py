@@ -292,10 +292,13 @@ class TelegramWorker:
             text,
             legacy_key=chat_id,
         )
+        from kompany.core.approval_identity import TELEGRAM, Actor
+
         result = self._engine.process_directive(
             text,
             session_id=session_id,
             context=context,
+            actor=Actor(TELEGRAM, chat_id=str(chat_id)),
         )
         active_agent = (result.active_agent_id or "ceo").upper()
         project = result.project_id or "General"

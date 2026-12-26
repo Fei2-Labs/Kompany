@@ -136,16 +136,28 @@ def refusal(actor: Actor, action: str, *, action_type: str | None = None, settin
             return None if action_type == "tool_action" else "automatic approval only covers tool actions"
         if entrance == SYSTEM:
             return None if action_type == "system_alert" else "the system only resolves system alerts"
-        if action_type == "paid_expense" and entrance == MCP:
-            return "only the founder can approve a paid expense (dashboard)"
+        if entrance in (MCP, SDK):
+            return f"{entrance} callers cannot approve cards"
         return None
     if action == SESSION_GO:
         if entrance == TELEGRAM:
             if actor.chat_id and actor.chat_id in _allowed_chats(settings):
                 return None
             return "this Telegram chat may not continue a waiting session"
+        if entrance in (MCP, SDK, AUTO_APPROVE_POLICY, SYSTEM):
+            return f"{entrance} callers cannot continue a waiting session"
         return None
-    if action in (POLICY_LOOSEN, PROTECTED_SETTING, EXECUTE_APPROVED):
+    if action == POLICY_LOOSEN:
+        if entrance in (MCP, SDK, TELEGRAM, AUTO_APPROVE_POLICY, SYSTEM):
+            return f"{entrance} callers cannot loosen a tool policy"
+        return None
+    if action == PROTECTED_SETTING:
+        if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):
+            return f"{entrance} callers cannot change login, chat or vault settings"
+        return None
+    if action == EXECUTE_APPROVED:
+        if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):
+            return f"{entrance} callers cannot execute an approved card"
         return None
     raise ValueError(f"unknown action {action!r}")
 

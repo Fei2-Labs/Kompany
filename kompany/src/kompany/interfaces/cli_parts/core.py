@@ -151,6 +151,12 @@ def init(
 _CHANNEL_PAUSE_STATUSES = frozenset({"clarify", "gated"})
 
 
+
+def _directive_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @app.command()
 def directive(
     text: str = typer.Argument(..., help="Your directive in natural language"),
@@ -178,7 +184,7 @@ def directive(
     """
     engine = _get_engine(config)
     with console.status("[bold]CEO processing directive..."):
-        result = engine.process_directive(text, session_id=session)
+        result = engine.process_directive(text, session_id=session, actor=_directive_actor())
 
     if as_json:
         _emit_json(result.to_dict())
@@ -235,7 +241,7 @@ def _run_channel_interactive(engine, result) -> None:
                 reply = typer.prompt("GO / abandon").strip().lower()
                 if reply in {"go", "g", "yes", "y"}:
                     with console.status("[bold]Executing..."):
-                        result = engine.channel_go(sid)
+                        result = engine.channel_go(sid, actor=_directive_actor())
                     break
                 if reply in {"abandon", "a", "no", "n"}:
                     result = engine.channel_abandon(sid)
@@ -255,7 +261,7 @@ def _run_channel_interactive(engine, result) -> None:
             result = engine.channel_abandon(sid)
             continue
         with console.status("[bold]CEO processing reply..."):
-            result = engine.process_directive(reply, session_id=sid)
+            result = engine.process_directive(reply, session_id=sid, actor=_directive_actor())
 
 
 channel_app = typer.Typer(

@@ -1173,7 +1173,7 @@ def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engi
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
     engine.set_credential("telegram_bot_token", "secret-token")
 
-    result = engine.rotate_credential_key(new_key)
+    result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
 
     assert result == {"rotated": 1, "names": ["telegram_bot_token"]}
     assert engine.settings.vault_key == new_key

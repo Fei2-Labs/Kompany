@@ -109,6 +109,7 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         result = engine.process_directive(
             arguments["text"],
             session_id=arguments.get("session_id"),
+            actor=mcp_actor(),
         )
         return result.to_dict()
 
@@ -133,7 +134,7 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         }
 
     if name == "kompany_channel_go":
-        return engine.channel_go(arguments["session_id"]).to_dict()
+        return engine.channel_go(arguments["session_id"], actor=mcp_actor()).to_dict()
 
     if name == "kompany_channel_abandon":
         return engine.channel_abandon(arguments["session_id"]).to_dict()

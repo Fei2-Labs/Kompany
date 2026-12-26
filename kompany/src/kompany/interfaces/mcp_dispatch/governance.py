@@ -38,13 +38,14 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return engine.set_credential(
             arguments["name"],
             arguments["value"],
+            actor=mcp_actor(),
         )
 
     if name == "kompany_delete_credential":
-        return engine.delete_credential(arguments["name"])
+        return engine.delete_credential(arguments["name"], actor=mcp_actor())
 
     if name == "kompany_rotate_credential_key":
-        return engine.rotate_credential_key(arguments["new_vault_key"])
+        return engine.rotate_credential_key(arguments["new_vault_key"], actor=mcp_actor())
 
     if name == "kompany_tool_policies":
         return engine.list_tool_policies(

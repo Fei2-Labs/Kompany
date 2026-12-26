@@ -66,7 +66,7 @@ class FakeEngine:
         )
         self.contexts = []
 
-    def process_directive(self, text, session_id=None, context=None):
+    def process_directive(self, text, session_id=None, context=None, actor=None):
         self.directive_calls.append((text, session_id))
         self.contexts.append(context)
         return self.script.pop(0)

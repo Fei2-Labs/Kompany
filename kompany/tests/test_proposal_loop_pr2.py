@@ -14,6 +14,7 @@ import pytest
 
 from kompany.agents.ceo import AnswerResponse, DirectiveClassification
 from kompany.core.engine import KompanyEngine
+from kompany.core.approval_identity import Actor
 from kompany.llm.client import LLMResponse
 from kompany.state.models import SESSION_TERMINAL_STATUSES, SessionStatus
 
@@ -280,7 +281,7 @@ def test_go_on_proposed_dispatches(engine):
     session_id = result.session_id
     assert engine.channel.get_session(session_id).state == SessionStatus.PROPOSED
 
-    go_result = engine.channel_go(session_id)
+    go_result = engine.channel_go(session_id, actor=Actor("dashboard"))
     session = engine.channel.get_session(session_id)
     assert session.state == SessionStatus.DISPATCHED
     # 1 classify for answer + 1 classify for GO = 2 total
@@ -291,7 +292,7 @@ def test_go_on_proposed_clears_payload(engine):
     _install_ceo_proposal(engine, answer_has_proposal=True,
                            proposal_directive="Launch presale sprint")
     result = engine.process_directive("What should we do next?")
-    engine.channel_go(result.session_id)
+    engine.channel_go(result.session_id, actor=Actor("dashboard"))
     session = engine.channel.get_session(result.session_id)
     assert "proposed_directive" not in (session.payload or {})
 
@@ -300,7 +301,7 @@ def test_go_on_proposed_returns_non_failed(engine):
     _install_ceo_proposal(engine, answer_has_proposal=True,
                            proposal_directive="Launch presale sprint")
     result = engine.process_directive("What should we do next?")
-    go_result = engine.channel_go(result.session_id)
+    go_result = engine.channel_go(result.session_id, actor=Actor("dashboard"))
     assert go_result.status != "failed"
 
 
@@ -349,7 +350,7 @@ def test_go_on_gated_still_works(engine):
     session_id = result.session_id
     assert engine.channel.get_session(session_id).state == SessionStatus.GATED
 
-    go_result = engine.channel_go(session_id)
+    go_result = engine.channel_go(session_id, actor=Actor("dashboard"))
     # Should not error on the stash replay (gated path unchanged)
     assert go_result.session_id == session_id
 
@@ -361,7 +362,7 @@ def test_go_on_gated_still_works(engine):
 def test_go_on_answered_errors(engine):
     _install_ceo_proposal(engine, answer_has_proposal=False)
     result = engine.process_directive("What's my balance?")
-    go_result = engine.channel_go(result.session_id)
+    go_result = engine.channel_go(result.session_id, actor=Actor("dashboard"))
     assert go_result.status == "failed"
 
 

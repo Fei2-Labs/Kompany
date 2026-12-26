@@ -52,7 +52,9 @@ class KompanyCoreOps:
         the keys match REST/MCP exactly (status / message / project_id /
         approval_id / total_ai_cost / agents_used / run_id / session_id).
         """
-        result = self._engine.process_directive(text, session_id=session_id)
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        result = self._engine.process_directive(text, session_id=session_id, actor=_sdk_actor())
         return result.to_dict()
 
     @property

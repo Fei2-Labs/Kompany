@@ -307,17 +307,17 @@ class FakeEngine:
             }
         ]
 
-    def set_credential(self, name, value):
+    def set_credential(self, name, value, *, actor=None):
         return {
             "name": name,
             "configured": True,
             "updated_at": "2026-05-16T10:01:00Z",
         }
 
-    def delete_credential(self, name):
+    def delete_credential(self, name, *, actor=None):
         return {"name": name, "deleted": True}
 
-    def rotate_credential_key(self, new_vault_key):
+    def rotate_credential_key(self, new_vault_key, *, actor):
         return {"rotated": 1, "names": ["telegram_bot_token"]}
 
     def list_tool_policies(self, agent_role=None):
@@ -511,11 +511,11 @@ class _ParityEngine(FakeEngine):
             agents_used=["ceo", "coo"],
         )
 
-    def process_directive(self, text, session_id=None):
+    def process_directive(self, text, session_id=None, actor=None):
         self.send_calls.append((text, session_id))
         return self._send_result
 
-    def channel_go(self, session_id):
+    def channel_go(self, session_id, *, actor):
         self.go_calls.append(session_id)
         return _directive_result(
             status="completed", message="executed after GO",
@@ -578,7 +578,7 @@ def test_directive_llm_failure_returns_graceful_200(monkeypatch):
     rejected gpt-5.5 with 'Param Incorrect / invalid_request_error'."""
     fake_engine = FakeEngine()
 
-    def boom(_text, session_id=None, context=None):
+    def boom(_text, session_id=None, context=None, actor=None):
         raise RuntimeError(
             "LLM 'gpt-5.5' unavailable after retry: BadRequestError: "
             '{"error":{"message":"Param Incorrect",'
@@ -645,12 +645,12 @@ class _ChannelEngine:
         self.send_calls = []
         self.contexts = []
 
-    def process_directive(self, text, session_id=None, context=None):
+    def process_directive(self, text, session_id=None, context=None, actor=None):
         self.send_calls.append((text, session_id))
         self.contexts.append(context)
         return self._send_result
 
-    def channel_go(self, session_id):
+    def channel_go(self, session_id, *, actor):
         return _directive_result(
             status="completed", message="executed after GO",
             session_id=session_id, run_id="r-go", total_ai_cost=0.42,
@@ -800,7 +800,7 @@ def test_channel_send_llm_failure_returns_graceful_200(tmp_path, monkeypatch):
     contract as /directive (shared _process_directive_graceful)."""
     eng = _ChannelEngine(tmp_path)
 
-    def boom(_text, session_id=None, context=None):
+    def boom(_text, session_id=None, context=None, actor=None):
         raise RuntimeError(
             "LLM unavailable: BadRequestError: invalid_request_error upstream_error"
         )
@@ -824,7 +824,7 @@ def test_channel_send_failure_preserves_open_specialist_session(tmp_path, monkey
         ConversationSession(active_agent_id="cmo")
     )
 
-    def boom(_text, session_id=None, context=None):
+    def boom(_text, session_id=None, context=None, actor=None):
         raise RuntimeError("provider unavailable")
 
     eng.process_directive = boom  # type: ignore[assignment]
@@ -855,7 +855,7 @@ def test_channel_go_happy_path_flattens(tmp_path, monkeypatch):
 
 def test_channel_go_failed_path_no_500(tmp_path, monkeypatch):
     eng = _ChannelEngine(tmp_path)
-    eng.channel_go = lambda sid: _directive_result(  # type: ignore[assignment]
+    eng.channel_go = lambda sid, actor=None: _directive_result(  # type: ignore[assignment]
         status="failed", message="Session is not awaiting GO.", session_id=sid,
     )
     monkeypatch.setattr("kompany.interfaces.api._engine", eng)
@@ -2684,7 +2684,7 @@ def test_cli_directive_interactive_clarify_loop(monkeypatch):
                           session_id="s-1", run_id="r1", total_ai_cost=0.4),
     ])
 
-    def process(text, session_id=None):
+    def process(text, session_id=None, actor=None):
         engine.send_calls.append((text, session_id))
         return next(seq)
 
@@ -2719,7 +2719,7 @@ def test_cli_directive_interactive_continues_specialist_session(monkeypatch):
     )
     seq = iter([first, second])
 
-    def process(text, session_id=None):
+    def process(text, session_id=None, actor=None):
         engine.send_calls.append((text, session_id))
         return next(seq)
 

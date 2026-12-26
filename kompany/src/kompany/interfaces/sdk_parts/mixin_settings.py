@@ -354,13 +354,13 @@ class KompanySettingsOps:
         return self._engine.list_credentials()
 
     def set_credential(self, name: str, value: str) -> dict[str, Any]:
-        return self._engine.set_credential(name, value)
+        return self._engine.set_credential(name, value, actor=_sdk_actor())
 
     def delete_credential(self, name: str) -> dict[str, Any]:
-        return self._engine.delete_credential(name)
+        return self._engine.delete_credential(name, actor=_sdk_actor())
 
     def rotate_credential_key(self, new_vault_key: str) -> dict[str, Any]:
-        return self._engine.rotate_credential_key(new_vault_key)
+        return self._engine.rotate_credential_key(new_vault_key, actor=_sdk_actor())
 
     def list_tool_policies(self, agent_role: str | None = None) -> list[dict[str, Any]]:
         """List tool authorization policies."""

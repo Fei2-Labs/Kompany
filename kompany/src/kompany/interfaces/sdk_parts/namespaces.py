@@ -30,11 +30,15 @@ class _ChannelNamespace:
         result; ``result["status"]`` may be ``clarify`` (CEO asks back),
         ``gated`` (awaiting GO), or any execute/answer status.
         """
-        return self._engine.process_directive(text, session_id=session_id).to_dict()
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        return self._engine.process_directive(text, session_id=session_id, actor=_sdk_actor()).to_dict()
 
     def go(self, session_id: str) -> dict[str, Any]:
         """Founder GO on a threshold-gated session — execute the held directive."""
-        return self._engine.channel_go(session_id).to_dict()
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        return self._engine.channel_go(session_id, actor=_sdk_actor()).to_dict()
 
     def abandon(self, session_id: str) -> dict[str, Any]:
         """Abandon a session — close it without executing."""

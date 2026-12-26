@@ -129,7 +129,19 @@ class FounderSurfacesMixin:
     def list_credentials(self) -> list[dict]:
         return [entry.model_dump(mode="json") for entry in self.credentials.list()]
 
-    def set_credential(self, name: str, value: str) -> dict:
+    def _check_protected_setting(self, name: str, actor, verb: str) -> None:
+        """Login, chat and vault settings need an allowed, explicit actor."""
+        from kompany.core.approval_identity import PROTECTED_CREDENTIALS, PROTECTED_SETTING, require_actor
+
+        if name not in PROTECTED_CREDENTIALS:
+            return
+        self.check_authority(
+            require_actor(actor), PROTECTED_SETTING, detail={"setting": name, "change": verb}
+        )
+
+    def set_credential(self, name: str, value: str, *, actor=None) -> dict:
+        """Store a credential. Login and chat settings need an allowed ``actor``."""
+        self._check_protected_setting(name, actor, "set")
         entry = self.credentials.set(name, value)
         # Always apply live — this is an explicit, user-initiated write
         # (API/CLI/UI), so it must take effect immediately even when the
@@ -153,7 +165,9 @@ class FounderSurfacesMixin:
         )
         return entry.model_dump(mode="json")
 
-    def delete_credential(self, name: str) -> dict:
+    def delete_credential(self, name: str, *, actor=None) -> dict:
+        """Delete a credential. Login and chat settings need an allowed ``actor``."""
+        self._check_protected_setting(name, actor, "delete")
         result = self.credentials.delete(name)
         self.audit.record(
             "credential_vault.deleted",
@@ -162,7 +176,11 @@ class FounderSurfacesMixin:
         )
         return result
 
-    def rotate_credential_key(self, new_vault_key: str) -> dict:
+    def rotate_credential_key(self, new_vault_key: str, *, actor) -> dict:
+        """Re-encrypt the vault under a new key (needs an allowed ``actor``)."""
+        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+
+        self.check_authority(require_actor(actor), PROTECTED_SETTING, detail={"setting": "vault_key", "change": "rotate"})
         result = self.credentials.rotate_key(new_vault_key)
         self.settings.vault_key = new_vault_key
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)

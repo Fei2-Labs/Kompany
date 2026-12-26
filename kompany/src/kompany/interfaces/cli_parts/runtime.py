@@ -22,6 +22,12 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+
+def _cli_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @app.command("runtime")
 def runtime(
     config: str = typer.Option(None, "--config", "-c"),
@@ -322,7 +328,7 @@ def credential_set(
 ):
     """Set an encrypted credential value."""
     engine = _get_engine(config)
-    payload = engine.set_credential(name, value)
+    payload = engine.set_credential(name, value, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return
@@ -337,7 +343,7 @@ def credential_delete(
 ):
     """Delete an encrypted credential value."""
     engine = _get_engine(config)
-    payload = engine.delete_credential(name)
+    payload = engine.delete_credential(name, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return
@@ -355,7 +361,7 @@ def credential_rotate_key(
 ):
     """Re-encrypt credential vault entries with a new vault key."""
     engine = _get_engine(config)
-    payload = engine.rotate_credential_key(new_vault_key)
+    payload = engine.rotate_credential_key(new_vault_key, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return

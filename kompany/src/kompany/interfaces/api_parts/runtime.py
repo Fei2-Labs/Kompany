@@ -251,19 +251,25 @@ def list_credentials() -> list[dict[str, Any]]:
 
 
 @router.post("/credentials")
-def set_credential(req: CredentialRequest) -> dict[str, Any]:
+def set_credential(req: CredentialRequest, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.set_credential(req.name, req.value)
+    return engine.set_credential(req.name, req.value, actor=request_actor(request))
 
 
 @router.delete("/credentials/{name}")
-def delete_credential(name: str) -> dict[str, Any]:
+def delete_credential(name: str, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.delete_credential(name)
+    return engine.delete_credential(name, actor=request_actor(request))
 
 
 @router.post("/credentials/rotate-key")
-def rotate_credential_key(req: CredentialKeyRotationRequest) -> dict[str, Any]:
+def rotate_credential_key(req: CredentialKeyRotationRequest, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.rotate_credential_key(req.new_vault_key)
+    return engine.rotate_credential_key(req.new_vault_key, actor=request_actor(request))
 
