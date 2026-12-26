@@ -173,13 +173,16 @@ def request_actor(request: Request) -> Any:
     anything carrying a Bearer header or ``?token=`` is ``api``, also when a
     cookie comes along. The engine decides what each entrance may do.
     """
-    from kompany.core.approval_identity import API, DASHBOARD, Actor
+    from kompany.core.approval_identity import API, DASHBOARD, DASHBOARD_LOCAL, Actor
     from kompany.interfaces.api_parts.dashboard import _dashboard_session_valid
 
     settings = _settings()
+    if settings is None:
+        return Actor(API)  # settings unreadable: never treat that as "no token"
     expected = _configured_token(settings)
     if not expected:
-        return Actor(API)
+        return Actor(DASHBOARD_LOCAL) if local_browser_request(request) else Actor(API)
+    _remember_token()
     if request.headers.get("authorization") or request.query_params.get("token"):
         return Actor(API)
     session = request.cookies.get("kompany_dashboard_session", "")
@@ -187,6 +190,55 @@ def request_actor(request: Request) -> Any:
     if session and _dashboard_session_valid(expected, session, ttl):
         return Actor(DASHBOARD)
     return Actor(API)
+
+
+FORWARDING_HEADERS = ("forwarded", "x-real-ip", "via")
+
+
+def _has_forwarding_header(request: Request) -> bool:
+    for name in request.headers.keys():
+        low = name.lower()
+        if low in FORWARDING_HEADERS or low.startswith("x-forwarded-"):
+            return True
+    return False
+
+
+def local_browser_request(request: Request) -> bool:
+    """A browser on this machine talking to this engine directly.
+
+    All must hold: the connection comes from a loopback address and carries
+    no forwarding header; exactly one Host header naming this machine; and
+    exactly one Origin equal to this engine's own address (scheme, host and
+    port) or the desktop app's fixed origin. ``KOMPANY_CORS_ORIGINS`` does not
+    count. A local program can still send all of this, so it is a record,
+    not proof of who approved.
+    """
+    client = request.client.host if request.client else ""
+    if client not in ("127.0.0.1", "::1"):
+        return False
+    if _has_forwarding_header(request):
+        return False
+    if not local_host_ok(request):
+        return False
+    origins = request.headers.getlist("origin")
+    if len(origins) != 1:
+        return False
+    origin = origins[0].strip().rstrip("/").lower()
+    if origin in _TAURI_ORIGINS:
+        return True
+    host = request.headers["host"].strip().lower()
+    return origin == f"{request.url.scheme}://{host}"
+
+
+def _remember_token() -> None:
+    try:
+        from kompany.interfaces import api
+
+        engine = api._engine
+        if engine is not None and hasattr(engine, "remember_dashboard_token"):
+            engine.remember_dashboard_token()
+    except Exception:  # noqa: BLE001 — a note must never block a request
+        pass
 
 
 def _wants_html(request: Request) -> bool:
@@ -212,8 +264,11 @@ class ApiAccessGuard:
 
     def check(self, request: Request) -> Response | None:
         host_header = request.headers.get("host", "")
-        if not _configured_token(_settings_if_loaded()) and not local_host_ok(request):
+        loaded_token = _configured_token(_settings_if_loaded())
+        if not loaded_token and not local_host_ok(request):
             return JSONResponse({"detail": "host not allowed"}, status_code=421)
+        if loaded_token:
+            _remember_token()
         allowed_hosts = _allowed_hosts()
         if allowed_hosts and _host_only(host_header) not in allowed_hosts and not is_loopback_host(host_header):
             return JSONResponse({"detail": "host not allowed"}, status_code=421)

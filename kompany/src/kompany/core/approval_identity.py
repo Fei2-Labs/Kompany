@@ -52,6 +52,28 @@ PROTECTED_CREDENTIALS = frozenset({
 
 MAX_OWNER_WORDS = 4000
 
+# Card types a local browser may approve when no dashboard token is set.
+# Exact names; every other type, unknown or from a plugin, is refused.
+# project_create only with a budget of exactly 0 (see refusal()).
+LOCAL_APPROVABLE = frozenset({
+    "system_alert",
+    "glossary_review",
+    "directive_execution",
+    "delivery_approval",
+    "override",
+    "project_create",
+})
+
+LOGIN_STEPS = (
+    "Set up a dashboard login first: "
+    "1) create a token of at least 32 characters; "
+    "2) put `web_dashboard_token: <token>` in config.yaml in this engine's data folder, "
+    "readable only by your user (or run `kompany credential-set web_dashboard_token` "
+    "for this data folder: it asks for the value without showing it); "
+    "3) restart the engine or the app; "
+    "4) log in once with the token."
+)
+
 
 class ApprovalRefused(PermissionError):
     """The entrance may not perform this action."""
@@ -128,9 +150,44 @@ def _allowed_chats(settings: Any) -> set[str]:
     return {c.strip() for c in raw.split(",") if c.strip()}
 
 
-def refusal(actor: Actor, action: str, *, action_type: str | None = None, settings: Any = None) -> str | None:
+def _budget_is_zero(payload: dict | None) -> bool:
+    raw = (payload or {}).get("budget")
+    if raw is None:
+        return True
+    try:
+        return float(raw) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _local_refusal(action: str, action_type: str | None, payload: dict | None, handled_types) -> str | None:
+    """The rules for a local browser without login (no token configured)."""
+    if action == PROTECTED_SETTING:
+        return None  # needed to set up the login in the first place
+    if action != APPROVE:
+        return f"this needs a dashboard login. {LOGIN_STEPS}"
+    if action_type not in LOCAL_APPROVABLE:
+        return f"this card type cannot be approved without a dashboard login. {LOGIN_STEPS}"
+    if action_type in handled_types:
+        return f"a plugin handles this card type, so it needs a dashboard login. {LOGIN_STEPS}"
+    if action_type == "project_create" and not _budget_is_zero(payload):
+        return f"a project with a budget needs a dashboard login. {LOGIN_STEPS}"
+    return None
+
+
+def refusal(
+    actor: Actor,
+    action: str,
+    *,
+    action_type: str | None = None,
+    settings: Any = None,
+    payload: dict | None = None,
+    handled_types: frozenset[str] | set[str] = frozenset(),
+) -> str | None:
     """Why ``actor`` may not do ``action``; ``None`` when it may."""
     entrance = actor.entrance
+    if entrance == DASHBOARD_LOCAL:
+        return _local_refusal(action, action_type, payload, handled_types)
     if action == APPROVE:
         if entrance == AUTO_APPROVE_POLICY:
             return None if action_type == "tool_action" else "automatic approval only covers tool actions"
@@ -182,7 +239,7 @@ def resolver_label(resolved_by: str | None, payload: dict | None) -> str | None:
         state = "signed" if identity.get("signed") else "unsigned"
         return f"{resolved_by} for the founder ({identity.get('authorization', 'verbal')}, {state})"
     if resolved_by == DASHBOARD_LOCAL:
-        return "approved locally without login"
+        return "approved locally without login; this cannot show who approved"
     if resolved_by == DASHBOARD:
         return "dashboard login"
     return resolved_by
@@ -205,5 +262,5 @@ __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "execution_state", "refusal", "require_actor", "resolver_label",
+    "LOCAL_APPROVABLE", "LOGIN_STEPS", "execution_state", "refusal", "require_actor", "resolver_label",
 ]

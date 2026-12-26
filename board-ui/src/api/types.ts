@@ -82,6 +82,8 @@ export interface ApprovalRequest {
   resolved_by: string | null;
   /** How the engine names who resolved the card (e.g. a delegate for the founder). */
   resolved_by_label?: string | null;
+  /** Why this card cannot be approved here without a dashboard login, and how to set one up. */
+  approval_blocked?: string | null;
   resolution_reason: string | null;
   created_at: string;
   resolved_at: string | null;

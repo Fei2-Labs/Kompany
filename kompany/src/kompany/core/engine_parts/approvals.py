@@ -37,6 +37,7 @@ class ApprovalsMixin:
             for request in self.approvals.list_by_status(status=status):
                 payload = request.model_dump(mode="json")
                 payload["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
+                payload["approval_blocked"] = self.approval_blocked_reason(request)
                 payload["comment_count"] = len(
                     self.approvals.list_comments(request.id)
                 )
@@ -58,6 +59,7 @@ class ApprovalsMixin:
         result = request.model_dump(mode="json")
         result["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
         result["execution_state"] = execution_state(request.payload)
+        result["approval_blocked"] = self.approval_blocked_reason(request)
         result["thread"] = thread
         result["comments"] = comments
         return result
@@ -149,12 +151,16 @@ class ApprovalsMixin:
         from kompany.core.approval_identity import ApprovalRefused, refusal, require_actor
 
         actor = require_actor(actor)
-        reason = refusal(
-            actor,
-            action,
-            action_type=request.action_type if request is not None else None,
-            settings=self.settings,
-        )
+        reason = self._local_mode_refusal(actor)
+        if reason is None:
+            reason = refusal(
+                actor,
+                action,
+                action_type=request.action_type if request is not None else None,
+                settings=self.settings,
+                payload=request.payload if request is not None else None,
+                handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
+            )
         if reason is None:
             return
         record = {"action": action, **actor.record(), "reason": reason}
@@ -170,6 +176,69 @@ class ApprovalsMixin:
             project_id=request.project_id if request is not None else None,
         )
         raise ApprovalRefused(reason)
+
+    # -- installs without a dashboard token ---------------------------------
+
+    _TOKEN_SEEN_KEY = "dashboard_token_seen"
+
+    def remember_dashboard_token(self) -> None:
+        """Note once that this engine has had a dashboard token.
+
+        A token that disappears later must not turn local approval without
+        login back on; :meth:`_local_mode_refusal` reads this note.
+        """
+        if getattr(self, "_token_seen_cached", False):
+            return
+        self.db.execute(
+            """INSERT INTO company_config (key, value, updated_at)
+               VALUES (?, '1', datetime('now'))
+               ON CONFLICT(key) DO NOTHING""",
+            (self._TOKEN_SEEN_KEY,),
+        )
+        self.db.commit()
+        self._token_seen_cached = True
+
+    def dashboard_token_was_set(self) -> bool:
+        row = self.db.execute(
+            "SELECT value FROM company_config WHERE key = ?", (self._TOKEN_SEEN_KEY,)
+        ).fetchone()
+        return row is not None
+
+    def _local_mode_refusal(self, actor) -> str | None:
+        from kompany.core.approval_identity import DASHBOARD_LOCAL, LOGIN_STEPS
+
+        if actor.entrance != DASHBOARD_LOCAL:
+            return None
+        if getattr(self.settings, "web_dashboard_token", ""):
+            return "a dashboard token is set; log in to approve"
+        if self.dashboard_token_was_set():
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "Local approval without login is off: a dashboard token was set on this engine before."
+            )
+            return (
+                "a dashboard token was set on this engine before and is missing now, "
+                f"so local approval without login stays off. {LOGIN_STEPS}"
+            )
+        return None
+
+    def approval_blocked_reason(self, request: ApprovalRequest) -> str | None:
+        """Why a pending card cannot be approved here without a login, if so."""
+        from kompany.core.approval_identity import APPROVE, DASHBOARD_LOCAL, Actor, refusal
+
+        if getattr(self.settings, "web_dashboard_token", ""):
+            return None
+        if request.status.value not in ("pending", "snoozed"):
+            return None
+        actor = Actor(DASHBOARD_LOCAL)
+        return self._local_mode_refusal(actor) or refusal(
+            actor,
+            APPROVE,
+            action_type=request.action_type,
+            payload=request.payload,
+            handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
+        )
 
     def approve_request(
         self,

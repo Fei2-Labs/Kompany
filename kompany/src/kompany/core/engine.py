@@ -198,6 +198,15 @@ class KompanyEngine(
         self.episodes = Episodes(self.db)
         self.health_events = HealthEvents(self.db)
         self.approvals = ApprovalRequests(self.db)
+        if getattr(self.settings, "web_dashboard_token", ""):
+            # Remember that a login exists, so losing the token later does
+            # not turn local approval without login back on.
+            self.db.execute(
+                """INSERT INTO company_config (key, value, updated_at)
+                   VALUES ('dashboard_token_seen', '1', datetime('now'))
+                   ON CONFLICT(key) DO NOTHING"""
+            )
+            self.db.commit()
         # Generic versioned documents + artifacts (contract 1.1.0). Plugins
         # scope by namespace; Core never interprets the content.
         self.documents = ProjectDocumentStore(self.db)
