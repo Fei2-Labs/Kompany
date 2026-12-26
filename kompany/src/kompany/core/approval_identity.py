@@ -138,6 +138,8 @@ def refusal(actor: Actor, action: str, *, action_type: str | None = None, settin
             return None if action_type == "system_alert" else "the system only resolves system alerts"
         if entrance in (MCP, SDK):
             return f"{entrance} callers cannot approve cards"
+        if entrance == API:
+            return "a token caller cannot approve cards; log in to the dashboard"
         return None
     if action == SESSION_GO:
         if entrance == TELEGRAM:
@@ -146,10 +148,14 @@ def refusal(actor: Actor, action: str, *, action_type: str | None = None, settin
             return "this Telegram chat may not continue a waiting session"
         if entrance in (MCP, SDK, AUTO_APPROVE_POLICY, SYSTEM):
             return f"{entrance} callers cannot continue a waiting session"
+        if entrance == API:
+            return "a token caller cannot continue a waiting session; log in to the dashboard"
         return None
     if action == POLICY_LOOSEN:
         if entrance in (MCP, SDK, TELEGRAM, AUTO_APPROVE_POLICY, SYSTEM):
             return f"{entrance} callers cannot loosen a tool policy"
+        if entrance == API:
+            return "a token caller cannot loosen a tool policy; log in to the dashboard"
         return None
     if action == PROTECTED_SETTING:
         if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):

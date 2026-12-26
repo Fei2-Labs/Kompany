@@ -1312,8 +1312,9 @@ def test_remote_command_approvals_approve_and_reject(engine):
 
     assert approvals["status"] == "executed"
     assert approvals["result"]["approvals"][0]["id"] == approval_id
-    assert approved["status"] == "executed"
-    assert approved["result"]["status"] == "approved"
+    # Remote commands come in with a token: they may list and reject, not approve.
+    assert approved["status"] == "denied"
+    assert engine.approvals.get(approval_id).status.value == "pending"
 
     reject_id = engine._record_autonomy_result(
         __import__("kompany.core.directive", fromlist=["Directive"]).Directive(raw_input="Spend more"),
@@ -1371,12 +1372,12 @@ def test_remote_command_mobile_nonce_replays_approval_result(engine):
     first = engine.handle_remote_command(request, actor=Actor("api"))
     second = engine.handle_remote_command(request, actor=Actor("api"))
 
-    assert first["status"] == "executed"
+    # The approval is refused; the refusal itself is replayed, not redone.
+    assert first["status"] == "denied"
     assert first["replayed"] is False
-    assert second["status"] == "executed"
+    assert second["status"] == "denied"
     assert second["replayed"] is True
-    assert second["result"]["status"] == "approved"
-    assert engine.approvals.get(approval_id).status.value == "approved"
+    assert engine.approvals.get(approval_id).status.value == "pending"
     event_types = [e["event_type"] for e in engine.audit.recent(limit=10)]
     assert "remote_command.replayed" in event_types
 
@@ -1420,9 +1421,9 @@ def test_remote_command_without_replay_key_preserves_current_behavior(engine):
     first = engine.handle_remote_command(request, actor=Actor("api"))
     second = engine.handle_remote_command(request, actor=Actor("api"))
 
-    assert first["status"] == "executed"
+    assert first["status"] == "denied"
     assert first["replayed"] is False
-    assert second["status"] == "executed"
+    assert second["status"] == "denied"
     assert second["replayed"] is False
     assert engine.remote_replay.get("mobile", approval_id) is None
     event_types = [e["event_type"] for e in engine.audit.recent(limit=10)]
