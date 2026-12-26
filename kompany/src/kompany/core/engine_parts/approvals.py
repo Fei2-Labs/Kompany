@@ -211,6 +211,14 @@ class ApprovalsMixin:
             return None
         if getattr(self.settings, "web_dashboard_token", ""):
             return "a dashboard token is set; log in to approve"
+        from kompany.core.approval_identity import local_approval_off_reason
+
+        exposed = local_approval_off_reason()
+        if exposed is not None:
+            return (
+                f"local approval without login is off because {exposed}; "
+                f"an engine reachable from elsewhere needs a login. {LOGIN_STEPS}"
+            )
         if self.dashboard_token_was_set():
             import logging
 

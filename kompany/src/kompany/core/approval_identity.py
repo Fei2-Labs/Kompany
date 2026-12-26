@@ -150,6 +150,69 @@ def _allowed_chats(settings: Any) -> set[str]:
     return {c.strip() for c in raw.split(",") if c.strip()}
 
 
+LOCAL_NAMES = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
+_ANY_BIND = frozenset({"0.0.0.0", "::", "[::]"})
+
+
+def _name_only(entry: str) -> str:
+    entry = entry.strip().lower()
+    if entry.startswith("["):
+        return entry.split("]")[0] + "]"
+    return entry.rsplit(":", 1)[0] if entry.count(":") == 1 else entry
+
+
+def allowed_host_names(raw: str | None) -> tuple[frozenset[str], list[str]]:
+    """Parse ``KOMPANY_ALLOWED_HOSTS``: exact names, any case, port removed.
+
+    Wildcards, entries starting with a dot and empty entries are errors,
+    never quietly skipped. Returns ``(names, errors)``.
+    """
+    names: set[str] = set()
+    errors: list[str] = []
+    text = (raw or "").strip()
+    if not text:
+        return frozenset(), errors
+    for part in text.split(","):
+        entry = part.strip()
+        if not entry:
+            errors.append("empty entry")
+            continue
+        if "*" in entry or "?" in entry:
+            errors.append(f"wildcard entry {entry!r}")
+            continue
+        if entry.startswith("."):
+            errors.append(f"entry starting with a dot {entry!r}")
+            continue
+        name = _name_only(entry)
+        if not name or "/" in name or " " in name:
+            errors.append(f"not a host name {entry!r}")
+            continue
+        names.add(name)
+    return frozenset(names), errors
+
+
+def local_approval_off_reason(environ: Any = None) -> str | None:
+    """Why local approval without login is off on this process, if it is.
+
+    Any of these turns it off: a non-local name in KOMPANY_ALLOWED_HOSTS,
+    KOMPANY_ALLOW_OPEN_BIND=1, or a bind address that is not loopback.
+    """
+    import os
+
+    env = os.environ if environ is None else environ
+    names, errors = allowed_host_names(env.get("KOMPANY_ALLOWED_HOSTS", ""))
+    if errors:
+        return "KOMPANY_ALLOWED_HOSTS has errors"
+    if any(name not in LOCAL_NAMES for name in names):
+        return "KOMPANY_ALLOWED_HOSTS names a host other than this machine"
+    if str(env.get("KOMPANY_ALLOW_OPEN_BIND", "")).strip() == "1":
+        return "KOMPANY_ALLOW_OPEN_BIND is set"
+    bind = str(env.get("KOMPANY_BIND_HOST", "")).strip().lower()
+    if bind and (bind in _ANY_BIND or _name_only(bind) not in LOCAL_NAMES):
+        return "the engine listens on an address other than this machine"
+    return None
+
+
 def _budget_is_zero(payload: dict | None) -> bool:
     raw = (payload or {}).get("budget")
     if raw is None:
@@ -262,5 +325,5 @@ __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "LOCAL_APPROVABLE", "LOGIN_STEPS", "execution_state", "refusal", "require_actor", "resolver_label",
+    "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "execution_state", "refusal", "require_actor", "resolver_label",
 ]

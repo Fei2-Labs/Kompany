@@ -48,5 +48,9 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",
         "TELEGRAM_ALLOWED_CHAT_IDS",
+        "KOMPANY_ALLOWED_HOSTS",
+        "KOMPANY_ALLOW_OPEN_BIND",
+        "KOMPANY_BIND_HOST",
+        "KOMPANY_CORS_ORIGINS",
     ):
         monkeypatch.delenv(name, raising=False)

@@ -77,14 +77,21 @@ def _allowed_hosts() -> set[str]:
     concrete non-loopback address (``KOMPANY_BIND_HOST`` set by run_server),
     that address alone. A wildcard bind (0.0.0.0 / ::) cannot be defaulted —
     the operator must list the hostnames clients use."""
-    raw = os.environ.get("KOMPANY_ALLOWED_HOSTS", "")
-    explicit = {h.strip().lower() for h in raw.split(",") if h.strip()}
+    explicit = _explicit_hosts()
     if explicit:
-        return explicit
+        return set(explicit)
     bind = os.environ.get("KOMPANY_BIND_HOST", "").strip().lower()
     if bind and bind not in _ANY_BIND and not is_loopback_host(bind):
         return {bind}
     return set()
+
+
+def _explicit_hosts() -> frozenset[str]:
+    """Exact names from ``KOMPANY_ALLOWED_HOSTS``; a broken list counts as empty."""
+    from kompany.core.approval_identity import allowed_host_names
+
+    names, errors = allowed_host_names(os.environ.get("KOMPANY_ALLOWED_HOSTS", ""))
+    return frozenset() if errors else names
 
 
 def _host_only(netloc: str) -> str:
@@ -99,12 +106,13 @@ def is_loopback_host(host: str) -> bool:
     return _host_only(host) in LOOPBACK_HOSTS
 
 
-def local_host_ok(request: Request) -> bool:
-    """Exactly one Host header, naming this machine (any port)."""
+def local_host_ok(request: Request, extra: frozenset[str] = frozenset()) -> bool:
+    """Exactly one Host header, naming this machine (any port) or ``extra``."""
     hosts = request.headers.getlist("host")
     if len(hosts) != 1:
         return False
-    return _host_only(hosts[0]) in LOCAL_HOST_NAMES
+    name = _host_only(hosts[0])
+    return name in LOCAL_HOST_NAMES or name in extra
 
 
 def origin_allowed(origin: str, host_header: str) -> bool:
@@ -265,7 +273,7 @@ class ApiAccessGuard:
     def check(self, request: Request) -> Response | None:
         host_header = request.headers.get("host", "")
         loaded_token = _configured_token(_settings_if_loaded())
-        if not loaded_token and not local_host_ok(request):
+        if not loaded_token and not local_host_ok(request, _explicit_hosts()):
             return JSONResponse({"detail": "host not allowed"}, status_code=421)
         if loaded_token:
             _remember_token()
@@ -295,16 +303,37 @@ class ApiAccessGuard:
 
 
 def assert_bind_allowed(host: str, settings: Any = None) -> None:
-    """Refuse a non-loopback bind without a token (constitution: no open door).
+    """Refuse to start open to other machines without a token.
 
-    Override with ``KOMPANY_ALLOW_OPEN_BIND=1`` (e.g. behind an authenticating
-    reverse proxy) — the choice is then explicit and auditable.
+    Refused without a dashboard token: a non-loopback bind, or a
+    ``KOMPANY_ALLOWED_HOSTS`` entry that names another host (a proxy in
+    front cannot be detected, so a name of our own proves no login). Override
+    with ``KOMPANY_ALLOW_OPEN_BIND=1`` only when something in front really
+    checks who calls. A broken ``KOMPANY_ALLOWED_HOSTS`` always refuses.
     """
+    from kompany.core.approval_identity import LOCAL_NAMES, allowed_host_names
+
+    names, errors = allowed_host_names(os.environ.get("KOMPANY_ALLOWED_HOSTS", ""))
+    if errors:
+        raise SystemExit(
+            "Refusing to start: KOMPANY_ALLOWED_HOSTS has " + "; ".join(errors)
+            + ". List exact host names separated by commas (no wildcards, no leading dot)."
+        )
+    token = _configured_token(settings)
+    open_ok = os.environ.get("KOMPANY_ALLOW_OPEN_BIND", "").strip() == "1"
+    outside = sorted(n for n in names if n not in LOCAL_NAMES)
+    if outside and not token and not open_ok:
+        raise SystemExit(
+            f"Refusing to start: KOMPANY_ALLOWED_HOSTS names {', '.join(outside)} but no dashboard "
+            "token is set. Set WEB_DASHBOARD_TOKEN (or web_dashboard_token in config.yaml); behind "
+            "any proxy a token is needed. Set KOMPANY_ALLOW_OPEN_BIND=1 only if the proxy itself "
+            "checks who calls."
+        )
     if is_loopback_host(host):
         return
-    if _configured_token(settings):
+    if token:
         return
-    if os.environ.get("KOMPANY_ALLOW_OPEN_BIND", "").strip() == "1":
+    if open_ok:
         return
     raise SystemExit(
         f"Refusing to bind {host!r} without authentication. Set WEB_DASHBOARD_TOKEN "
