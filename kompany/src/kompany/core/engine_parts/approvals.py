@@ -578,28 +578,39 @@ class ApprovalsMixin:
             return None
         # Use comment_body for the "additional context" if provided; the
         # ``counter`` text is always preserved as its own thread comment.
-        original_after = self.approvals.request_revision(
-            request_id=request_id,
-            comment_body=counter,
-            by_type=by_type,
-            by_id=by_id,
-        )
-        if original_after is None:
-            return None
-        if comment_body:
-            self.approvals.add_comment(
-                approval_id=request_id,
-                body=comment_body,
+        # The conditional status change, its comments and its audit row are
+        # one transaction; the successor is created afterwards, because a
+        # revision handler may take long (it must not hold the write lock).
+        with self.db.write_transaction():
+            original_after = self.approvals.request_revision(
+                request_id=request_id,
+                comment_body=counter,
                 by_type=by_type,
                 by_id=by_id,
+            )
+            if original_after is None:
+                return None
+            if comment_body:
+                self.approvals.add_comment(
+                    approval_id=request_id,
+                    body=comment_body,
+                    by_type=by_type,
+                    by_id=by_id,
+                )
+            self.audit.record(
+                "approval.revision_requested",
+                "Player requested revision",
+                detail={"approval_id": original.id, "action_type": original.action_type},
+                directive_id=original.directive_id,
+                project_id=original.project_id,
             )
         handler = self._revision_handlers.get(
             original.action_type, self._default_revision_handler
         )
         successor = handler(original, counter)
         self.audit.record(
-            "approval.revision_requested",
-            "Player requested revision",
+            "approval.revision_successor",
+            "Revision successor filed",
             detail={
                 "approval_id": original.id,
                 "successor_id": successor.id,
@@ -622,30 +633,31 @@ class ApprovalsMixin:
         comment_body: str | None = None,
     ) -> dict | None:
         """Snooze an approval; the watchdog auto-unsnoozes when due."""
-        request = self.approvals.snooze(
-            request_id=request_id,
-            minutes=minutes,
-            by_type=by_type,
-            by_id=by_id,
-            comment_body=comment_body,
-        )
-        if request is None:
-            return None
-        self.audit.record(
-            "approval.snoozed",
-            f"Approval snoozed for {minutes}m",
-            detail={
-                "approval_id": request.id,
-                "minutes": minutes,
-                "snoozed_until": (
-                    request.snoozed_until.isoformat()
-                    if request.snoozed_until
-                    else None
-                ),
-            },
-            directive_id=request.directive_id,
-            project_id=request.project_id,
-        )
+        with self.db.write_transaction():
+            request = self.approvals.snooze(
+                request_id=request_id,
+                minutes=minutes,
+                by_type=by_type,
+                by_id=by_id,
+                comment_body=comment_body,
+            )
+            if request is None:
+                return None
+            self.audit.record(
+                "approval.snoozed",
+                f"Approval snoozed for {minutes}m",
+                detail={
+                    "approval_id": request.id,
+                    "minutes": minutes,
+                    "snoozed_until": (
+                        request.snoozed_until.isoformat()
+                        if request.snoozed_until
+                        else None
+                    ),
+                },
+                directive_id=request.directive_id,
+                project_id=request.project_id,
+            )
         return request.model_dump(mode="json")
 
     def cancel_approval(
@@ -657,25 +669,28 @@ class ApprovalsMixin:
         comment_body: str | None = None,
     ) -> dict | None:
         """Cancel an approval (terminal): the player says 'don't pursue this'."""
-        request = self.approvals.cancel(
-            request_id=request_id,
-            reason=reason,
-            by_type=by_type,
-            by_id=by_id,
-            comment_body=comment_body,
-        )
-        if request is None:
-            return None
-        self.audit.record(
-            "approval.cancelled",
-            "Approval cancelled",
-            detail={
-                "approval_id": request.id,
-                "reason": reason,
-            },
-            directive_id=request.directive_id,
-            project_id=request.project_id,
-        )
+        # Change, comment and audit row in one transaction; the decline
+        # effect runs only when this call really cancelled the card.
+        with self.db.write_transaction():
+            request = self.approvals.cancel(
+                request_id=request_id,
+                reason=reason,
+                by_type=by_type,
+                by_id=by_id,
+                comment_body=comment_body,
+            )
+            if request is None:
+                return None
+            self.audit.record(
+                "approval.cancelled",
+                "Approval cancelled",
+                detail={
+                    "approval_id": request.id,
+                    "reason": reason,
+                },
+                directive_id=request.directive_id,
+                project_id=request.project_id,
+            )
         payload = request.model_dump(mode="json")
         # Withdrawing a budget request is a "no" as well: same effect.
         if request.action_type in (ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP):

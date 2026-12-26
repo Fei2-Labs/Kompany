@@ -128,32 +128,29 @@ class _TransitionsMixin:
         approval (created by the engine's revision handler) carries the
         ``predecessor_id`` link.
         """
-        existing = self.get(request_id)
-        if existing is None:
-            return None
-        self._assert_transition(existing.status, ApprovalStatus.REVISION_REQUESTED)
         if not comment_body or not comment_body.strip():
             raise ValueError("request_revision requires a non-empty comment_body")
-        # Always log the counter-proposal as a comment.
-        self.add_comment(
-            approval_id=request_id,
-            body=comment_body,
-            by_type=by_type,
-            by_id=by_id,
-        )
-        self.db.execute(
-            """UPDATE approval_requests
-               SET status = ?, resolved_by = ?, resolution_reason = ?,
-                   resolved_at = datetime('now')
-               WHERE id = ?""",
-            (
-                ApprovalStatus.REVISION_REQUESTED.value,
-                by_id if by_type == "user" else by_id or by_type,
-                comment_body[:500],
-                request_id,
-            ),
-        )
-        self.db.commit()
+        with self.db.write_transaction():
+            existing = self.get(request_id)
+            if existing is None:
+                return None
+            self._assert_transition(existing.status, ApprovalStatus.REVISION_REQUESTED)
+            # Always log the counter-proposal as a comment.
+            self.add_comment(
+                approval_id=request_id,
+                body=comment_body,
+                by_type=by_type,
+                by_id=by_id,
+            )
+            self._conditional_status(
+                request_id, existing.status,
+                "status = ?, resolved_by = ?, resolution_reason = ?, resolved_at = datetime('now')",
+                (
+                    ApprovalStatus.REVISION_REQUESTED.value,
+                    by_id if by_type == "user" else by_id or by_type,
+                    comment_body[:500],
+                ),
+            )
         _publish_inbox_updated("revision_requested", request_id)
         return self.get(request_id)
 
@@ -173,30 +170,23 @@ class _TransitionsMixin:
         """
         if minutes <= 0:
             raise ValueError("snooze minutes must be > 0")
-        existing = self.get(request_id)
-        if existing is None:
-            return None
-        self._assert_transition(existing.status, ApprovalStatus.SNOOZED)
-        self.db.execute(
-            """UPDATE approval_requests
-               SET status = ?, snoozed_until = datetime('now', ?),
-                   snoozed_by = ?, resolved_at = NULL
-               WHERE id = ?""",
-            (
-                ApprovalStatus.SNOOZED.value,
-                f"+{int(minutes)} minutes",
-                by_id or by_type,
-                request_id,
-            ),
-        )
-        self.db.commit()
-        body = comment_body or f"snoozed for {int(minutes)}m"
-        self.add_comment(
-            approval_id=request_id,
-            body=body,
-            by_type=by_type,
-            by_id=by_id,
-        )
+        with self.db.write_transaction():
+            existing = self.get(request_id)
+            if existing is None:
+                return None
+            self._assert_transition(existing.status, ApprovalStatus.SNOOZED)
+            self._conditional_status(
+                request_id, existing.status,
+                "status = ?, snoozed_until = datetime('now', ?), snoozed_by = ?, resolved_at = NULL",
+                (ApprovalStatus.SNOOZED.value, f"+{int(minutes)} minutes", by_id or by_type),
+            )
+            body = comment_body or f"snoozed for {int(minutes)}m"
+            self.add_comment(
+                approval_id=request_id,
+                body=body,
+                by_type=by_type,
+                by_id=by_id,
+            )
         _publish_inbox_updated("snoozed", request_id)
         return self.get(request_id)
 
@@ -209,31 +199,24 @@ class _TransitionsMixin:
         comment_body: str | None = None,
     ) -> ApprovalRequest | None:
         """Terminal: the request is withdrawn (player decides "not now")."""
-        existing = self.get(request_id)
-        if existing is None:
-            return None
-        self._assert_transition(existing.status, ApprovalStatus.CANCELLED)
-        self.db.execute(
-            """UPDATE approval_requests
-               SET status = ?, resolved_by = ?, resolution_reason = ?,
-                   resolved_at = datetime('now'),
-                   snoozed_until = NULL
-               WHERE id = ?""",
-            (
-                ApprovalStatus.CANCELLED.value,
-                by_id or by_type,
-                reason,
-                request_id,
-            ),
-        )
-        self.db.commit()
-        body = comment_body or (reason or "cancelled")
-        self.add_comment(
-            approval_id=request_id,
-            body=body,
-            by_type=by_type,
-            by_id=by_id,
-        )
+        with self.db.write_transaction():
+            existing = self.get(request_id)
+            if existing is None:
+                return None
+            self._assert_transition(existing.status, ApprovalStatus.CANCELLED)
+            self._conditional_status(
+                request_id, existing.status,
+                "status = ?, resolved_by = ?, resolution_reason = ?, resolved_at = datetime('now'), "
+                "snoozed_until = NULL",
+                (ApprovalStatus.CANCELLED.value, by_id or by_type, reason),
+            )
+            body = comment_body or (reason or "cancelled")
+            self.add_comment(
+                approval_id=request_id,
+                body=body,
+                by_type=by_type,
+                by_id=by_id,
+            )
         _publish_inbox_updated("cancelled", request_id)
         return self.get(request_id)
 
@@ -264,34 +247,16 @@ class _TransitionsMixin:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _resolve(
-        self,
-        request_id: str,
-        status: ApprovalStatus,
-        resolved_by: str,
-        reason: str | None,
-    ) -> ApprovalRequest | None:
-        existing = self.get(request_id)
-        if existing is None:
-            return None
-        # Idempotent: re-approving an already-approved row (or
-        # re-rejecting) is a no-op that returns the existing row. This
-        # preserves the legacy ``UPDATE ... WHERE status = 'pending'``
-        # semantics that several call sites (remote command replay,
-        # double-tap CLI) rely on.
-        if existing.status == status:
-            return existing
-        self._assert_transition(existing.status, status)
-        self.db.execute(
-            """UPDATE approval_requests
-               SET status = ?, resolved_by = ?, resolution_reason = ?,
-                   resolved_at = datetime('now')
-               WHERE id = ?""",
-            (status.value, resolved_by, reason, request_id),
+    def _conditional_status(self, request_id: str, from_status: ApprovalStatus, sets: str, params: tuple) -> None:
+        """UPDATE that applies only while the card still has ``from_status``."""
+        result = self.db.execute(
+            f"UPDATE approval_requests SET {sets} WHERE id = ? AND status = ?",
+            (*params, request_id, from_status.value),
         )
-        self.db.commit()
-        _publish_inbox_updated(f"resolved.{status.value}", request_id)
-        return self.get(request_id)
+        if result.rowcount != 1:
+            raise IllegalApprovalTransition(
+                f"approval {request_id} changed while it was being updated; try again"
+            )
 
     @staticmethod
     def _assert_transition(

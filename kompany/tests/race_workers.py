@@ -129,3 +129,46 @@ def release_and_die(approval_id: str) -> None:
 
     engine.projects.update_status = die
     engine.release_delivery(approval_id, actor=Actor("dashboard"))
+
+
+def slow_status_change(op: str, approval_id: str, read_done, go_on, out) -> None:
+    """cancel / snooze / request_revision whose first card read stalls until the other side acted."""
+    from kompany.state.approvals_parts import _crud
+
+    engine = _engine()
+    original = _crud._CrudMixin.get
+    state = {"first": True}
+
+    def stalled_get(self, request_id):
+        row = original(self, request_id)
+        if state["first"]:
+            state["first"] = False
+            read_done.set()
+            go_on.wait(3)
+        return row
+
+    _crud._CrudMixin.get = stalled_get
+    try:
+        if op == "cancel":
+            engine.cancel_approval(approval_id, reason="example")
+        elif op == "snooze":
+            engine.snooze_approval(approval_id, minutes=30)
+        else:
+            engine.request_approval_revision(approval_id, counter="Example counter-proposal (made-up)")
+        out.put(("ok", op))
+    except Exception as exc:  # noqa: BLE001
+        out.put(("error", type(exc).__name__, str(exc)))
+
+
+def approve_after(approval_id: str, read_done, go_on, out) -> None:
+    from kompany.core.approval_identity import Actor
+
+    engine = _engine()
+    read_done.wait(5)
+    try:
+        engine.approve_request(approval_id, actor=Actor("dashboard"))
+        out.put(("ok", "approve"))
+    except Exception as exc:  # noqa: BLE001
+        out.put(("error", type(exc).__name__, str(exc)))
+    finally:
+        go_on.set()
