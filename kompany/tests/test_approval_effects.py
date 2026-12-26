@@ -38,6 +38,8 @@ class FakeEngine:
     semantics (ValueError on insufficient unallocated treasury)."""
 
     check_authority = KompanyEngine.check_authority
+    authority_reason = KompanyEngine.authority_reason
+    refuse = KompanyEngine.refuse
     _local_mode_refusal = KompanyEngine._local_mode_refusal
 
     def __init__(self, tmp_path, free_treasury=100.0):

@@ -352,7 +352,7 @@ class _OpsEngine:
         self.db = db
         self.settings = SimpleNamespace(anima_enabled=True)
 
-    def anima_state(self):
+    def anima_state(self, persist=True):
         return anima_state_op(self)
 
     def anima_diary_list(self, limit: int = 30):
