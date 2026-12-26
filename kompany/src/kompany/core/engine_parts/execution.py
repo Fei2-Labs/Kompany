@@ -255,8 +255,6 @@ class ProjectExecutionMixin:
         approval_id: str,
         executor: str,
     ) -> dict:
-        from kompany.core.runner import ProjectRunner
-
         request = self.approvals.get(approval_id)
         if request is None:
             raise ValueError(f"Approval '{approval_id}' not found")
@@ -277,6 +275,61 @@ class ProjectExecutionMixin:
                 f"Approval '{approval_id}' payload has no packet"
             )
         packet = DecisionChainPacket.model_validate(packet_data)
+
+        # One approval runs once. Claim it in one statement before any work;
+        # a second or concurrent attempt finds the claim and is refused. A
+        # run that fails or dies after the claim stays claimed: a new card
+        # is needed, nothing runs a second time on its own.
+        if not self._claim_once(approval_id, "execution_claimed_at", executor):
+            self.audit.record(
+                "governed_execution.already_claimed",
+                "Refused a second execution of an approved packet",
+                detail={"approval_id": approval_id, "executor": executor},
+            )
+            raise ValueError(
+                f"Approval '{approval_id}' was already executed or its execution "
+                "has started; file a new card to run it again"
+            )
+        try:
+            report = self._run_claimed_packet(approval_id, request, packet)
+        except BaseException as exc:
+            self.approvals.update_payload(approval_id, {
+                "execution_outcome": {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]},
+            })
+            raise
+        self.approvals.update_payload(approval_id, {
+            "execution_outcome": {
+                "status": "completed",
+                "project_id": report.get("project_id"),
+                "delivery_approval_id": report.get("delivery_approval_id"),
+            },
+        })
+        return report
+
+    def _claim_once(self, approval_id: str, key: str, by: str, unless: str | None = None) -> bool:
+        """Stamp ``payload.<key>`` on an approved card unless already set.
+
+        One UPDATE under the database lock, so two threads or two processes
+        on the same file cannot both win. ``unless`` names another payload
+        key that, when set, also blocks the claim.
+        """
+        extra = f" AND json_extract(payload, '$.{unless}') IS NULL" if unless else ""
+        by_key = key[: -len("_at")] + "_by" if key.endswith("_at") else key + "_by"
+        with self.db.locked():
+            result = self.db.execute(
+                f"""UPDATE approval_requests
+                       SET payload = json_set(COALESCE(payload, '{{}}'),
+                                              '$.{key}', datetime('now'),
+                                              '$.{by_key}', ?)
+                     WHERE id = ? AND status = 'approved'
+                       AND json_extract(payload, '$.{key}') IS NULL{extra}""",
+                (by, approval_id),
+            )
+            self.db.commit()
+        return result.rowcount == 1
+
+    def _run_claimed_packet(self, approval_id: str, request, packet) -> dict:
+        from kompany.core.runner import ProjectRunner
 
         project = self._materialize_packet_project(packet, request)
         self.audit.record(
@@ -457,6 +510,16 @@ class ProjectExecutionMixin:
             )
             return package.model_dump(mode="json")
 
+        # Two releases at the same moment both pass the read above; only the
+        # one that claims the card goes on.
+        if not self._claim_once(approval_id, "release_claimed_at", released_by, unless="released_at"):
+            current = self.approvals.get(approval_id)
+            if (current.payload or {}).get("released_at"):
+                return self._release_delivery_inner(approval_id, released_by)
+            raise ValueError(
+                f"Approval '{approval_id}' is already being released; "
+                "check the project before trying again"
+            )
         project_id = payload.get("project_id")
         if project_id:
             self.projects.update_status(project_id, ProjectStatus.COMPLETED)

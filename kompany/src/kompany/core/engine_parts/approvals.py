@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from kompany.core.approval_identity import resolver_label
+from kompany.core.approval_identity import execution_state, resolver_label
 from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
 from kompany.state.models import ApprovalRequest
 from kompany.state.targets import CompanyTargets, TargetsBundle, get_bundle as get_targets_bundle, get_targets as get_company_targets, set_targets as set_company_targets
@@ -57,6 +57,7 @@ class ApprovalsMixin:
         ]
         result = request.model_dump(mode="json")
         result["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
+        result["execution_state"] = execution_state(request.payload)
         result["thread"] = thread
         result["comments"] = comments
         return result

@@ -188,9 +188,22 @@ def resolver_label(resolved_by: str | None, payload: dict | None) -> str | None:
     return resolved_by
 
 
+def execution_state(payload: dict | None) -> str | None:
+    """What happened to the one allowed execution of an approved card."""
+    payload = payload or {}
+    if not payload.get("execution_claimed_at"):
+        return None
+    outcome = (payload.get("execution_outcome") or {}).get("status")
+    if outcome == "completed":
+        return "executed once; file a new card to run it again"
+    if outcome == "failed":
+        return "execution failed; it will not run again on its own, file a new card"
+    return "execution started and has no result; it will not run again on its own, file a new card"
+
+
 __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "refusal", "require_actor", "resolver_label",
+    "execution_state", "refusal", "require_actor", "resolver_label",
 ]
