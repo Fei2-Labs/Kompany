@@ -603,7 +603,7 @@ The command line form is a record, not proof: `--as cfo --owner-words-file words
 
 Without a dashboard token there is no login. A browser on the same machine (loopback address, no forwarding headers, Host `127.0.0.1`, `localhost` or `[::1]`, Origin equal to the engine's own address or the desktop app) may approve only the card types above; any other card says why it waits and how to set up a login: create a token of at least 32 characters, put `web_dashboard_token: <token>` in `config.yaml` in the engine's data folder (readable only by your user), or run `kompany credential-set web_dashboard_token` for that data folder (it asks for the value without showing it); restart the engine or the app; log in once with the token. Executing an approved packet, releasing a delivery, GO for a waiting session and loosening a policy need the login too. Once an engine has had a token, losing it does not turn local approval back on. Direct directives and project execution start work without an approval card, with or without a login.
 
-An approved decision packet runs once: a second execution, also at the same moment, is refused, and a run that failed or stopped keeps its claim, so a new card is needed. A delivery is released once.
+An approved decision packet runs once: a second execution, also at the same moment, is refused, and a run that failed or stopped keeps its claim, so a new card is needed. A delivery is released once. `kompany approval executed` lists, read-only, the packets already executed and the deliveries already released (from the card, the audit log and the project plan); run it before going back to an older version, which does not know this claim, and do not execute those again there.
 
 ### If the CLI Is Missing
 

@@ -19,7 +19,7 @@ All notable changes to Kompany are documented here.
 - **Some installations refuse to start after the upgrade.** `KOMPANY_ALLOWED_HOSTS` with a wildcard, an entry starting with a dot or an empty entry stops the server: list exact host names separated by commas. Without a dashboard token, a `KOMPANY_ALLOWED_HOSTS` entry that names another host also stops it: set `WEB_DASHBOARD_TOKEN` (or `web_dashboard_token` in `config.yaml`); a token is needed behind any proxy. Set `KOMPANY_ALLOW_OPEN_BIND=1` only if the proxy in front itself checks who calls.
 - **`kompany-mcp-http` refuses to start** when its version differs from the engine's or the engine cannot be reached, and files a system alert. Upgrade it together with the engine and restart only this service.
 - **Scripts that approved through the API with a token, through MCP, the SDK or plain `kompany approve` stop working.** Approve in the dashboard, or use the command line form with `--as` and `--owner-words-file`.
-- Going back to the previous version needs no database step: no table or column changed. Cards approved meanwhile keep the new `resolved_by` values, which the previous version shows as plain text.
+- Going back to the previous version needs no database step: no table or column changed. Cards approved meanwhile keep the new `resolved_by` values, which the previous version shows as plain text. **Before going back, run `kompany approval executed` (read-only; `--json` for a file) and keep the list:** older versions do not know the run-once claim, so do not execute those decision packets or release those deliveries again there.
 
 ## [0.1.38] - 2026-12-26
 

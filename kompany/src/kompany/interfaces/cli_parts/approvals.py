@@ -207,6 +207,42 @@ def approval_show(
         console.print(ct)
 
 
+@approval_app.command("executed")
+def approval_executed(
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json"),
+):
+    """List decision packets already executed and deliveries already released.
+
+    Read-only. Run it before going back to an older version, keep the list,
+    and do not execute those approvals again there.
+    """
+    from kompany.config.settings import KompanySettings
+    from kompany.core.executed_approvals import list_executed
+
+    db_path = KompanySettings.load(config).data_dir / "kompany.db"
+    if not db_path.exists():
+        console.print(f"[red]No database at {db_path}.[/red]")
+        raise typer.Exit(1)
+    data = list_executed(db_path)
+    if as_json:
+        _emit_json(data)
+        return
+    table = Table(title=f"Executed decision packets ({len(data['packets'])})")
+    for col in ("ID", "Title", "Executed at", "Times", "Outcome", "Evidence"):
+        table.add_column(col)
+    for r in data["packets"]:
+        table.add_row(r["id"], r["title"][:60], str(r["executed_at"]), str(r["times_executed"]),
+                      r["outcome"], ",".join(r["evidence"]))
+    console.print(table)
+    table = Table(title=f"Released deliveries ({len(data['deliveries'])})")
+    for col in ("ID", "Title", "Released at", "Outcome", "Evidence"):
+        table.add_column(col)
+    for r in data["deliveries"]:
+        table.add_row(r["id"], r["title"][:60], str(r["released_at"]), r["outcome"], ",".join(r["evidence"]))
+    console.print(table)
+
+
 @approval_app.command("approve")
 def approval_approve(
     approval_id: str = typer.Argument(..., help="Approval request ID"),
