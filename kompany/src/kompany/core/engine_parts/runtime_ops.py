@@ -153,7 +153,8 @@ class RuntimeOpsMixin:
             self.audit.record(
                 "remote_command.denied",
                 f"Remote command denied: {request.source}:{command}",
-                detail={"source": request.source, "command": command, "reason": auth_error},
+                detail={"source": request.source, "command": command, "reason": auth_error,
+                        "source_verified": request.source == "mobile" and not auth_error},
             )
             return result
 
@@ -165,7 +166,8 @@ class RuntimeOpsMixin:
                 self.audit.record(
                     "remote_command.replayed",
                     f"Remote command replayed: {request.source}:{command}",
-                    detail={"source": request.source, "command": command},
+                    detail={"source": request.source, "command": command,
+                            "source_verified": request.source == "mobile"},
                 )
                 return {**replayed, "replayed": True}
 
@@ -176,7 +178,10 @@ class RuntimeOpsMixin:
         self.audit.record(
             f"remote_command.{result['status']}",
             f"Remote command {result['status']}: {request.source}:{command}",
-            detail={"source": request.source, "command": command, "status": result["status"]},
+            detail={"source": request.source, "command": command, "status": result["status"],
+                    # A mobile source is checked with the mobile token; a
+                    # telegram source here is only what the caller claims.
+                    "source_verified": request.source == "mobile"},
         )
         return result
 
