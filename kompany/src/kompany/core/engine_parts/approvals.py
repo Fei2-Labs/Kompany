@@ -251,27 +251,38 @@ class ApprovalsMixin:
     _SESSION_SECRET_KEY = "dashboard_session_secret"
 
     def dashboard_session_secret(self) -> str:
-        """Random secret kept on the server; part of every login cookie's signature."""
+        """Random secret kept on the server; part of every login cookie's signature.
+
+        A missing secret is created; a damaged one (not 64 hex characters) is
+        replaced, which ends all sessions, with an audit row.
+        """
+        import re
         import secrets
 
         row = self.db.execute("SELECT value FROM company_config WHERE key = ?", (self._SESSION_SECRET_KEY,)).fetchone()
-        if row is not None:
-            return str(row["value"])
-        self.db.execute(
-            "INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
-            "ON CONFLICT(key) DO NOTHING",
-            (self._SESSION_SECRET_KEY, secrets.token_hex(32)),
-        )
-        self.db.commit()
+        value = str(row["value"]) if row is not None else None
+        if value is not None and re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+        with self.db.write_transaction():
+            self.db.execute(
+                "INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (self._SESSION_SECRET_KEY, secrets.token_hex(32)),
+            )
+            if value is not None:
+                self.audit.record("dashboard.session_secret_replaced",
+                                  "Replaced a damaged session secret; all login sessions ended",
+                                  detail={"reason": "damaged"})
         return self.dashboard_session_secret()
 
     def end_all_dashboard_sessions(self, *, actor) -> dict:
         """Replace the session secret: every login cookie stops working."""
         import secrets
 
-        from kompany.core.approval_identity import require_actor
+        from kompany.core.approval_identity import SESSIONS_END, require_actor
 
         actor = require_actor(actor)
+        self.check_authority(actor, SESSIONS_END)
         with self.db.write_transaction():
             self.db.execute(
                 "INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "

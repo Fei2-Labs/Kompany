@@ -180,9 +180,20 @@ def set_tool_policy(
 
 
 @app.command("dashboard-logout-everywhere")
-def dashboard_logout_everywhere(config: str = typer.Option(None, "--config", "-c")):
-    """End every dashboard login session; everybody logs in again with the token."""
-    _get_engine(config).end_all_dashboard_sessions(actor=_cli_actor())
+def dashboard_logout_everywhere(
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
+    config: str = typer.Option(None, "--config", "-c"),
+):
+    """End every dashboard login session (needs --as and the founder's words here)."""
+    from kompany.core.approval_identity import ApprovalRefused
+
+    actor = cli_actor(as_role, owner_words_file)
+    try:
+        _get_engine(config).end_all_dashboard_sessions(actor=actor)
+    except ApprovalRefused as exc:
+        console.print(f"[red]Refused: {exc}[/red]")
+        raise typer.Exit(1) from exc
     console.print("All dashboard sessions ended. Log in again with the token.")
 
 

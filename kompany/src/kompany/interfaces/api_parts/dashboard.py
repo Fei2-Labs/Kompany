@@ -148,9 +148,16 @@ def dashboard_session(request: Request, token: str = "", next: str | None = None
 
 def _set_session_cookie(response: RedirectResponse, request: Request, engine: Any, expected: str) -> None:
     ttl = getattr(engine.settings, "dashboard_session_ttl_seconds", 30 * 24 * 60 * 60)
+    try:
+        value = _dashboard_session_value(expected)
+    except SessionSecretUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Login is not available: the session secret cannot be read. Check the engine log.",
+        ) from exc
     response.set_cookie(
         "kompany_dashboard_session",
-        _dashboard_session_value(expected),
+        value,
         httponly=True,
         secure=request.url.scheme == "https",
         samesite="lax",
@@ -262,15 +269,22 @@ def _dashboard_session_value(token: str) -> str:
     return f"{issued_at}.{_dashboard_session_signature(token, issued_at)}"
 
 
+class SessionSecretUnavailable(RuntimeError):
+    """The server-side session secret cannot be read: no cookie is valid."""
+
+
 def _session_secret() -> str:
-    """The server-side session secret of the running engine ("" without one)."""
+    """The server-side session secret of the running engine; fails closed."""
     try:
         from kompany.interfaces import api
 
         engine = api._engine
-        return engine.dashboard_session_secret() if engine is not None else ""
-    except Exception:  # noqa: BLE001 — no secret: cookies cannot be checked
-        return ""
+        secret = engine.dashboard_session_secret() if engine is not None else ""
+    except Exception as exc:  # noqa: BLE001 — no secret: no valid cookie
+        raise SessionSecretUnavailable(str(exc)) from exc
+    if not secret:
+        raise SessionSecretUnavailable("no engine")
+    return secret
 
 
 def _dashboard_session_valid(token: str, session: str, ttl_seconds: int) -> bool:
@@ -279,7 +293,10 @@ def _dashboard_session_valid(token: str, session: str, ttl_seconds: int) -> bool
         return False
     if int(issued_at) + max(0, ttl_seconds) < int(time.time()):
         return False
-    expected = _dashboard_session_signature(token, issued_at)
+    try:
+        expected = _dashboard_session_signature(token, issued_at)
+    except SessionSecretUnavailable:
+        return False
     return compare_digest(signature, expected)
 
 

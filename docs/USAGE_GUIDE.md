@@ -605,6 +605,8 @@ Without a dashboard token there is no login. A browser on the same machine (loop
 
 Starting an approved packet and releasing a delivery are separate steps after the approval. Only the dashboard login (the "Start packet" and "Release delivery" buttons in Needs You) or the command line with `--as <role> --owner-words-file <file>` may do them; the words must name the card, and words given for the approval do not count. Token callers, the SDK, MCP, Telegram and a local browser without login are refused. `kompany approval show <id>` and the board say what happened to the run: started and no result yet, finished, failed, unknown, or started or executed before the upgrade. A run that has no result keeps its claim: look at the project before starting new work, and never start the same approval a second time.
 
+The login cookie is signed with the token and a random secret kept on the server. "Log out everywhere" (Settings, with the dashboard login; or `kompany dashboard-logout-everywhere --as <role> --owner-words-file <file>`) replaces the secret and ends every session. After restoring an old backup, log out everywhere again: the backup brings back the old secret and with it the sessions that were ended.
+
 An approved decision packet runs once: a second execution, also at the same moment, is refused, and a run that failed or stopped keeps its claim, so a new card is needed. A delivery is released once. `kompany approval executed` (stop the engine first) lists, read-only and from one snapshot, the packets already executed and the deliveries already released (from the card, the audit log and the project plan); run it before going back to an older version, which does not know this claim, and do not execute those again there.
 
 ### If the CLI Is Missing

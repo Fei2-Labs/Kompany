@@ -18,6 +18,9 @@ class _FakeEngine:
     def health_check(self):
         return {"status": "ok"}
 
+    def dashboard_session_secret(self):
+        return "0" * 64  # made-up server secret for the login cookie
+
     def get_runtime_state(self):
         return {"status": "running"}
 

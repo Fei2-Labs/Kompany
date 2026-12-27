@@ -41,6 +41,7 @@ SESSION_GO = "session_go"
 POLICY_LOOSEN = "policy_loosen"
 PROTECTED_SETTING = "protected_setting"
 EXECUTE_APPROVED = "execute_approved"
+SESSIONS_END = "sessions_end"
 
 # Settings that decide who may log in or talk to the engine.
 PROTECTED_CREDENTIALS = frozenset({
@@ -299,6 +300,13 @@ def refusal(
         if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):
             return f"{entrance} callers cannot change login, chat or vault settings"
         return None
+    if action == SESSIONS_END:
+        if entrance == DASHBOARD or (entrance == CLI and actor.delegated):
+            return None
+        if entrance == CLI:
+            return ("the command line cannot log out everywhere on its own; use the dashboard, or name who "
+                    "acts for the founder with --as <role> --owner-words-file <file>")
+        return f"{entrance} callers cannot end all login sessions; use the dashboard login"
     if action == EXECUTE_APPROVED:
         if entrance == DASHBOARD:
             return None
@@ -378,7 +386,7 @@ def release_state(payload: dict | None) -> str | None:
 
 __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
-    "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "MCP", "OWNER", "POLICY_LOOSEN",
+    "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "SESSIONS_END", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
     "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
 ]

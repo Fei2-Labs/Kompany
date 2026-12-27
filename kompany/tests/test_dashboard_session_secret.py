@@ -68,10 +68,12 @@ def test_the_button_ends_every_session(engine):
     assert other.get("/inbox").status_code == 401
 
 
-def test_the_command_ends_every_session(engine):
+def test_the_command_ends_every_session(engine, tmp_path):
     c = _client()
     old = _login(c)
-    result = CliRunner().invoke(app, ["dashboard-logout-everywhere"])
+    words = tmp_path / "words.txt"
+    words.write_text("Log everybody out. (made-up)", encoding="utf-8")
+    result = CliRunner().invoke(app, ["dashboard-logout-everywhere", "--as", "coo", "--owner-words-file", str(words)])
     assert result.exit_code == 0, result.output
     other = _client()
     other.cookies.set("kompany_dashboard_session", old)

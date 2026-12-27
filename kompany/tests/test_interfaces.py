@@ -129,6 +129,9 @@ class FakeEngine:
             },
         }
 
+    def dashboard_session_secret(self):
+        return "0" * 64  # made-up server secret for the login cookie
+
     def list_approvals(self):
         return [self._approval] if self._approval["status"] == "pending" else []
 
