@@ -256,7 +256,9 @@ class KompanyEngine(
             else UnavailableCredentialBroker()
         )
         self.credential_broker = CredentialBrokerClient(broker_backend)
+        env_dashboard_token = getattr(self.settings, "web_dashboard_token", "") or ""
         self._apply_vault_credentials()
+        self._apply_dashboard_token_order(env_dashboard_token)
         if getattr(self.settings, "web_dashboard_token", ""):
             # Remember that a login exists (also one kept in the vault), so
             # losing the token later does not turn local approval back on.
@@ -547,6 +549,21 @@ class KompanyEngine(
             "Credential vault key resolved",
             detail={"source": source},
         )
+
+    def _apply_dashboard_token_order(self, env_token: str) -> None:
+        """Environment, then vault (already applied), then config.yaml."""
+        from kompany.core.effective_settings import pick_dashboard_token, warn_if_file_token_ignored
+
+        file_token = getattr(self.settings, "_file_dashboard_token", "") or ""
+        current = getattr(self.settings, "web_dashboard_token", "") or ""
+        vault_token = current if current and not env_token else None
+        token, source = pick_dashboard_token(env_token, vault_token, file_token)
+        warn_if_file_token_ignored(source, token, file_token)
+        if token != current:
+            try:
+                self.settings.web_dashboard_token = token
+            except (ValueError, TypeError):
+                pass
 
     def _apply_vault_credentials(self) -> None:
         if self.settings.vault_key:

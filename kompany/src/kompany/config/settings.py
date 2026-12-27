@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings
 
 from kompany.config.model_source import ModelSource
@@ -299,6 +299,11 @@ class KompanySettings(BaseSettings):
     # boot crashes with ``Extra inputs are not permitted`` and the UI
     # gets a 500 on /status + /targets, which then silently hides the
     # team-review proposal card. Diagnosed 2026-05-26.
+    # web_dashboard_token as written in config.yaml. Not used directly: the
+    # token comes from the environment, then the vault, then this file
+    # (core/effective_settings.py, pick_dashboard_token).
+    _file_dashboard_token: str = PrivateAttr(default="")
+
     model_config = {
         "env_prefix": "KOMPANY_",
         "env_file": ".env",
@@ -373,6 +378,7 @@ class KompanySettings(BaseSettings):
             if candidate.exists():
                 config_path = str(candidate)
         data: dict[str, Any] = {}
+        file_token = ""
         if config_path and Path(config_path).exists():
             with open(config_path) as f:
                 data = yaml.safe_load(f) or {}
@@ -400,11 +406,12 @@ class KompanySettings(BaseSettings):
             custom = data.get("custom_llm", {})
             if "api_key" in custom:
                 overrides["CUSTOM_LLM_API_KEY"] = custom["api_key"]
-            # Dashboard login token: same order as the custom_llm key above
-            # (this file over the environment; the vault fills it only when
-            # both are empty). Warn when the file is readable by others.
+            # Dashboard login token from this file: kept aside, used only when
+            # neither the environment nor the vault has one (a forgotten old
+            # entry must not replace the token in use). Warn when the file is
+            # readable by others.
             if data.get("web_dashboard_token"):
-                overrides["WEB_DASHBOARD_TOKEN"] = str(data["web_dashboard_token"])
+                file_token = str(data["web_dashboard_token"])
                 try:
                     mode = Path(config_path).stat().st_mode
                     if mode & 0o077:
@@ -519,6 +526,7 @@ class KompanySettings(BaseSettings):
             if "scheduled_workflows" in data:
                 overrides["scheduled_workflows"] = data["scheduled_workflows"]
         settings = cls(**overrides)
+        settings._file_dashboard_token = file_token
         # ModelSource fallback (06-11-harness-execution-leg PR5b): the
         # founder surfaces persist the active source to
         # ``<data_dir>/config.yaml`` (model_source_ops). Engines usually
