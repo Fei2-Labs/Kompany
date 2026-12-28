@@ -4,6 +4,8 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+## [0.1.39] - 2026-12-28
+
 ### Changed
 - **Approvals record the real approver.** Every approval, rejection, packet execution, delivery release, tool policy change and remote command carries the entrance it came through (`dashboard`, `cli`, `api`, `mcp`, `sdk`, `telegram`, or an automatic approver), stored in `resolved_by` and the audit log; nothing falls back to the founder, and the storage layer needs the name too. The engine decides what each entrance may do (`core/approval_identity.py`); refusals write an `approval.refused` audit row and leave the card as it was. The ledger keeps its founder marker unchanged.
 - **Where cards are approved.** The dashboard and the desktop app with the login cookie approve as before. REST calls with a Bearer header or `?token=`, MCP (stdio, `/mcp/tool` and remote commands) and the Python SDK can no longer approve cards, continue a waiting session or loosen a tool policy; MCP can also no longer change the Telegram chat ids, the dashboard or mobile tokens or the vault key. Rejecting, tightening and reading stay open. Telegram continues waiting sessions from an allowed chat as before. The auto-approve policy approves only tool actions, the system resolves only system alerts.
