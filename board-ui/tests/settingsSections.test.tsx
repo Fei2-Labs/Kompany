@@ -54,8 +54,9 @@ describe('settings sections', () => {
 
   it('keeps every card reachable and in exactly one section', () => {
     const all = SETTINGS_SECTIONS.flatMap((s) => cardTitles(render(`/settings?section=${s.id}`)));
-    expect(all).toHaveLength(14);
-    expect(new Set(all).size).toBe(14);
+    expect(all).toHaveLength(15);
+    expect(new Set(all).size).toBe(15);
+    expect(all).toContain('Login sessions');
   });
 
   it('marks the active section for assistive tech', () => {

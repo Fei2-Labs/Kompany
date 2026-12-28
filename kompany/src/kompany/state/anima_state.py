@@ -31,11 +31,17 @@ class AnimaStateStore:
     def __init__(self, db: Database):
         self.db = db
 
-    def get(self) -> dict:
-        """Return the state row, inserting defaults on first read."""
+    def get(self, *, create: bool = True) -> dict:
+        """Return the state row, inserting defaults on first read.
+
+        ``create=False`` returns the defaults without writing them.
+        """
         row = self.db.execute(
             "SELECT * FROM anima_state WHERE id = ?", (ROW_ID,)
         ).fetchone()
+        if row is None and not create:
+            return {"id": ROW_ID, "valence": DEFAULT_VALENCE, "energy": DEFAULT_ENERGY,
+                    "last_diary_date": None, "updated_at": None}
         if row is None:
             self.db.execute(
                 "INSERT INTO anima_state (id, valence, energy) VALUES (?, ?, ?)",

@@ -52,7 +52,9 @@ class KompanyCoreOps:
         the keys match REST/MCP exactly (status / message / project_id /
         approval_id / total_ai_cost / agents_used / run_id / session_id).
         """
-        result = self._engine.process_directive(text, session_id=session_id)
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        result = self._engine.process_directive(text, session_id=session_id, actor=_sdk_actor())
         return result.to_dict()
 
     @property
@@ -109,13 +111,15 @@ class KompanyCoreOps:
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Handle an authenticated inbound remote command."""
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
         return self._engine.handle_remote_command({
             "source": source,
             "text": text,
             "chat_id": chat_id,
             "bearer_token": bearer_token,
             "payload": payload or {},
-        })
+        }, actor=_sdk_actor())
 
     def cleanup_remote_replays(self, ttl_seconds: int | None = None) -> dict[str, Any]:
         """Delete expired remote replay records."""
@@ -208,7 +212,9 @@ class KompanyCoreOps:
 
     def execute_decision_packet(self, approval_id: str) -> dict[str, Any]:
         """Execute an approved decision-chain packet under governance."""
-        return self._engine.execute_decision_packet(approval_id)
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        return self._engine.execute_decision_packet(approval_id, actor=_sdk_actor())
 
     def book_revenue(
         self, project_id: str, amount: float, description: str, external_id: str,
@@ -247,7 +253,9 @@ class KompanyCoreOps:
 
     def release_delivery(self, approval_id: str) -> dict[str, Any]:
         """Release a delivery package after delivery_approval is approved."""
-        return self._engine.release_delivery(approval_id)
+        from kompany.interfaces.sdk_parts.mixin_settings import _sdk_actor
+
+        return self._engine.release_delivery(approval_id, actor=_sdk_actor())
 
     def run_retrospective(self, project_id: str) -> dict[str, Any]:
         """Run (or replay) the CoS retrospective for a project."""

@@ -160,15 +160,19 @@ def remote_command(req: RemoteCommandAPIRequest, request: Request) -> dict[str, 
         # A chat id in the body proves nothing about who sent it, and this
         # route is reachable without the dashboard token.
         raise HTTPException(status_code=401, detail="telegram commands need the dashboard token on this route")
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.handle_remote_command(req.model_dump())
+    return engine.handle_remote_command(req.model_dump(), actor=request_actor(request))
 
 
 @router.post("/remote/telegram")
-def remote_telegram(update: dict[str, Any]) -> dict[str, Any]:
+def remote_telegram(update: dict[str, Any], request: Request) -> dict[str, Any]:
     """Handle a Telegram webhook-style update."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.handle_remote_command(request_from_telegram_update(update))
+    return engine.handle_remote_command(request_from_telegram_update(update), actor=request_actor(request))
 
 
 # ---------------------------------------------------------------------------

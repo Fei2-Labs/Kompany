@@ -303,9 +303,12 @@ class Anima:
 # ---------------------------------------------------------------------------
 
 
-def anima_state_op(engine: Any) -> dict[str, Any]:
-    """Current persona state + derived tone (read-only; works when disabled)."""
-    state = AnimaStateStore(engine.db).get()
+def anima_state_op(engine: Any, persist: bool = True) -> dict[str, Any]:
+    """Current persona state + derived tone (works when disabled).
+
+    ``persist=False`` never writes, not even the default row on first read.
+    """
+    state = AnimaStateStore(engine.db).get(create=persist)
     return {
         "valence": float(state["valence"]),
         "energy": float(state["energy"]),

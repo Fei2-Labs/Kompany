@@ -18,6 +18,9 @@ class _FakeEngine:
     def health_check(self):
         return {"status": "ok"}
 
+    def dashboard_session_secret(self):
+        return "0" * 64  # made-up server secret for the login cookie
+
     def get_runtime_state(self):
         return {"status": "running"}
 
@@ -30,7 +33,7 @@ class _FakeEngine:
     def process_directive(self, text, **kw):
         return {"ok": True}
 
-    def handle_remote_command(self, req):
+    def handle_remote_command(self, req, *, actor):
         return {"status": "denied", "message": "engine-level auth"}
 
 
@@ -55,7 +58,7 @@ def test_cross_site_origin_is_refused_even_without_token(client):
 
 def test_same_origin_and_loopback_origins_pass(client):
     c = client()
-    assert c.get("/observability", headers={"Origin": "http://testserver"}).status_code == 200
+    assert c.get("/observability", headers={"Origin": "http://127.0.0.1"}).status_code == 200
     c2 = TestClient(api.app, base_url="http://127.0.0.1:8000")
     assert c2.get("/observability", headers={"Origin": "http://localhost:5173"}).status_code == 200
     assert c2.get("/observability", headers={"Origin": "tauri://localhost"}).status_code == 200
@@ -101,10 +104,11 @@ def test_exempt_routes_stay_reachable_with_token_set(client):
 
 def test_host_allowlist_when_configured(client, monkeypatch):
     monkeypatch.setenv("KOMPANY_ALLOWED_HOSTS", "kompany.example.com")
-    c = client()
-    assert c.get("/observability", headers={"Host": "attacker.example"}).status_code == 421
-    assert c.get("/observability", headers={"Host": "kompany.example.com"}).status_code == 200
-    assert c.get("/observability", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    c = client("secret-8")
+    auth = {"Authorization": "Bearer secret-8"}
+    assert c.get("/observability", headers={"Host": "attacker.example", **auth}).status_code == 421
+    assert c.get("/observability", headers={"Host": "kompany.example.com", **auth}).status_code == 200
+    assert c.get("/observability", headers={"Host": "127.0.0.1:8000", **auth}).status_code == 200
 
 
 def test_origin_allowed_helper_and_loopback():
@@ -180,8 +184,8 @@ def test_only_the_named_routes_answer_without_the_token(client):
 ])
 def test_paths_near_an_exempt_one_need_the_token(client, path):
     c = client("secret-5")
-    assert c.get(f"http://testserver{path}", follow_redirects=False).status_code == 401
-    assert c.post(f"http://testserver{path}", json={}, follow_redirects=False).status_code == 401
+    assert c.get(f"http://127.0.0.1{path}", follow_redirects=False).status_code == 401
+    assert c.post(f"http://127.0.0.1{path}", json={}, follow_redirects=False).status_code == 401
 
 
 class _HealthEngine(_FakeEngine):
@@ -260,3 +264,38 @@ def test_desktop_app_sign_in_still_works(monkeypatch):
     assert r.status_code == 303
     assert c.get("/observability").status_code == 200
     assert c.get("/health/events?status=open").status_code == 200
+
+
+# --- host of local requests ---------------------------------------------------
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8000", "localhost:8000", "[::1]:8000", "127.0.0.1"])
+def test_local_requests_with_a_local_host_pass_without_token(client, host):
+    c = client()
+    assert c.get("/observability", headers={"Host": host}).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["example.com", "example.com:8000", "10.0.0.5:8000", "127.0.0.1.example.com"])
+def test_other_host_names_are_refused_without_token(client, host):
+    c = client()
+    assert c.get("/observability", headers={"Host": host}).status_code == 421
+    assert c.get("/health", headers={"Host": host}).status_code == 421
+
+
+def test_host_names_are_not_limited_once_a_token_is_set(client):
+    c = client("secret-7")
+    r = c.get("/observability", headers={"Host": "example.com", "Authorization": "Bearer secret-7"})
+    assert r.status_code == 200
+
+
+def test_missing_or_repeated_host_header_is_refused():
+    from starlette.requests import Request
+
+    from kompany.interfaces.api_guard import local_host_ok
+
+    def req(headers):
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers, "query_string": b""})
+
+    assert local_host_ok(req([(b"host", b"127.0.0.1:8000")]))
+    assert not local_host_ok(req([]))
+    assert not local_host_ok(req([(b"host", b"127.0.0.1"), (b"host", b"example.com")]))

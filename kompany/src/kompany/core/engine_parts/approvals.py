@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from kompany.core.approval_identity import execution_state, release_state, resolver_label
 from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP
 from kompany.state.models import ApprovalRequest
 from kompany.state.targets import CompanyTargets, TargetsBundle, get_bundle as get_targets_bundle, get_targets as get_company_targets, set_targets as set_company_targets
@@ -35,12 +36,41 @@ class ApprovalsMixin:
         for status in statuses:
             for request in self.approvals.list_by_status(status=status):
                 payload = request.model_dump(mode="json")
+                payload["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
+                payload["approval_blocked"] = self.approval_blocked_reason(request)
                 payload["comment_count"] = len(
                     self.approvals.list_comments(request.id)
                 )
                 rows.append(payload)
         rows.sort(key=lambda r: r["created_at"], reverse=True)
         return rows
+
+    def ready_to_run(self) -> list[dict]:
+        """Approved packets not yet started and approved deliveries not yet released."""
+        rows = self.db.execute(
+            """SELECT id FROM approval_requests
+                WHERE status = 'approved'
+                  AND ((action_type = 'decision_chain_execution'
+                        AND json_extract(payload, '$.execution_claimed_at') IS NULL)
+                    OR (action_type = 'delivery_approval'
+                        AND json_extract(payload, '$.release_claimed_at') IS NULL
+                        AND json_extract(payload, '$.released_at') IS NULL))
+                ORDER BY resolved_at"""
+        ).fetchall()
+        out = []
+        for row in rows:
+            request = self.approvals.get(row["id"])
+            if request is None:
+                continue
+            out.append({
+                "id": request.id,
+                "action_type": request.action_type,
+                "summary": request.summary,
+                "resolved_at": request.resolved_at,
+                "resolved_by_label": resolver_label(request.resolved_by, request.payload),
+                "run": "start" if request.action_type == "decision_chain_execution" else "release",
+            })
+        return out
 
     def get_approval(self, request_id: str) -> dict | None:
         """Return one approval + its full thread (predecessors + successors)
@@ -54,6 +84,10 @@ class ApprovalsMixin:
             for c in self.approvals.list_comments(request_id)
         ]
         result = request.model_dump(mode="json")
+        result["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
+        result["execution_state"] = execution_state(request.payload)
+        result["release_state"] = release_state(request.payload)
+        result["approval_blocked"] = self.approval_blocked_reason(request)
         result["thread"] = thread
         result["comments"] = comments
         return result
@@ -129,29 +163,257 @@ class ApprovalsMixin:
             ),
         }
 
+    def check_authority(
+        self,
+        actor,
+        action: str,
+        *,
+        request: ApprovalRequest | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Raise :class:`ApprovalRefused` (with an audit row) unless allowed.
+
+        The one place that decides what an entrance may do; interfaces only
+        say which entrance they are (``core/approval_identity.py``).
+        """
+        from kompany.core.approval_identity import require_actor
+
+        actor = require_actor(actor)
+        reason = self.authority_reason(actor, action, request=request)
+        if reason is None:
+            return
+        self.refuse(actor, action, reason, request=request, detail=detail)
+
+    def authority_reason(self, actor, action: str, *, request: ApprovalRequest | None = None) -> str | None:
+        """Why ``actor`` may not do ``action``; ``None`` when it may. Writes nothing."""
+        from kompany.core.approval_identity import refusal
+
+        reason = self._local_mode_refusal(actor)
+        if reason is None:
+            reason = refusal(
+                actor,
+                action,
+                action_type=request.action_type if request is not None else None,
+                settings=self.settings,
+                payload=request.payload if request is not None else None,
+                handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
+                approval_id=request.id if request is not None else None,
+            )
+        return reason
+
+    def refuse(
+        self,
+        actor,
+        action: str,
+        reason: str,
+        *,
+        request: ApprovalRequest | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Write the approval.refused audit row and raise ApprovalRefused."""
+        from kompany.core.approval_identity import ApprovalRefused
+
+        record = {"action": action, **actor.record(), "reason": reason}
+        if request is not None:
+            record.update(approval_id=request.id, action_type=request.action_type)
+        if detail:
+            record.update(detail)
+        self.audit.record(
+            "approval.refused",
+            f"Refused {action} from {actor.entrance}",
+            detail=record,
+            directive_id=request.directive_id if request is not None else None,
+            project_id=request.project_id if request is not None else None,
+        )
+        raise ApprovalRefused(reason)
+
+    # -- installs without a dashboard token ---------------------------------
+
+    _TOKEN_SEEN_KEY = "dashboard_token_seen"
+
+    def remember_dashboard_token(self) -> None:
+        """Note once that this engine has had a dashboard token.
+
+        A token that disappears later must not turn local approval without
+        login back on; :meth:`_local_mode_refusal` reads this note.
+        """
+        if getattr(self, "_token_seen_cached", False):
+            return
+        self.db.execute(
+            """INSERT INTO company_config (key, value, updated_at)
+               VALUES (?, '1', datetime('now'))
+               ON CONFLICT(key) DO NOTHING""",
+            (self._TOKEN_SEEN_KEY,),
+        )
+        self.db.commit()
+        self._token_seen_cached = True
+
+    _SESSION_SECRET_KEY = "dashboard_session_secret"
+
+    def dashboard_session_secret(self) -> str:
+        """Random secret kept on the server; part of every login cookie's signature.
+
+        A missing secret is created; a damaged one (not 64 hex characters) is
+        replaced, which ends all sessions, with an audit row.
+        """
+        import re
+        import secrets
+
+        row = self.db.execute("SELECT value FROM company_config WHERE key = ?", (self._SESSION_SECRET_KEY,)).fetchone()
+        value = str(row["value"]) if row is not None else None
+        if value is not None and re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+        with self.db.write_transaction():
+            self.db.execute(
+                "INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (self._SESSION_SECRET_KEY, secrets.token_hex(32)),
+            )
+            if value is not None:
+                self.audit.record("dashboard.session_secret_replaced",
+                                  "Replaced a damaged session secret; all login sessions ended",
+                                  detail={"reason": "damaged"})
+        return self.dashboard_session_secret()
+
+    def end_all_dashboard_sessions(self, *, actor) -> dict:
+        """Replace the session secret: every login cookie stops working."""
+        import secrets
+
+        from kompany.core.approval_identity import SESSIONS_END, require_actor
+
+        actor = require_actor(actor)
+        self.check_authority(actor, SESSIONS_END)
+        with self.db.write_transaction():
+            self.db.execute(
+                "INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                (self._SESSION_SECRET_KEY, secrets.token_hex(32)),
+            )
+            self.audit.record("dashboard.sessions_ended", "Ended all dashboard login sessions",
+                              detail=actor.record())
+        return {"status": "ended"}
+
+    def dashboard_token_was_set(self) -> bool:
+        row = self.db.execute(
+            "SELECT value FROM company_config WHERE key = ?", (self._TOKEN_SEEN_KEY,)
+        ).fetchone()
+        return row is not None
+
+    def _local_mode_refusal(self, actor) -> str | None:
+        from kompany.core.approval_identity import DASHBOARD_LOCAL, LOGIN_STEPS
+
+        if actor.entrance != DASHBOARD_LOCAL:
+            return None
+        if getattr(self.settings, "web_dashboard_token", ""):
+            return "a dashboard token is set; log in to approve"
+        from kompany.core.approval_identity import local_approval_off_reason
+
+        exposed = local_approval_off_reason()
+        if exposed is not None:
+            return (
+                f"local approval without login is off because {exposed}; "
+                f"an engine reachable from elsewhere needs a login. {LOGIN_STEPS}"
+            )
+        if self.dashboard_token_was_set():
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "Local approval without login is off: a dashboard token was set on this engine before."
+            )
+            return (
+                "a dashboard token was set on this engine before and is missing now, "
+                f"so local approval without login stays off. {LOGIN_STEPS}"
+            )
+        return None
+
+    def approval_blocked_reason(self, request: ApprovalRequest) -> str | None:
+        """Why a pending card cannot be approved here without a login, if so."""
+        from kompany.core.approval_identity import APPROVE, DASHBOARD_LOCAL, Actor, refusal
+
+        if getattr(self.settings, "web_dashboard_token", ""):
+            return None
+        if request.status.value not in ("pending", "snoozed"):
+            return None
+        actor = Actor(DASHBOARD_LOCAL)
+        return self._local_mode_refusal(actor) or refusal(
+            actor,
+            APPROVE,
+            action_type=request.action_type,
+            payload=request.payload,
+            handled_types=frozenset(getattr(self, "_approval_effects", {}) or {}),
+        )
+
     def approve_request(
         self,
         request_id: str,
-        approved_by: str = "master",
+        *,
+        actor,
         comment_body: str | None = None,
+        audit_context: dict | None = None,
     ) -> dict | None:
-        """Approve a pending request."""
-        from kompany.core.paid_expense import require_founder
+        """Approve a pending request on behalf of ``actor`` (required).
 
-        require_founder(self.approvals.get(request_id), approved_by)
-        request = self.approvals.approve(
-            request_id,
-            approved_by=approved_by,
-            comment_body=comment_body,
-        )
+        Refused entrances raise :class:`ApprovalRefused` and leave the card
+        as it was. The card records who approved it in ``resolved_by``; a
+        delegated approval also stores ``approval_identity`` in its payload.
+        """
+        from kompany.core.approval_identity import APPROVE, require_actor
+        from kompany.state.models import ApprovalStatus
+
+        actor = require_actor(actor)
+        refused: str | None = None
+        retry = False
+        # The state check, the move to approved, the identity and the audit
+        # row are one transaction: either all are stored or none.
+        with self.db.write_transaction():
+            existing = self.approvals.get(request_id)
+            if existing is None:
+                return None
+            refused = self.authority_reason(actor, APPROVE, request=existing)
+            if refused is None:
+                if existing.status == ApprovalStatus.APPROVED:
+                    retry = True  # effects may run again; no second approver
+                else:
+                    self.approvals._assert_transition(existing.status, ApprovalStatus.APPROVED)
+                    self.approvals.transition(
+                        request_id,
+                        from_status=existing.status,
+                        to_status=ApprovalStatus.APPROVED,
+                        resolved_by=actor.recorded_as,
+                        payload_patch={"approval_identity": actor.record()} if actor.delegated else None,
+                    )
+                    if comment_body:
+                        self.approvals.add_comment(
+                            approval_id=request_id, body=comment_body, by_type="user", by_id=actor.recorded_as,
+                        )
+                    self.audit.record(
+                        "approval.approved",
+                        "Approved pending request",
+                        detail={
+                            "approval_id": existing.id,
+                            "action_type": existing.action_type,
+                            **actor.record(),
+                            **(audit_context or {}),
+                        },
+                        directive_id=existing.directive_id,
+                        project_id=existing.project_id,
+                    )
+        if refused is not None:
+            self.refuse(actor, APPROVE, refused, request=existing)
+        from kompany.state.approvals_parts._shared import _publish_inbox_updated
+
+        _publish_inbox_updated("resolved.approved", request_id)
+        request = self.approvals.get(request_id)
         if request:
-            self.audit.record(
-                "approval.approved",
-                "Approved pending request",
-                detail={"approval_id": request.id, "action_type": request.action_type},
-                directive_id=request.directive_id,
-                project_id=request.project_id,
-            )
+            if retry:
+                self.audit.record(
+                    "approval.effect_retried",
+                    "Ran the effects of an approved card again",
+                    detail={"approval_id": request.id, "action_type": request.action_type,
+                            "resolved_by": request.resolved_by, **actor.record()},
+                    directive_id=request.directive_id,
+                    project_id=request.project_id,
+                )
             # Action-type-specific post-resolve hook. Keep this list short
             # and inline so new action_types are easy to spot.
             # Plugin-registered gate (contract 1.1.0) wins over built-ins.
@@ -195,29 +457,48 @@ class ApprovalsMixin:
     def reject_request(
         self,
         request_id: str,
-        rejected_by: str = "master",
+        *,
+        actor,
         reason: str | None = None,
         comment_body: str | None = None,
     ) -> dict | None:
-        """Reject a pending request."""
-        request = self.approvals.reject(
-            request_id,
-            rejected_by=rejected_by,
-            reason=reason,
-            comment_body=comment_body,
-        )
+        """Reject a pending request. Any entrance may reject; ``actor`` is recorded."""
+        from kompany.core.approval_identity import require_actor
+
+        from kompany.state.models import ApprovalStatus
+
+        actor = require_actor(actor)
+        with self.db.write_transaction():
+            existing = self.approvals.get(request_id)
+            if existing is None:
+                return None
+            if existing.status != ApprovalStatus.REJECTED:
+                self.approvals._assert_transition(existing.status, ApprovalStatus.REJECTED)
+                self.approvals.transition(
+                    request_id, from_status=existing.status, to_status=ApprovalStatus.REJECTED,
+                    resolved_by=actor.recorded_as, reason=reason,
+                )
+                if comment_body:
+                    self.approvals.add_comment(
+                        approval_id=request_id, body=comment_body, by_type="user", by_id=actor.recorded_as,
+                    )
+                self.audit.record(
+                    "approval.rejected",
+                    "Rejected pending request",
+                    detail={
+                        "approval_id": existing.id,
+                        "action_type": existing.action_type,
+                        "reason": reason,
+                        **actor.record(),
+                    },
+                    directive_id=existing.directive_id,
+                    project_id=existing.project_id,
+                )
+        from kompany.state.approvals_parts._shared import _publish_inbox_updated
+
+        _publish_inbox_updated("resolved.rejected", request_id)
+        request = self.approvals.get(request_id)
         if request:
-            self.audit.record(
-                "approval.rejected",
-                "Rejected pending request",
-                detail={
-                    "approval_id": request.id,
-                    "action_type": request.action_type,
-                    "reason": reason,
-                },
-                directive_id=request.directive_id,
-                project_id=request.project_id,
-            )
             plugin_effect = _plugin_approval_effect(self, request, "reject")
             if plugin_effect is not None:
                 payload = request.model_dump(mode="json")
@@ -342,28 +623,39 @@ class ApprovalsMixin:
             return None
         # Use comment_body for the "additional context" if provided; the
         # ``counter`` text is always preserved as its own thread comment.
-        original_after = self.approvals.request_revision(
-            request_id=request_id,
-            comment_body=counter,
-            by_type=by_type,
-            by_id=by_id,
-        )
-        if original_after is None:
-            return None
-        if comment_body:
-            self.approvals.add_comment(
-                approval_id=request_id,
-                body=comment_body,
+        # The conditional status change, its comments and its audit row are
+        # one transaction; the successor is created afterwards, because a
+        # revision handler may take long (it must not hold the write lock).
+        with self.db.write_transaction():
+            original_after = self.approvals.request_revision(
+                request_id=request_id,
+                comment_body=counter,
                 by_type=by_type,
                 by_id=by_id,
+            )
+            if original_after is None:
+                return None
+            if comment_body:
+                self.approvals.add_comment(
+                    approval_id=request_id,
+                    body=comment_body,
+                    by_type=by_type,
+                    by_id=by_id,
+                )
+            self.audit.record(
+                "approval.revision_requested",
+                "Player requested revision",
+                detail={"approval_id": original.id, "action_type": original.action_type},
+                directive_id=original.directive_id,
+                project_id=original.project_id,
             )
         handler = self._revision_handlers.get(
             original.action_type, self._default_revision_handler
         )
         successor = handler(original, counter)
         self.audit.record(
-            "approval.revision_requested",
-            "Player requested revision",
+            "approval.revision_successor",
+            "Revision successor filed",
             detail={
                 "approval_id": original.id,
                 "successor_id": successor.id,
@@ -386,30 +678,31 @@ class ApprovalsMixin:
         comment_body: str | None = None,
     ) -> dict | None:
         """Snooze an approval; the watchdog auto-unsnoozes when due."""
-        request = self.approvals.snooze(
-            request_id=request_id,
-            minutes=minutes,
-            by_type=by_type,
-            by_id=by_id,
-            comment_body=comment_body,
-        )
-        if request is None:
-            return None
-        self.audit.record(
-            "approval.snoozed",
-            f"Approval snoozed for {minutes}m",
-            detail={
-                "approval_id": request.id,
-                "minutes": minutes,
-                "snoozed_until": (
-                    request.snoozed_until.isoformat()
-                    if request.snoozed_until
-                    else None
-                ),
-            },
-            directive_id=request.directive_id,
-            project_id=request.project_id,
-        )
+        with self.db.write_transaction():
+            request = self.approvals.snooze(
+                request_id=request_id,
+                minutes=minutes,
+                by_type=by_type,
+                by_id=by_id,
+                comment_body=comment_body,
+            )
+            if request is None:
+                return None
+            self.audit.record(
+                "approval.snoozed",
+                f"Approval snoozed for {minutes}m",
+                detail={
+                    "approval_id": request.id,
+                    "minutes": minutes,
+                    "snoozed_until": (
+                        request.snoozed_until.isoformat()
+                        if request.snoozed_until
+                        else None
+                    ),
+                },
+                directive_id=request.directive_id,
+                project_id=request.project_id,
+            )
         return request.model_dump(mode="json")
 
     def cancel_approval(
@@ -421,25 +714,28 @@ class ApprovalsMixin:
         comment_body: str | None = None,
     ) -> dict | None:
         """Cancel an approval (terminal): the player says 'don't pursue this'."""
-        request = self.approvals.cancel(
-            request_id=request_id,
-            reason=reason,
-            by_type=by_type,
-            by_id=by_id,
-            comment_body=comment_body,
-        )
-        if request is None:
-            return None
-        self.audit.record(
-            "approval.cancelled",
-            "Approval cancelled",
-            detail={
-                "approval_id": request.id,
-                "reason": reason,
-            },
-            directive_id=request.directive_id,
-            project_id=request.project_id,
-        )
+        # Change, comment and audit row in one transaction; the decline
+        # effect runs only when this call really cancelled the card.
+        with self.db.write_transaction():
+            request = self.approvals.cancel(
+                request_id=request_id,
+                reason=reason,
+                by_type=by_type,
+                by_id=by_id,
+                comment_body=comment_body,
+            )
+            if request is None:
+                return None
+            self.audit.record(
+                "approval.cancelled",
+                "Approval cancelled",
+                detail={
+                    "approval_id": request.id,
+                    "reason": reason,
+                },
+                directive_id=request.directive_id,
+                project_id=request.project_id,
+            )
         payload = request.model_dump(mode="json")
         # Withdrawing a budget request is a "no" as well: same effect.
         if request.action_type in (ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOPUP):

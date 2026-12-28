@@ -117,7 +117,7 @@ def test_root_serves_board_or_falls_back_to_ui():
         else:
             # No build on disk — graceful fallback to /ui/.
             assert resp.status_code in (302, 303, 307)
-            assert resp.headers["location"] in ("/ui/", "http://testserver/ui/")
+            assert resp.headers["location"] in ("/ui/", "http://127.0.0.1/ui/")
 
 
 def test_agents_status_returns_eleven_rows(monkeypatch):

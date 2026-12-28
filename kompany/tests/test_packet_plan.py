@@ -13,6 +13,7 @@ from kompany.core.engine_parts.packet_plan import (
 from kompany.state.models import PlannedTask, ProjectType, Task, TaskStatus
 
 from tests.test_engine import _wire_packet_execution, engine  # noqa: F401
+from kompany.core.approval_identity import Actor
 
 DIRECTIVE = (
     'Project name: "money-paths research". Strategic, non-revenue. '
@@ -73,7 +74,7 @@ def _prepare(engine, registry):  # noqa: F811
     _wire_packet_execution(engine)
     engine.registry = registry
     packet = engine.prepare_decision_packet(DIRECTIVE)
-    engine.approve_request(packet["approval_id"])
+    engine.approve_request(packet["approval_id"], actor=Actor("dashboard"))
     return packet
 
 
@@ -99,7 +100,7 @@ def test_project_and_tasks_follow_the_plan(engine):  # noqa: F811
     registry = _PlanningRegistry(plan=_plan())
     packet = _prepare(engine, registry)
 
-    report = engine.execute_decision_packet(packet["approval_id"])
+    report = engine.execute_decision_packet(packet["approval_id"], actor=Actor("dashboard"))
 
     project = engine.projects.get(report["project_id"])
     assert project.name == "money-paths research"
@@ -135,17 +136,17 @@ def test_no_target_amount_is_not_a_revenue_project(engine):  # noqa: F811
     _wire_packet_execution(engine)
     engine.registry = _PlanningRegistry(plan=plan)
     packet = engine.prepare_decision_packet(DIRECTIVE)
-    engine.approve_request(packet["approval_id"])
+    engine.approve_request(packet["approval_id"], actor=Actor("dashboard"))
 
     assert packet["revenue_proposal"]["shortfall"] == 0.0
-    report = engine.execute_decision_packet(packet["approval_id"])
+    report = engine.execute_decision_packet(packet["approval_id"], actor=Actor("dashboard"))
     assert engine.projects.get(report["project_id"]).type == ProjectType.OPERATIONAL
 
 
 def test_review_flags_missing_deliverable_and_turn_cap(engine, tmp_path):  # noqa: F811
     registry = _PlanningRegistry(plan=_plan())
     packet = _prepare(engine, registry)
-    report = engine.execute_decision_packet(packet["approval_id"])
+    report = engine.execute_decision_packet(packet["approval_id"], actor=Actor("dashboard"))
     project = engine.projects.get(report["project_id"])
     # No workspace (single-call path): the file check does not apply.
     assert review_findings(engine, project) == []

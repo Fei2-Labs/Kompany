@@ -171,17 +171,22 @@ class WorkflowsMixin:
                     inputs=initial_inputs, outputs=result.outputs, project_id=project_id,
                     directive_id=directive_id, trigger=trigger,
                 )
+                # Without a dashboard login this card cannot be approved here;
+                # say so where the operator looks instead of waiting silently.
+                waiting = self.approval_blocked_reason(card)
                 self.audit.record(
                     "workflow.paused",
                     f"Workflow {workflow_id} paused at {paused.step_id} for founder approval",
                     detail={"workflow_id": workflow_id, "step_id": paused.step_id,
-                            "approval_id": card.id, "resumed_from": resumed_from, **trig},
+                            "approval_id": card.id, "resumed_from": resumed_from,
+                            "waiting_reason": waiting, **trig},
                     directive_id=directive_id, project_id=project_id,
                 )
                 return {
                     "workflow_id": workflow_id, "run_id": run_id, "project_id": project_id,
                     "ok": False, "status": "paused", "paused_at": paused.step_id,
-                    "approval_id": card.id, "estimated_cost_usd": estimate.total_usd,
+                    "approval_id": card.id, "waiting_reason": waiting,
+                    "estimated_cost_usd": estimate.total_usd,
                     "total_cost_usd": result.total_cost_usd, **trig,
                     "steps": [{"step_id": s.step_id, "output": s.output, "cost_usd": s.cost_usd,
                                "error": s.error} for s in result.steps if s.step_id != paused.step_id],

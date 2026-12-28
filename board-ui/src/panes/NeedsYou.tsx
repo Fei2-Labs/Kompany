@@ -14,6 +14,8 @@ import { NeedsYouCard } from '../studio/NeedsYouCard';
 import { countByKind, KIND_ORDER, type NeedsKind } from '../studio/needsYou';
 import { useNeedsYou } from '../studio/useNeedsYou';
 import { PaneShell } from './PaneShell';
+import { LoosenedPolicies } from '../board/LoosenedPolicies';
+import { ReadyToRunPanel } from '../board/ReadyToRun';
 
 const HEADINGS: Record<NeedsKind, { title: string; hint: string }> = {
   money: { title: 'Money', hint: 'Spend the team cannot authorise alone.' },
@@ -60,11 +62,14 @@ function ApprovalLookup({ id }: { id: string }) {
     const a = lookup.approval;
     const next = replacementOf(a.id, a.thread ?? []);
     const when = a.resolved_at ? ` on ${a.resolved_at.slice(0, 16).replace('T', ' ')}` : '';
-    const by = a.resolved_by ? ` by ${a.resolved_by}` : '';
+    const who = a.resolved_by_label ?? a.resolved_by;
+    const by = who ? ` by ${who}` : '';
     body = (
       <>
         Approval <b>{shortId(a.id)}</b> — “{a.summary}” — {STATUS_TEXT[a.status] ?? a.status}{by}{when}.
         {a.resolution_reason ? <> Reason: {a.resolution_reason}.</> : null}
+        {a.execution_state ? <> Execution: {a.execution_state}.</> : null}
+        {a.release_state ? <> Release: {a.release_state}.</> : null}
         {next ? <> It was replaced by <Link to={approvalHref(next.id)}>{shortId(next.id)}</Link>.</> : null}
       </>
     );
@@ -95,6 +100,8 @@ export function NeedsYou({ channel }: { channel: UseChannel }) {
       emptyText="Nothing needs you. The team is working."
     >
       {showLookup && <ApprovalLookup id={wanted} />}
+      <ReadyToRunPanel />
+      <LoosenedPolicies />
       <div className="ny-groups">
         {KIND_ORDER.filter((k) => counts[k] > 0).map((k) => (
           <section className="ny-group" key={k}>

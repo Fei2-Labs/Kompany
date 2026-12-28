@@ -32,6 +32,15 @@ target_app = typer.Typer(
 app.add_typer(target_app, name="target")
 
 
+
+from kompany.interfaces.cli_parts.delegation import AS_HELP, WORDS_HELP, cli_actor  # noqa: E402
+
+
+def _cli_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @target_app.command("show")
 def target_show(
     config: str = typer.Option(None, "--config", "-c"),
@@ -375,14 +384,16 @@ def memories(
 @app.command("release-delivery")
 def release_delivery(
     approval_id: str = typer.Argument(..., help="Approved delivery_approval id"),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP + " The words must name the card."),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
     """Release a delivery package after delivery_approval is approved."""
     engine = _get_engine(config)
     try:
-        result = engine.release_delivery(approval_id)
-    except ValueError as exc:
+        result = engine.release_delivery(approval_id, actor=cli_actor(as_role, owner_words_file))
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:
@@ -401,6 +412,8 @@ def release_delivery(
 @app.command("execute-packet")
 def execute_packet(
     approval_id: str = typer.Argument(..., help="Approved decision-chain approval id"),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP + " The words must name the card."),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
@@ -408,8 +421,8 @@ def execute_packet(
     engine = _get_engine(config)
     try:
         with console.status("[bold]Executing approved decision packet..."):
-            result = engine.execute_decision_packet(approval_id)
-    except ValueError as exc:
+            result = engine.execute_decision_packet(approval_id, actor=cli_actor(as_role, owner_words_file))
+    except (ValueError, PermissionError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:

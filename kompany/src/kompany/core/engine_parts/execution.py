@@ -226,7 +226,8 @@ class ProjectExecutionMixin:
     def execute_decision_packet(
         self,
         approval_id: str,
-        executor: str = "master",
+        *,
+        actor,
     ) -> dict:
         """Execute a user-approved decision-chain packet under governance.
 
@@ -236,18 +237,25 @@ class ProjectExecutionMixin:
                           → C-level review (cro/cfo/cos/ceo)
                           → delivery approval request (no auto-delivery)
         """
+        from kompany.core.approval_identity import EXECUTE_APPROVED, require_actor
+
+        actor = require_actor(actor)
+        self.check_authority(
+            actor, EXECUTE_APPROVED, request=self.approvals.get(approval_id),
+            detail={"approval_id": approval_id},
+        )
+        executor = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
-                return self._execute_decision_packet_inner(approval_id, executor)
-        return self._execute_decision_packet_inner(approval_id, executor)
+                return self._execute_decision_packet_inner(approval_id, executor, actor)
+        return self._execute_decision_packet_inner(approval_id, executor, actor)
 
     def _execute_decision_packet_inner(
         self,
         approval_id: str,
         executor: str,
+        actor=None,
     ) -> dict:
-        from kompany.core.runner import ProjectRunner
-
         request = self.approvals.get(approval_id)
         if request is None:
             raise ValueError(f"Approval '{approval_id}' not found")
@@ -268,6 +276,89 @@ class ProjectExecutionMixin:
                 f"Approval '{approval_id}' payload has no packet"
             )
         packet = DecisionChainPacket.model_validate(packet_data)
+
+        # A packet that ran before the run-once claim existed gets its claim
+        # now, from the audit or project rows; then the claim below refuses it.
+        from kompany.core.executed_approvals import mark_legacy_executions
+
+        mark_legacy_executions(self, only=approval_id)
+        # One approval runs once. Claim it in one statement before any work;
+        # a second or concurrent attempt finds the claim and is refused. A
+        # run that fails or dies after the claim stays claimed: a new card
+        # is needed, nothing runs a second time on its own.
+        if not self._claim_once(
+            approval_id, "execution_claimed_at", executor,
+            started=actor.record() if actor is not None else None,
+            event="governed_execution.started",
+        ):
+            self.audit.record(
+                "governed_execution.already_claimed",
+                "Refused a second execution of an approved packet",
+                detail={"approval_id": approval_id, "executor": executor},
+            )
+            raise ValueError(
+                f"Approval '{approval_id}' was already executed or its execution "
+                "has started; file a new card to run it again"
+            )
+        try:
+            report = self._run_claimed_packet(approval_id, request, packet)
+        except BaseException as exc:
+            self.approvals.update_payload(approval_id, {
+                "execution_outcome": {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]},
+            })
+            raise
+        self.approvals.update_payload(approval_id, {
+            "execution_outcome": {
+                "status": "completed",
+                "project_id": report.get("project_id"),
+                "delivery_approval_id": report.get("delivery_approval_id"),
+            },
+        })
+        return report
+
+    def _claim_once(
+        self,
+        approval_id: str,
+        key: str,
+        by: str,
+        unless: str | None = None,
+        started: dict | None = None,
+        event: str | None = None,
+    ) -> bool:
+        """Stamp ``payload.<key>`` on an approved card unless already set.
+
+        One conditional UPDATE in a write transaction, so two threads or two
+        processes on the same file cannot both win. ``unless`` names another
+        payload key that, when set, also blocks the claim. ``started`` (who
+        started it, with the founder's words) is stored in the same statement
+        under ``<name>_started_by``, and ``event`` is audited in the same
+        transaction.
+        """
+        import json as _json
+
+        extra = f" AND json_extract(payload, '$.{unless}') IS NULL" if unless else ""
+        base = key[: -len("_claimed_at")] if key.endswith("_claimed_at") else key
+        by_key = key[: -len("_at")] + "_by" if key.endswith("_at") else key + "_by"
+        started_sql = f", '$.{base}_started_by', json(?)" if started is not None else ""
+        params: tuple = (by,) + ((_json.dumps(started),) if started is not None else ()) + (approval_id,)
+        with self.db.write_transaction():
+            result = self.db.execute(
+                f"""UPDATE approval_requests
+                       SET payload = json_set(COALESCE(payload, '{{}}'),
+                                              '$.{key}', datetime('now'),
+                                              '$.{by_key}', ?{started_sql})
+                     WHERE id = ? AND status = 'approved'
+                       AND json_extract(payload, '$.{key}') IS NULL{extra}""",
+                params,
+            )
+            won = result.rowcount == 1
+            if won and event:
+                self.audit.record(event, f"Claimed {approval_id} once",
+                                  detail={"approval_id": approval_id, **(started or {"entrance": by})})
+        return won
+
+    def _run_claimed_packet(self, approval_id: str, request, packet) -> dict:
+        from kompany.core.runner import ProjectRunner
 
         project = self._materialize_packet_project(packet, request)
         self.audit.record(
@@ -352,22 +443,32 @@ class ProjectExecutionMixin:
     def release_delivery(
         self,
         approval_id: str,
-        released_by: str = "master",
+        *,
+        actor,
     ) -> dict:
         """Release outputs to the user once a delivery_approval is approved.
 
         Idempotent: a second call returns ``status="already_delivered"`` with
         no project mutation and no duplicate audit entry.
         """
+        from kompany.core.approval_identity import EXECUTE_APPROVED, require_actor
+
+        actor = require_actor(actor)
+        self.check_authority(
+            actor, EXECUTE_APPROVED, request=self.approvals.get(approval_id),
+            detail={"approval_id": approval_id},
+        )
+        released_by = actor.recorded_as
         if current_run_id() is None:
             with run_scope():
-                return self._release_delivery_inner(approval_id, released_by)
-        return self._release_delivery_inner(approval_id, released_by)
+                return self._release_delivery_inner(approval_id, released_by, actor)
+        return self._release_delivery_inner(approval_id, released_by, actor)
 
     def _release_delivery_inner(
         self,
         approval_id: str,
         released_by: str,
+        actor=None,
     ) -> dict:
         request = self.approvals.get(approval_id)
         if request is None or request.action_type != "delivery_approval":
@@ -439,16 +540,36 @@ class ProjectExecutionMixin:
             )
             return package.model_dump(mode="json")
 
-        project_id = payload.get("project_id")
-        if project_id:
-            self.projects.update_status(project_id, ProjectStatus.COMPLETED)
+        # Two releases at the same moment both pass the read above; only the
+        # one that claims the card goes on.
+        if not self._claim_once(
+            approval_id, "release_claimed_at", released_by, unless="released_at",
+            started=actor.record() if actor is not None else None,
+            event="governed_execution.release_started",
+        ):
+            current = self.approvals.get(approval_id)
+            if (current.payload or {}).get("released_at"):
+                return self._release_delivery_inner(approval_id, released_by)
+            from kompany.core.approval_identity import release_state
 
+            raise ValueError(f"Approval '{approval_id}': {release_state(current.payload)}")
+        project_id = payload.get("project_id")
         from datetime import datetime as _dt, UTC as _UTC
-        released_at = _dt.now(_UTC).isoformat()
-        self.approvals.update_payload(
-            approval_id,
-            {"released_at": released_at, "released_by": released_by},
-        )
+
+        try:
+            if project_id:
+                self.projects.update_status(project_id, ProjectStatus.COMPLETED)
+            released_at = _dt.now(_UTC).isoformat()
+            self.approvals.update_payload(
+                approval_id,
+                {"released_at": released_at, "released_by": released_by,
+                 "release_outcome": {"status": "completed"}},
+            )
+        except BaseException as exc:
+            self.approvals.update_payload(approval_id, {
+                "release_outcome": {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:300]},
+            })
+            raise
         self.audit.record(
             "governed_execution.released",
             "Released delivery package to user",

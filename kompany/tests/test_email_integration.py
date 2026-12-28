@@ -11,6 +11,7 @@ from kompany.integrations.email_smtp import (
     SendEmailTool,
 )
 from kompany.plugins.contract import AutonomyTier, SideEffect, ToolContext
+from kompany.core.approval_identity import Actor
 
 
 def _ctx(creds: dict[str, str]) -> ToolContext:
@@ -119,7 +120,7 @@ def test_propose_then_approve_executes_send(monkeypatch, tmp_path):
     assert any(r["id"] == proposal["id"] and r["action_type"] == "tool_action" for r in inbox)
 
     # Approve → executes the real send.
-    res = engine.approve_request(proposal["id"], approved_by="master")
+    res = engine.approve_request(proposal["id"], actor=Actor("dashboard"))
     assert res["tool_result"]["sent"] is True
     assert sent["to"] == "lead@x.com"
 

@@ -31,11 +31,11 @@ def test_approve_pending_request(tmp_path):
         summary="Approve directive",
     ))
 
-    resolved = approvals.approve(request.id)
+    resolved = approvals.approve(request.id, approved_by="dashboard")
 
     assert resolved is not None
     assert resolved.status == ApprovalStatus.APPROVED
-    assert resolved.resolved_by == "master"
+    assert resolved.resolved_by == "dashboard"
     assert approvals.list_pending() == []
 
 
@@ -68,7 +68,7 @@ def test_reject_pending_request(tmp_path):
         summary="Approve directive",
     ))
 
-    resolved = approvals.reject(request.id, reason="too risky")
+    resolved = approvals.reject(request.id, reason="too risky", rejected_by="dashboard")
 
     assert resolved is not None
     assert resolved.status == ApprovalStatus.REJECTED

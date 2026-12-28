@@ -121,6 +121,13 @@ The same 8 actions are reachable from every surface:
 The legacy CLI commands `kompany approvals` / `kompany approve` /
 `kompany reject` remain available as the original three-state subset.
 
+Approve is not open on every surface: the engine checks the entrance
+(`core/approval_identity.py`). The dashboard login cookie approves; the
+CLI approves only with `--as <role> --owner-words-file <file>` (recorded
+as that role for the founder, unsigned); REST with a Bearer header or
+`?token=`, MCP and the SDK are refused. The other seven actions stay
+open on all four surfaces. See USAGE_GUIDE "Who approves".
+
 ## Episode payload integration
 
 `Episodes._collect_approval_events(project_id)` joins

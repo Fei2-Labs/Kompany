@@ -68,14 +68,14 @@ def test_default_severity_is_medium(svc):
 
 def test_pending_to_approved_succeeds(svc):
     r = _new(svc)
-    out = svc.approve(r.id)
+    out = svc.approve(r.id, approved_by="dashboard")
     assert out is not None
     assert out.status == ApprovalStatus.APPROVED
 
 
 def test_pending_to_rejected_succeeds(svc):
     r = _new(svc)
-    out = svc.reject(r.id, reason="no")
+    out = svc.reject(r.id, rejected_by="dashboard", reason="no")
     assert out.status == ApprovalStatus.REJECTED
     assert out.resolution_reason == "no"
 
@@ -118,13 +118,13 @@ def test_snoozed_to_terminal_states_succeed(svc):
     # snoozed -> approved
     r = _new(svc)
     svc.snooze(r.id, minutes=5)
-    out = svc.approve(r.id)
+    out = svc.approve(r.id, approved_by="dashboard")
     assert out.status == ApprovalStatus.APPROVED
 
     # snoozed -> rejected
     r2 = _new(svc)
     svc.snooze(r2.id, minutes=5)
-    assert svc.reject(r2.id).status == ApprovalStatus.REJECTED
+    assert svc.reject(r2.id, rejected_by="dashboard").status == ApprovalStatus.REJECTED
 
     # snoozed -> revision_requested
     r3 = _new(svc)
@@ -170,9 +170,9 @@ def test_terminal_transitions_are_blocked(svc, first, second):
 
     # Move to ``first`` terminal state.
     if first == "approved":
-        svc.approve(r.id)
+        svc.approve(r.id, approved_by="dashboard")
     elif first == "rejected":
-        svc.reject(r.id)
+        svc.reject(r.id, rejected_by="dashboard")
     elif first == "revision_requested":
         svc.request_revision(r.id, "x")
     elif first == "cancelled":
@@ -183,9 +183,9 @@ def test_terminal_transitions_are_blocked(svc, first, second):
     # Attempt the illegal follow-up.
     with pytest.raises(IllegalApprovalTransition):
         if second == "approve":
-            svc.approve(r.id)
+            svc.approve(r.id, approved_by="dashboard")
         elif second == "reject":
-            svc.reject(r.id)
+            svc.reject(r.id, rejected_by="dashboard")
         elif second == "revision":
             svc.request_revision(r.id, "y")
         elif second == "snooze":
@@ -197,16 +197,16 @@ def test_terminal_transitions_are_blocked(svc, first, second):
 def test_re_approve_is_idempotent(svc):
     """Approving an already-approved row is a silent no-op (legacy contract)."""
     r = _new(svc)
-    svc.approve(r.id)
-    out = svc.approve(r.id)  # idempotent
+    svc.approve(r.id, approved_by="dashboard")
+    out = svc.approve(r.id, approved_by="dashboard")  # idempotent
     assert out is not None
     assert out.status == ApprovalStatus.APPROVED
 
 
 def test_re_reject_is_idempotent(svc):
     r = _new(svc)
-    svc.reject(r.id)
-    out = svc.reject(r.id)
+    svc.reject(r.id, rejected_by="dashboard")
+    out = svc.reject(r.id, rejected_by="dashboard")
     assert out is not None
     assert out.status == ApprovalStatus.REJECTED
 

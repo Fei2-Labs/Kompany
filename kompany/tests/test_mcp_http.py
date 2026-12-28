@@ -31,8 +31,9 @@ def body(resp):
 
 @pytest.fixture
 def client(monkeypatch):
-    # Never reach a real desktop sidecar from a test: run in-process against the throwaway data dir.
-    monkeypatch.setattr(mcp_proxy, "discover_sidecar", lambda *a, **k: None)
+    # Never reach a real engine from a test: a fake engine answers forwarded calls.
+    monkeypatch.setattr(mcp_proxy, "discover_sidecar", lambda *a, **k: {"port": 1})
+    monkeypatch.setattr(mcp_proxy, "proxy_tool_call", lambda port, name, arguments, **k: {"tool": name, "terms": []})
     with TestClient(build_app(TOKEN), base_url="http://127.0.0.1:18736") as c:
         yield c
 
@@ -54,10 +55,12 @@ def test_initialize(client):
     assert body(r)["result"]["serverInfo"]["name"] == "kompany"
 
 
-def test_tools_list_matches_the_stdio_server(client):
+def test_tools_list_is_the_read_only_part_of_the_stdio_server(client):
+    from kompany.interfaces.mcp_http import READ_ONLY_TOOLS
+
     names = [t["name"] for t in body(rpc(client, "tools/list"))["result"]["tools"]]
-    assert names == [t.name for t in TOOLS]  # same tools, same order as stdio
-    assert "kompany_status" in names
+    assert names == [t.name for t in TOOLS if t.name in READ_ONLY_TOOLS]  # stdio order, read tools only
+    assert "kompany_status" in names and "kompany_approve" not in names
 
 
 def test_read_tool_call(client):

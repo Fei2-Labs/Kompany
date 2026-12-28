@@ -233,6 +233,55 @@ function approvalPath(id: string, action: string): string {
   return `/approvals/${encodeURIComponent(id)}/${action}`;
 }
 
+/** An approved packet waiting to start, or an approved delivery waiting for release. */
+export interface ReadyToRun {
+  id: string;
+  action_type: string;
+  summary: string;
+  resolved_at: string | null;
+  resolved_by_label: string | null;
+  run: 'start' | 'release';
+}
+
+export function listReadyToRun(signal?: AbortSignal): Promise<ReadyToRun[]> {
+  return getJson<ReadyToRun[]>('/approvals/ready-to-run', signal);
+}
+
+/** Start an approved packet once (`POST /decision-packet/execute`); dashboard login only. */
+export function startPacket(approvalId: string): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>('/decision-packet/execute', { approval_id: approvalId });
+}
+
+/** Release an approved delivery once (`POST /delivery/release`); dashboard login only. */
+export function releaseDelivery(approvalId: string): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>('/delivery/release', { approval_id: approvalId });
+}
+
+/** A tool policy loosened for the founder by a named role (`GET /tools/policies/loosened`). */
+export interface LoosenedPolicy {
+  agent_role: string;
+  tool_name: string;
+  by: string | null;
+  on_behalf_of: string | null;
+  signed: boolean;
+  owner_words?: string | null;
+  before: { allowed: boolean; requires_approval: boolean } | null;
+  after: { allowed: boolean; requires_approval: boolean } | null;
+  at: string | null;
+}
+
+export function listLoosenedPolicies(signal?: AbortSignal): Promise<LoosenedPolicy[]> {
+  return getJson<LoosenedPolicy[]>('/tools/policies/loosened', signal);
+}
+
+/** Put one loosened policy back to what it was (it only tightens). */
+export function undoPolicyLoosening(agentRole: string, toolName: string): Promise<Record<string, unknown>> {
+  return postJson<Record<string, unknown>>('/tools/policies/undo-loosening', {
+    agent_role: agentRole,
+    tool_name: toolName,
+  });
+}
+
 /** `POST /approvals/{id}/approve` — `{ comment? }`. */
 export function approveApproval(
   id: string,

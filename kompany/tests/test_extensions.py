@@ -12,6 +12,7 @@ from kompany.core.engine_parts import extensions as ext_ops
 from kompany.core.extensions.manifest import ManifestError, core_compatible, load_manifest, package_hash
 from kompany.core.extensions.worker import ExtensionHost, run_extension
 from kompany.core.extensions.manifest import ExtensionManifest
+from kompany.core.approval_identity import Actor
 
 ENTRY = '''
 def run(job, host):
@@ -106,7 +107,7 @@ def test_install_requires_approval_then_runs_isolated(engine, tmp_path, monkeypa
     assert out["ok"] is False and "approve" in out["error"]
     card = engine.approvals.get(row["approval_id"])
     assert card.action_type == "extension_activate" and card.payload["capabilities"]["paths"] == ["notes/"]
-    engine.approve_request(card.id)
+    engine.approve_request(card.id, actor=Actor("dashboard"))
     assert engine.extensions.get("acme.hello")["status"] == "active"
     assert engine.approvals.get(card.id).payload["effect_applied"] is True
     # idempotent replay
@@ -133,7 +134,7 @@ def test_install_requires_approval_then_runs_isolated(engine, tmp_path, monkeypa
 def test_reject_disables_and_remove_keeps_files(engine, tmp_path, monkeypatch):
     monkeypatch.setattr(ext_ops, "_core_version", lambda: "0.1.5")
     row = engine.extension_install(_pkg(tmp_path))
-    engine.reject_request(row["approval_id"], reason="no")
+    engine.reject_request(row["approval_id"], reason="no", actor=Actor("dashboard"))
     assert engine.extensions.get("acme.hello")["status"] == "disabled"
     removed = engine.extension_remove("acme.hello")
     assert removed["status"] == "removed" and Path(removed["pkg_path"]).is_dir()
@@ -158,7 +159,7 @@ def test_declared_tool_call_goes_through_engine_gate(engine, tmp_path, monkeypat
     registry = {"test.ping": {"tool": Ping()}, "test.pay": {"tool": Pay()}}
     monkeypatch.setattr(tool_actions, "tool_registry", lambda eng: registry)
     row = engine.extension_install(_pkg(tmp_path, capabilities={"tools": ["test.ping", "test.pay"], "paths": [], "network": [], "budget_usd": 1.0}))
-    engine.approve_request(row["approval_id"])
+    engine.approve_request(row["approval_id"], actor=Actor("dashboard"))
     calls = []
     monkeypatch.setattr(engine, "execute_tool", lambda n, i: (calls.append(n), {"ok": True, "result": {"fine": True}})[1])
     out = engine.extension_run("acme.hello", {"tool": "test.ping"})
@@ -176,7 +177,7 @@ def test_declared_tool_call_goes_through_engine_gate(engine, tmp_path, monkeypat
 def test_core_bump_blocks_extension_without_deleting_and_unblocks_later(engine, tmp_path, monkeypatch):
     monkeypatch.setattr(ext_ops, "_core_version", lambda: "0.1.5")
     row = engine.extension_install(_pkg(tmp_path))
-    engine.approve_request(row["approval_id"])
+    engine.approve_request(row["approval_id"], actor=Actor("dashboard"))
     assert engine.extensions.get("acme.hello")["status"] == "active"
     # simulated Core update → 0.2.0
     monkeypatch.setattr(ext_ops, "_core_version", lambda: "0.2.0")
@@ -207,7 +208,7 @@ def test_install_of_incompatible_extension_is_blocked_on_arrival(engine, tmp_pat
     row = engine.extension_install(_pkg(tmp_path))
     assert row["status"] == "blocked" and "core_api" in row["block_reason"]
     card = engine.approvals.get(row["approval_id"]); assert "BLOCKED" in card.summary
-    engine.approve_request(card.id)  # approval recorded, activation deferred
+    engine.approve_request(card.id, actor=Actor("dashboard"))  # approval recorded, activation deferred
     assert engine.extensions.get("acme.hello")["status"] == "blocked"
 
 
@@ -217,7 +218,7 @@ def test_install_of_incompatible_extension_is_blocked_on_arrival(engine, tmp_pat
 
 def test_export_import_round_trips_extension_layer(engine, tmp_path, monkeypatch):
     monkeypatch.setattr(ext_ops, "_core_version", lambda: "0.1.5")
-    row = engine.extension_install(_pkg(tmp_path)); engine.approve_request(row["approval_id"])
+    row = engine.extension_install(_pkg(tmp_path)); engine.approve_request(row["approval_id"], actor=Actor("dashboard"))
     engine.extension_run("acme.hello", {"write": True})
     from kompany.state.export_bundle import create_bundle, import_bundle
     engine.db.close() if hasattr(engine.db, "close") else None
@@ -263,7 +264,7 @@ def test_surfaces_parity(engine, tmp_path, monkeypatch):
                                        "kompany_extension_run", "kompany_extension_set_enabled"}
     sdk = Kompany.__new__(Kompany); sdk._engine = engine
     assert sdk.extensions_list() == engine.extensions_list()
-    engine.approve_request(row["approval_id"])
+    engine.approve_request(row["approval_id"], actor=Actor("dashboard"))
     run = c.post("/extensions/acme.hello/run", json={"job": {"x": 2}}).json()
     assert run["ok"] and run["result"]["echo"] == 2
     assert c.post("/extensions/acme.hello/enabled", json={"enabled": False}).json()["status"] == "disabled"

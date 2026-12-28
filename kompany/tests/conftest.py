@@ -13,6 +13,44 @@ from __future__ import annotations
 import pytest
 
 
+def _loopback_test_client() -> None:
+    """Test HTTP clients talk to the engine on this machine by default.
+
+    Without a dashboard token the API only answers requests whose Host is a
+    local name, so the client default ``http://testserver`` becomes
+    ``http://127.0.0.1``. A test that passes ``base_url`` keeps its own.
+    Done at import time: several test modules build their client at import.
+    """
+    from starlette.testclient import TestClient
+
+    original = TestClient.__init__
+
+    def init(self, app, base_url="http://127.0.0.1", *args, **kwargs):
+        original(self, app, base_url, *args, **kwargs)
+
+    TestClient.__init__ = init
+
+
+_loopback_test_client()
+
+
 @pytest.fixture(autouse=True)
 def _isolated_kompany_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path / "kompany-data"))
+    # Never reach a running engine or pick up real secrets from the shell:
+    # these would route MCP calls to another server or change who may log in.
+    for name in (
+        "KOMPANY_REMOTE_URL",
+        "KOMPANY_REMOTE_TOKEN",
+        "WEB_DASHBOARD_TOKEN",
+        "KOMPANY_MCP_TOKEN",
+        "MOBILE_REMOTE_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "TELEGRAM_ALLOWED_CHAT_IDS",
+        "KOMPANY_ALLOWED_HOSTS",
+        "KOMPANY_ALLOW_OPEN_BIND",
+        "KOMPANY_BIND_HOST",
+        "KOMPANY_CORS_ORIGINS",
+    ):
+        monkeypatch.delenv(name, raising=False)

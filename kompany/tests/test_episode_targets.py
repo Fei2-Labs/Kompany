@@ -31,6 +31,7 @@ from kompany.state.targets import (
     set_review_thread_id,
     set_targets,
 )
+from kompany.core.approval_identity import Actor
 
 
 def test_payload_accepts_targets_slot() -> None:
@@ -172,7 +173,7 @@ def test_full_chain_onboard_review_then_materialize(
     )
     out = engine.run_target_feasibility_review(skip_llm=True)
     assert out is not None
-    engine.approve_request(out["id"], approved_by="master")
+    engine.approve_request(out["id"], actor=Actor("dashboard"))
     # NOTE: approve_request now wipes draft projects as part of
     # finalize-target-feasibility (so step-5 directives regenerate
     # against agreed_targets, not stale template defaults). Re-create

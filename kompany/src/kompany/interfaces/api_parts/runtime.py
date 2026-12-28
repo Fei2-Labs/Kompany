@@ -139,16 +139,44 @@ def list_tool_policies(agent_role: str | None = None) -> list[dict[str, Any]]:
 
 
 @router.post("/tools/policies")
-def set_tool_policy(req: ToolPolicyRequest) -> dict[str, Any]:
+def set_tool_policy(req: ToolPolicyRequest, request: Request) -> dict[str, Any]:
     """Create or update a tool authorization policy."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.set_tool_policy(
-        req.agent_role,
-        req.tool_name,
-        req.allowed,
-        reason=req.reason,
-        requires_approval=req.requires_approval,
-    )
+    try:
+        return engine.set_tool_policy(
+            req.agent_role,
+            req.tool_name,
+            req.allowed,
+            reason=req.reason,
+            requires_approval=req.requires_approval,
+            actor=request_actor(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tools/policies/loosened")
+def list_loosened_policies() -> list[dict[str, Any]]:
+    """Policies loosened for the founder by a named role, newest first."""
+    return get_engine().list_loosened_policies()
+
+
+class UndoLooseningRequest(BaseModel):
+    agent_role: str
+    tool_name: str
+
+
+@router.post("/tools/policies/undo-loosening")
+def undo_policy_loosening(req: UndoLooseningRequest, request: Request) -> dict[str, Any]:
+    """Put one loosened policy back to what it was (always allowed: it tightens)."""
+    from kompany.interfaces.api_guard import request_actor
+
+    try:
+        return get_engine().undo_policy_loosening(req.agent_role, req.tool_name, actor=request_actor(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/tools/authorize")
@@ -248,19 +276,25 @@ def list_credentials() -> list[dict[str, Any]]:
 
 
 @router.post("/credentials")
-def set_credential(req: CredentialRequest) -> dict[str, Any]:
+def set_credential(req: CredentialRequest, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.set_credential(req.name, req.value)
+    return engine.set_credential(req.name, req.value, actor=request_actor(request))
 
 
 @router.delete("/credentials/{name}")
-def delete_credential(name: str) -> dict[str, Any]:
+def delete_credential(name: str, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.delete_credential(name)
+    return engine.delete_credential(name, actor=request_actor(request))
 
 
 @router.post("/credentials/rotate-key")
-def rotate_credential_key(req: CredentialKeyRotationRequest) -> dict[str, Any]:
+def rotate_credential_key(req: CredentialKeyRotationRequest, request: Request) -> dict[str, Any]:
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return engine.rotate_credential_key(req.new_vault_key)
+    return engine.rotate_credential_key(req.new_vault_key, actor=request_actor(request))
 

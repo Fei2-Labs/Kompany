@@ -78,10 +78,31 @@ HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+# Effects that move money or raise a spending cap.
+MONEY_EFFECT_ACTIONS: frozenset[str] = frozenset({
+    ACTION_ENVELOPE_TOPUP,
+    ACTION_BUDGET_INCREASE,
+    ACTION_PAID_EXPENSE,
+})
+
+
 def apply_post_approve_effect(
     engine: Any, request: ApprovalRequest
 ) -> dict[str, Any]:
     """Execute the approved request's real-world effect. Returns a summary."""
+    if request.action_type in MONEY_EFFECT_ACTIONS:
+        # Money and the stamp that says it moved are one transaction, so a
+        # crash between them leaves neither and the retry pays once. The
+        # stamp is checked again inside, on the card as it is now.
+        with engine.db.write_transaction():
+            current = engine.approvals.get(request.id) or request
+            if (current.payload or {}).get("effect_applied"):
+                return {"status": "already_applied"}
+            if current.action_type == ACTION_ENVELOPE_TOPUP:
+                return _approve_envelope_topup(engine, current)
+            if current.action_type == ACTION_BUDGET_INCREASE:
+                return _approve_budget_increase(engine, current)
+            return approve_paid_expense(engine, current)
     payload = request.payload or {}
     if payload.get("effect_applied"):
         return {"status": "already_applied"}

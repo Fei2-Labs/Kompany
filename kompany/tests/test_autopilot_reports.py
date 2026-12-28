@@ -25,6 +25,7 @@ from kompany.core.founder_report import generate_report, report_tick
 from kompany.core.heartbeat_push import fingerprint, heartbeat_push
 from kompany.notifications import auto_adapter
 from kompany.state.founder_reports import FounderReportStore
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture
@@ -199,7 +200,7 @@ def test_remote_report_command_returns_narrative(engine, monkeypatch):
     monkeypatch.setattr(engine.llm, "call", call)
     engine.settings.telegram_allowed_chat_ids = "111"
     out = engine.handle_remote_command(
-        {"source": "telegram", "chat_id": "111", "text": "/report"}
+        {"source": "telegram", "chat_id": "111", "text": "/report"}, actor=Actor("api")
     )
     assert out["status"] == "executed"
     assert out["message"] == "Remote narrative."
@@ -208,7 +209,7 @@ def test_remote_report_command_returns_narrative(engine, monkeypatch):
 def test_remote_help_lists_report(engine):
     engine.settings.telegram_allowed_chat_ids = "111"
     out = engine.handle_remote_command(
-        {"source": "telegram", "chat_id": "111", "text": "help"}
+        {"source": "telegram", "chat_id": "111", "text": "help"}, actor=Actor("api")
     )
     assert "report" in out["result"]["commands"]
 

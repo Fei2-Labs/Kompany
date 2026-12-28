@@ -88,12 +88,25 @@ export function ApprovalActions({ approval, onResolved, onCommented }: ApprovalA
         </div>
       )}
 
+      {(approval.execution_state || approval.release_state) && (
+        <div className="approve__effect" role="status" data-testid="run-state">
+          {approval.execution_state ? <div>Execution: {approval.execution_state}</div> : null}
+          {approval.release_state ? <div>Release: {approval.release_state}</div> : null}
+        </div>
+      )}
+
+      {approval.approval_blocked && (
+        <div className="approve__error" role="note" data-testid="approval-blocked">
+          {approval.approval_blocked}
+        </div>
+      )}
+
       {mode === 'idle' && (
         <div className="approve__buttons">
           <button
             type="button"
             className="btn btn--primary"
-            disabled={busy}
+            disabled={busy || !!approval.approval_blocked}
             onClick={() => void run(() => approveApproval(approval.id, { comment }), true)}
           >
             Approve

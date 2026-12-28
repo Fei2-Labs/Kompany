@@ -31,8 +31,13 @@ class RuntimeOpsMixin:
         self,
         dispatch: bool = False,
         adapter: str = "dry-run",
+        record: bool = True,
     ) -> dict:
-        """Inspect runtime state and emit notification-ready events."""
+        """Inspect runtime state and emit notification-ready events.
+
+        ``record=False`` only reads: no subscription fee is booked, nothing
+        is audited and nothing is dispatched.
+        """
         runtime = self.get_runtime_state()
         approvals = self.list_approvals()
         active_projects = self.projects.list_active()
@@ -59,7 +64,7 @@ class RuntimeOpsMixin:
                 summary=f"{len(active_projects)} active project(s) in progress.",
                 payload={"project_ids": [p.id for p in active_projects]},
             ))
-        fee_event = self._book_subscription_fee_if_due()
+        fee_event = self._book_subscription_fee_if_due() if record else None
         if fee_event is not None:
             notifications.append(fee_event)
 
@@ -70,6 +75,8 @@ class RuntimeOpsMixin:
             notifications=notifications,
         )
         payload = report.model_dump(mode="json")
+        if not record:
+            return payload
         self.audit.record(
             "heartbeat.tick",
             "Heartbeat checked runtime, approvals, and projects",
@@ -123,8 +130,15 @@ class RuntimeOpsMixin:
             deliveries.append(delivery)
         return deliveries
 
-    def handle_remote_command(self, request: RemoteCommandRequest | dict) -> dict:
-        """Authenticate and execute a bounded inbound remote command."""
+    def handle_remote_command(self, request: RemoteCommandRequest | dict, *, actor) -> dict:
+        """Authenticate and execute a bounded inbound remote command.
+
+        ``actor`` is the entrance the command arrived through (REST or MCP);
+        ``approve`` goes through the same check as every other approval.
+        """
+        from kompany.core.approval_identity import require_actor
+
+        actor = require_actor(actor)
         if isinstance(request, dict):
             request = RemoteCommandRequest.model_validate(request)
         auth_error = self._remote_auth_error(request)
@@ -139,7 +153,8 @@ class RuntimeOpsMixin:
             self.audit.record(
                 "remote_command.denied",
                 f"Remote command denied: {request.source}:{command}",
-                detail={"source": request.source, "command": command, "reason": auth_error},
+                detail={"source": request.source, "command": command, "reason": auth_error,
+                        "source_verified": request.source == "mobile" and not auth_error},
             )
             return result
 
@@ -151,18 +166,22 @@ class RuntimeOpsMixin:
                 self.audit.record(
                     "remote_command.replayed",
                     f"Remote command replayed: {request.source}:{command}",
-                    detail={"source": request.source, "command": command},
+                    detail={"source": request.source, "command": command,
+                            "source_verified": request.source == "mobile"},
                 )
                 return {**replayed, "replayed": True}
 
-        result = self._execute_remote_command(request.source, command, args)
+        result = self._execute_remote_command(request.source, command, args, actor)
         result["replayed"] = False
         if replay_key:
             self.remote_replay.store(request.source, replay_key, command, result)
         self.audit.record(
             f"remote_command.{result['status']}",
             f"Remote command {result['status']}: {request.source}:{command}",
-            detail={"source": request.source, "command": command, "status": result["status"]},
+            detail={"source": request.source, "command": command, "status": result["status"],
+                    # A mobile source is checked with the mobile token; a
+                    # telegram source here is only what the caller claims.
+                    "source_verified": request.source == "mobile"},
         )
         return result
 
@@ -219,6 +238,7 @@ class RuntimeOpsMixin:
         source: str,
         command: str,
         args: list[str],
+        actor,
     ) -> dict:
         if command in {"help", ""}:
             return RemoteCommandResult(
@@ -267,7 +287,17 @@ class RuntimeOpsMixin:
                 result=self.heartbeat_once(),
             ).model_dump(mode="json")
         if command == "approve" and args:
-            approval = self.approve_request(args[0])
+            from kompany.core.approval_identity import ApprovalRefused
+
+            try:
+                approval = self.approve_request(args[0], actor=actor)
+            except ApprovalRefused as exc:
+                return RemoteCommandResult(
+                    source=source,
+                    status="denied",
+                    command=command,
+                    message=f"Approval refused: {exc}. Approve it in the dashboard.",
+                ).model_dump(mode="json")
             return RemoteCommandResult(
                 source=source,
                 status="executed" if approval else "unknown_command",
@@ -277,7 +307,7 @@ class RuntimeOpsMixin:
             ).model_dump(mode="json")
         if command == "reject" and args:
             reason = " ".join(args[1:]) if len(args) > 1 else "remote rejection"
-            approval = self.reject_request(args[0], reason=reason)
+            approval = self.reject_request(args[0], actor=actor, reason=reason)
             return RemoteCommandResult(
                 source=source,
                 status="executed" if approval else "unknown_command",

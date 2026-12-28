@@ -25,7 +25,7 @@ class _FakeEngine:
         )
         self.directives: list[str] = []
 
-    def process_directive(self, text, session_id=None):
+    def process_directive(self, text, session_id=None, actor=None):
         self.directives.append(text)
         return SimpleNamespace(
             to_dict=lambda: {"status": "completed", "message": "ok", "session_id": session_id}

@@ -40,6 +40,8 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1"})
+# Host names a request may use when no dashboard token is configured.
+LOCAL_HOST_NAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "[::1]"})
 
 # Routes that carry their own authentication or must stay reachable so the
 # founder can log in / the supervisor can probe liveness. Exact paths only: a
@@ -75,14 +77,21 @@ def _allowed_hosts() -> set[str]:
     concrete non-loopback address (``KOMPANY_BIND_HOST`` set by run_server),
     that address alone. A wildcard bind (0.0.0.0 / ::) cannot be defaulted —
     the operator must list the hostnames clients use."""
-    raw = os.environ.get("KOMPANY_ALLOWED_HOSTS", "")
-    explicit = {h.strip().lower() for h in raw.split(",") if h.strip()}
+    explicit = _explicit_hosts()
     if explicit:
-        return explicit
+        return set(explicit)
     bind = os.environ.get("KOMPANY_BIND_HOST", "").strip().lower()
     if bind and bind not in _ANY_BIND and not is_loopback_host(bind):
         return {bind}
     return set()
+
+
+def _explicit_hosts() -> frozenset[str]:
+    """Exact names from ``KOMPANY_ALLOWED_HOSTS``; a broken list counts as empty."""
+    from kompany.core.approval_identity import allowed_host_names
+
+    names, errors = allowed_host_names(os.environ.get("KOMPANY_ALLOWED_HOSTS", ""))
+    return frozenset() if errors else names
 
 
 def _host_only(netloc: str) -> str:
@@ -95,6 +104,15 @@ def _host_only(netloc: str) -> str:
 
 def is_loopback_host(host: str) -> bool:
     return _host_only(host) in LOOPBACK_HOSTS
+
+
+def local_host_ok(request: Request, extra: frozenset[str] = frozenset()) -> bool:
+    """Exactly one Host header, naming this machine (any port) or ``extra``."""
+    hosts = request.headers.getlist("host")
+    if len(hosts) != 1:
+        return False
+    name = _host_only(hosts[0])
+    return name in LOCAL_HOST_NAMES or name in extra
 
 
 def origin_allowed(origin: str, host_header: str) -> bool:
@@ -136,6 +154,14 @@ def _settings() -> Any:
         return None
 
 
+def _settings_if_loaded() -> Any:
+    """Settings of an engine that already exists; never creates one."""
+    from kompany.interfaces import api
+
+    engine = getattr(api, "_engine", None)
+    return getattr(engine, "settings", None) if engine is not None else None
+
+
 def _configured_token(settings: Any) -> str:
     if settings is None:
         return os.environ.get("WEB_DASHBOARD_TOKEN", "") or ""
@@ -146,6 +172,82 @@ def dashboard_token_ok(request: Request) -> bool:
     """True when no token is configured (local mode) or the caller supplied it."""
     expected = _configured_token(_settings())
     return not expected or _supplied_ok(request, expected)
+
+
+def request_actor(request: Request) -> Any:
+    """The entrance an HTTP request came through, said truthfully.
+
+    ``dashboard`` only for the login cookie with no token in the request;
+    anything carrying a Bearer header or ``?token=`` is ``api``, also when a
+    cookie comes along. The engine decides what each entrance may do.
+    """
+    from kompany.core.approval_identity import API, DASHBOARD, DASHBOARD_LOCAL, Actor
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_valid
+
+    settings = _settings()
+    if settings is None:
+        return Actor(API)  # settings unreadable: never treat that as "no token"
+    # Whatever else it carries, a request with a token is a token caller.
+    if request.headers.get("authorization") or request.query_params.get("token"):
+        return Actor(API)
+    expected = _configured_token(settings)
+    if not expected:
+        return Actor(DASHBOARD_LOCAL) if local_browser_request(request) else Actor(API)
+    _remember_token()
+    session = request.cookies.get("kompany_dashboard_session", "")
+    ttl = getattr(settings, "dashboard_session_ttl_seconds", 30 * 24 * 60 * 60)
+    if session and _dashboard_session_valid(expected, session, ttl):
+        return Actor(DASHBOARD)
+    return Actor(API)
+
+
+FORWARDING_HEADERS = ("forwarded", "x-real-ip", "via")
+
+
+def _has_forwarding_header(request: Request) -> bool:
+    for name in request.headers.keys():
+        low = name.lower()
+        if low in FORWARDING_HEADERS or low.startswith("x-forwarded-"):
+            return True
+    return False
+
+
+def local_browser_request(request: Request) -> bool:
+    """A browser on this machine talking to this engine directly.
+
+    All must hold: the connection comes from a loopback address and carries
+    no forwarding header; exactly one Host header naming this machine; and
+    exactly one Origin equal to this engine's own address (scheme, host and
+    port) or the desktop app's fixed origin. ``KOMPANY_CORS_ORIGINS`` does not
+    count. A local program can still send all of this, so it is a record,
+    not proof of who approved.
+    """
+    client = request.client.host if request.client else ""
+    if client not in ("127.0.0.1", "::1"):
+        return False
+    if _has_forwarding_header(request):
+        return False
+    if not local_host_ok(request):
+        return False
+    origins = request.headers.getlist("origin")
+    if len(origins) != 1:
+        return False
+    origin = origins[0].strip().rstrip("/").lower()
+    if origin in _TAURI_ORIGINS:
+        return True
+    host = request.headers["host"].strip().lower()
+    return origin == f"{request.url.scheme}://{host}"
+
+
+def _remember_token() -> None:
+    try:
+        from kompany.interfaces import api
+
+        engine = api._engine
+        if engine is not None and hasattr(engine, "remember_dashboard_token"):
+            engine.remember_dashboard_token()
+    except Exception:  # noqa: BLE001 — a note must never block a request
+        pass
 
 
 def _wants_html(request: Request) -> bool:
@@ -171,6 +273,11 @@ class ApiAccessGuard:
 
     def check(self, request: Request) -> Response | None:
         host_header = request.headers.get("host", "")
+        loaded_token = _configured_token(_settings_if_loaded())
+        if not loaded_token and not local_host_ok(request, _explicit_hosts()):
+            return JSONResponse({"detail": "host not allowed"}, status_code=421)
+        if loaded_token:
+            _remember_token()
         allowed_hosts = _allowed_hosts()
         if allowed_hosts and _host_only(host_header) not in allowed_hosts and not is_loopback_host(host_header):
             return JSONResponse({"detail": "host not allowed"}, status_code=421)
@@ -197,16 +304,38 @@ class ApiAccessGuard:
 
 
 def assert_bind_allowed(host: str, settings: Any = None) -> None:
-    """Refuse a non-loopback bind without a token (constitution: no open door).
+    """Refuse to start open to other machines without a token.
 
-    Override with ``KOMPANY_ALLOW_OPEN_BIND=1`` (e.g. behind an authenticating
-    reverse proxy) — the choice is then explicit and auditable.
+    Refused without a dashboard token: a non-loopback bind, or a
+    ``KOMPANY_ALLOWED_HOSTS`` entry that names another host (a proxy in
+    front cannot be detected, so a name of our own proves no login). Override
+    with ``KOMPANY_ALLOW_OPEN_BIND=1`` only when something in front really
+    checks who calls. A broken ``KOMPANY_ALLOWED_HOSTS`` always refuses.
     """
+    from kompany.core.approval_identity import LOCAL_NAMES, allowed_host_names
+
+    names, errors = allowed_host_names(os.environ.get("KOMPANY_ALLOWED_HOSTS", ""))
+    if errors:
+        raise SystemExit(
+            "Refusing to start: KOMPANY_ALLOWED_HOSTS has " + "; ".join(errors)
+            + ". List exact host names separated by commas (no wildcards, no leading dot)."
+        )
+    token = _configured_token(settings)
+    open_ok = os.environ.get("KOMPANY_ALLOW_OPEN_BIND", "").strip() == "1"
+    outside = sorted(n for n in names if n not in LOCAL_NAMES)
+    if outside and not token and not open_ok:
+        raise SystemExit(
+            f"Refusing to start: KOMPANY_ALLOWED_HOSTS names {', '.join(outside)} but no dashboard "
+            "token is set. Set WEB_DASHBOARD_TOKEN, web_dashboard_token in config.yaml, or keep it in the "
+            "vault with `kompany credential-set web_dashboard_token`; behind "
+            "any proxy a token is needed. Set KOMPANY_ALLOW_OPEN_BIND=1 only if the proxy itself "
+            "checks who calls."
+        )
     if is_loopback_host(host):
         return
-    if _configured_token(settings):
+    if token:
         return
-    if os.environ.get("KOMPANY_ALLOW_OPEN_BIND", "").strip() == "1":
+    if open_ok:
         return
     raise SystemExit(
         f"Refusing to bind {host!r} without authentication. Set WEB_DASHBOARD_TOKEN "
@@ -215,4 +344,7 @@ def assert_bind_allowed(host: str, settings: Any = None) -> None:
     )
 
 
-__all__ = ["ApiAccessGuard", "assert_bind_allowed", "dashboard_token_ok", "is_loopback_host", "origin_allowed"]
+__all__ = [
+    "ApiAccessGuard", "assert_bind_allowed", "dashboard_token_ok", "is_loopback_host", "origin_allowed",
+    "request_actor",
+]

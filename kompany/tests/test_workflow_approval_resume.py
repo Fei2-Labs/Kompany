@@ -12,6 +12,7 @@ from kompany.core.engine import KompanyEngine
 from kompany.core.engine_parts.workflows import ACTION_WORKFLOW_STEP
 from kompany.core.workflow_runner import WorkflowRunner, WorkflowYAMLInvalid
 from kompany.plugins.contract import CostEstimate, Workflow
+from kompany.core.approval_identity import Actor
 
 
 @dataclass
@@ -90,7 +91,7 @@ def test_approve_resumes_at_gate_and_runs_the_rest(engine):
     engine.run_workflow("gated-wf", {"topic": "launch"}, project_id="p1")
     card = _card(engine)
     _Agent.calls = []
-    out = engine.approve_request(card.id)
+    out = engine.approve_request(card.id, actor=Actor("dashboard"))
     eff = out["effect"]
     assert eff["status"] == "resumed" and eff["run"]["status"] == "completed"
     assert [s["step_id"] for s in eff["run"]["steps"]] == ["ship", "announce"]
@@ -107,7 +108,7 @@ def test_approve_resumes_at_gate_and_runs_the_rest(engine):
 def test_reject_stops_run_and_nothing_else_executes(engine):
     engine.run_workflow("gated-wf", {"topic": "launch"})
     card = _card(engine); _Agent.calls = []
-    out = engine.reject_request(card.id, reason="not now")
+    out = engine.reject_request(card.id, reason="not now", actor=Actor("dashboard"))
     assert out["effect"] == {"status": "cancelled", "stopped_at": "ship"}
     assert _Agent.calls == []
     assert any(r["event_type"] == "workflow.cancelled" for r in engine.audit.recent(limit=20))
@@ -138,6 +139,6 @@ def test_landing_page_launch_ship_authorization_is_now_reachable(monkeypatch):
     out = eng.run_workflow("landing-page-launch", {"product": "Kompany", "budget_usd": 100}, project_id="p1")
     assert out["status"] == "paused" and out["paused_at"] == "ship_authorization"
     card = _card(eng)
-    eff = eng.approve_request(card.id)["effect"]
+    eff = eng.approve_request(card.id, actor=Actor("dashboard"))["effect"]
     assert eff["run"]["status"] == "completed"
     assert ("ceo", "workflow.landing-page-launch.ship_authorization") in _Agent.calls

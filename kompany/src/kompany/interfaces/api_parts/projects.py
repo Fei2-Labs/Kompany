@@ -238,6 +238,12 @@ def list_approvals(status: str | None = None) -> list[dict[str, Any]]:
     return [r.model_dump(mode="json") for r in engine.approvals.list_by_status(status=status)]
 
 
+@router.get("/approvals/ready-to-run")
+def ready_to_run() -> list[dict[str, Any]]:
+    """Approved packets waiting to be started and deliveries waiting to be released."""
+    return get_engine().ready_to_run()
+
+
 @router.get("/approvals/{approval_id}")
 def show_approval(approval_id: str) -> dict[str, Any]:
     """Return one approval with its thread + comment timeline."""
@@ -257,23 +263,29 @@ def inbox() -> list[dict[str, Any]]:
 @router.post("/approvals/{approval_id}/approve")
 def approve_request(
     approval_id: str,
+    request: Request,
     req: ApproveApprovalRequest | None = None,
 ) -> dict[str, Any]:
-    """Approve a pending request."""
+    """Approve a pending request (the engine decides per entrance)."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     comment = req.comment if req and req.comment else None
-    result = engine.approve_request(approval_id, comment_body=comment)
+    result = engine.approve_request(approval_id, actor=request_actor(request), comment_body=comment)
     if not result:
         raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found")
     return result
 
 
 @router.post("/approvals/{approval_id}/reject")
-def reject_request(approval_id: str, req: RejectApprovalRequest) -> dict[str, Any]:
+def reject_request(approval_id: str, req: RejectApprovalRequest, request: Request) -> dict[str, Any]:
     """Reject a pending request."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     result = engine.reject_request(
         approval_id,
+        actor=request_actor(request),
         reason=req.reason,
         comment_body=req.comment or None,
     )

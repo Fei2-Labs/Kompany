@@ -53,6 +53,7 @@ def _process_directive_graceful(
     text: str,
     session_id: str | None,
     context: DirectiveContext | None = None,
+    actor=None,
 ) -> dict[str, Any]:
     """Run ``process_directive`` wrapped in the graceful-error contract.
 
@@ -69,12 +70,13 @@ def _process_directive_graceful(
     engine = get_engine()
     try:
         if context is None:
-            result = engine.process_directive(text, session_id=session_id)
+            result = engine.process_directive(text, session_id=session_id, actor=actor)
         else:
             result = engine.process_directive(
                 text,
                 session_id=session_id,
                 context=context,
+                actor=actor,
             )
     except Exception as exc:  # noqa: BLE001 — surface honestly, never 500
         detail = f"{type(exc).__name__}: {exc}"
@@ -115,7 +117,7 @@ def _process_directive_graceful(
 
 
 @router.post("/directive")
-def send_directive(req: DirectiveRequest) -> dict[str, Any]:
+def send_directive(req: DirectiveRequest, request: Request) -> dict[str, Any]:
     """Send a directive to Kompany (backward-compat alias for /channel/send).
 
     Delegates to the same handler path as ``/channel/send`` so existing
@@ -123,7 +125,9 @@ def send_directive(req: DirectiveRequest) -> dict[str, Any]:
     the legacy keys plus session_id/run_id (added in PR0/PR1). No duplicated
     logic — both routes funnel through :func:`_process_directive_graceful`.
     """
-    return _process_directive_graceful(req.text, req.session_id)
+    from kompany.interfaces.api_guard import request_actor
+
+    return _process_directive_graceful(req.text, req.session_id, actor=request_actor(request))
 
 
 class ChannelSendRequest(BaseModel):
@@ -139,7 +143,7 @@ class ChannelSendRequest(BaseModel):
 
 
 @router.post("/channel/send")
-def channel_send(req: ChannelSendRequest) -> dict[str, Any]:
+def channel_send(req: ChannelSendRequest, request: Request) -> dict[str, Any]:
     """Founder message into the CEO channel.
 
     Opens a new session (``session_id`` omitted) or continues an existing one
@@ -156,10 +160,13 @@ def channel_send(req: ChannelSendRequest) -> dict[str, Any]:
         project_id=req.project_id,
         active_agent_id=req.agent_id,
     )
+    from kompany.interfaces.api_guard import request_actor
+
     return _process_directive_graceful(
         req.text,
         req.session_id,
         context=context,
+        actor=request_actor(request),
     )
 
 
@@ -243,15 +250,17 @@ def channel_session_detail(session_id: str) -> dict[str, Any]:
 
 
 @router.post("/channel/sessions/{session_id}/go")
-def channel_go(session_id: str) -> dict[str, Any]:
+def channel_go(session_id: str, request: Request) -> dict[str, Any]:
     """Founder GO on a gated session — execute the held directive.
 
     Returns the flattened ``DirectiveResult``. The engine returns a clean
     failed result (no exceptions) for illegal GOs (non-gated / closed /
     unknown), so this never 500s.
     """
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
-    return _flatten_directive_result(engine.channel_go(session_id))
+    return _flatten_directive_result(engine.channel_go(session_id, actor=request_actor(request)))
 
 
 @router.post("/channel/sessions/{session_id}/abandon")

@@ -26,7 +26,7 @@ from fastapi import (  # noqa: F401
     HTTPException,
     Request,
 )
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse  # noqa: F401
+from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse, StreamingResponse  # noqa: F401
 from pydantic import BaseModel, ConfigDict, Field  # noqa: F401
 
 from kompany.core.event_hub import get_event_hub  # noqa: F401
@@ -148,9 +148,16 @@ def dashboard_session(request: Request, token: str = "", next: str | None = None
 
 def _set_session_cookie(response: RedirectResponse, request: Request, engine: Any, expected: str) -> None:
     ttl = getattr(engine.settings, "dashboard_session_ttl_seconds", 30 * 24 * 60 * 60)
+    try:
+        value = _dashboard_session_value(expected)
+    except SessionSecretUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Login is not available: the session secret cannot be read. Check the engine log.",
+        ) from exc
     response.set_cookie(
         "kompany_dashboard_session",
-        _dashboard_session_value(expected),
+        value,
         httponly=True,
         secure=request.url.scheme == "https",
         samesite="lax",
@@ -166,6 +173,17 @@ def dashboard_logout() -> RedirectResponse:
         httponly=True,
         samesite="lax",
     )
+    return response
+
+
+@router.post("/dashboard/logout-everywhere")
+def dashboard_logout_everywhere(request: Request) -> JSONResponse:
+    """End every login session (this one too): all cookies stop working."""
+    from kompany.interfaces.api_guard import request_actor
+
+    get_engine().end_all_dashboard_sessions(actor=request_actor(request))
+    response = JSONResponse({"status": "ended"})
+    response.delete_cookie("kompany_dashboard_session", httponly=True, samesite="lax")
     return response
 
 
@@ -192,14 +210,20 @@ def dashboard_action(
     elif action == "approve":
         if not req.approval_id:
             raise HTTPException(status_code=400, detail="approval_id is required")
-        approval = engine.approve_request(req.approval_id)
+        from kompany.interfaces.api_guard import request_actor
+
+        approval = engine.approve_request(req.approval_id, actor=request_actor(request))
         if approval is None:
             raise HTTPException(status_code=404, detail="approval not found")
         result = {"approval": approval}
     elif action == "reject":
         if not req.approval_id:
             raise HTTPException(status_code=400, detail="approval_id is required")
-        approval = engine.reject_request(req.approval_id, reason=req.reason or "dashboard rejection")
+        from kompany.interfaces.api_guard import request_actor
+
+        approval = engine.reject_request(
+            req.approval_id, actor=request_actor(request), reason=req.reason or "dashboard rejection"
+        )
         if approval is None:
             raise HTTPException(status_code=404, detail="approval not found")
         result = {"approval": approval}
@@ -245,19 +269,42 @@ def _dashboard_session_value(token: str) -> str:
     return f"{issued_at}.{_dashboard_session_signature(token, issued_at)}"
 
 
+class SessionSecretUnavailable(RuntimeError):
+    """The server-side session secret cannot be read: no cookie is valid."""
+
+
+def _session_secret() -> str:
+    """The server-side session secret of the running engine; fails closed."""
+    try:
+        from kompany.interfaces import api
+
+        engine = api._engine
+        secret = engine.dashboard_session_secret() if engine is not None else ""
+    except Exception as exc:  # noqa: BLE001 — no secret: no valid cookie
+        raise SessionSecretUnavailable(str(exc)) from exc
+    if not secret:
+        raise SessionSecretUnavailable("no engine")
+    return secret
+
+
 def _dashboard_session_valid(token: str, session: str, ttl_seconds: int) -> bool:
     issued_at, separator, signature = session.partition(".")
     if not separator or not issued_at.isdigit():
         return False
     if int(issued_at) + max(0, ttl_seconds) < int(time.time()):
         return False
-    expected = _dashboard_session_signature(token, issued_at)
+    try:
+        expected = _dashboard_session_signature(token, issued_at)
+    except SessionSecretUnavailable:
+        return False
     return compare_digest(signature, expected)
 
 
 def _dashboard_session_signature(token: str, issued_at: str) -> str:
+    # Keyed by the token and a random secret kept on the server, so a cookie
+    # cannot be computed from the token alone and all of them can be ended.
     return hmac.new(
-        token.encode("utf-8"),
+        (token + ":" + _session_secret()).encode("utf-8"),
         f"kompany-dashboard-session:{issued_at}".encode("utf-8"),
         "sha256",
     ).hexdigest()

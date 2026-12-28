@@ -22,6 +22,14 @@ from kompany.interfaces.cli_parts.common import (  # noqa: F401
     _emit_json,
 )
 
+
+from kompany.interfaces.cli_parts.delegation import AS_HELP, WORDS_HELP, cli_actor  # noqa: E402
+
+def _cli_actor():
+    from kompany.core.approval_identity import CLI, Actor
+
+    return Actor(CLI)
+
 @app.command("runtime")
 def runtime(
     config: str = typer.Option(None, "--config", "-c"),
@@ -133,18 +141,34 @@ def set_tool_policy(
     allowed: bool = typer.Option(..., "--allowed/--denied"),
     requires_approval: bool = typer.Option(False, "--requires-approval"),
     reason: str = typer.Option("", "--reason"),
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Create or update a tool authorization policy."""
+    """Create or update a tool authorization policy.
+
+    Tightening needs nothing. Loosening (allowing a tool or dropping its
+    approval step) needs --as <role> --owner-words-file <file> here; it is
+    recorded as that role acting for the founder, unsigned, the founder is
+    notified, and `kompany tool-policy-undo` puts it back.
+    """
+    from kompany.core.approval_identity import ApprovalRefused
+
+    actor = cli_actor(as_role, owner_words_file)
     engine = _get_engine(config)
-    payload = engine.set_tool_policy(
-        agent_role,
-        tool_name,
-        allowed,
-        reason=reason,
-        requires_approval=requires_approval,
-    )
+    try:
+        payload = engine.set_tool_policy(
+            agent_role,
+            tool_name,
+            allowed,
+            reason=reason,
+            requires_approval=requires_approval,
+            actor=actor,
+        )
+    except (ApprovalRefused, ValueError) as exc:
+        console.print(f"[red]Policy not changed: {exc}[/red]")
+        raise typer.Exit(1) from exc
     if as_json:
         _emit_json(payload)
         return
@@ -153,6 +177,66 @@ def set_tool_policy(
         f"Requires approval: {payload.get('requires_approval', False)}",
         title="Tool Policy Updated",
     ))
+
+
+@app.command("dashboard-logout-everywhere")
+def dashboard_logout_everywhere(
+    as_role: str = typer.Option(None, "--as", help=AS_HELP),
+    owner_words_file: str = typer.Option(None, "--owner-words-file", help=WORDS_HELP),
+    config: str = typer.Option(None, "--config", "-c"),
+):
+    """End every dashboard login session (needs --as and the founder's words here)."""
+    from kompany.core.approval_identity import ApprovalRefused
+
+    actor = cli_actor(as_role, owner_words_file)
+    try:
+        _get_engine(config).end_all_dashboard_sessions(actor=actor)
+    except ApprovalRefused as exc:
+        console.print(f"[red]Refused: {exc}[/red]")
+        raise typer.Exit(1) from exc
+    console.print("All dashboard sessions ended. Log in again with the token.")
+
+
+@app.command("tool-policy-loosened")
+def tool_policy_loosened(
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """List tool policies loosened for the founder by a named role."""
+    rows = _get_engine(config).list_loosened_policies()
+    if as_json:
+        _emit_json(rows)
+        return
+    if not rows:
+        console.print("[dim]No loosened policies are open.[/dim]")
+        return
+    table = Table(title="Policies loosened for the founder")
+    for col in ("Role", "Tool", "By", "Before", "After", "At"):
+        table.add_column(col)
+    for r in rows:
+        table.add_row(r["agent_role"], r["tool_name"], f"{r['by']} (unsigned)",
+                      str(r["before"]), str(r["after"]), str(r["at"]))
+    console.print(table)
+
+
+@app.command("tool-policy-undo")
+def tool_policy_undo(
+    agent_role: str = typer.Argument(...),
+    tool_name: str = typer.Argument(...),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Put a policy loosened for the founder back to what it was."""
+    try:
+        payload = _get_engine(config).undo_policy_loosening(agent_role, tool_name, actor=_cli_actor())
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    if as_json:
+        _emit_json(payload)
+        return
+    console.print(Panel(f"{agent_role} -> {tool_name}: back to allowed={payload['allowed']}, "
+                        f"requires approval={payload.get('requires_approval', False)}", title="Tool Policy"))
 
 
 @app.command("authorize-tool")
@@ -319,7 +403,7 @@ def credential_set(
 ):
     """Set an encrypted credential value."""
     engine = _get_engine(config)
-    payload = engine.set_credential(name, value)
+    payload = engine.set_credential(name, value, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return
@@ -334,7 +418,7 @@ def credential_delete(
 ):
     """Delete an encrypted credential value."""
     engine = _get_engine(config)
-    payload = engine.delete_credential(name)
+    payload = engine.delete_credential(name, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return
@@ -352,7 +436,7 @@ def credential_rotate_key(
 ):
     """Re-encrypt credential vault entries with a new vault key."""
     engine = _get_engine(config)
-    payload = engine.rotate_credential_key(new_vault_key)
+    payload = engine.rotate_credential_key(new_vault_key, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return

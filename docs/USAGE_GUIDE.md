@@ -428,7 +428,7 @@ Pass any of them in `--json-inputs` to override the engine's value. A fresh comp
 kompany workflows run landing-page-launch --json-inputs '{"product": "Invoice reconciliation for Shopify stores, done by AI overnight"}'
 ```
 
-The last step (`ship_authorization`) is `autonomy_tier: approval`. The run stops there with `status: paused` and files a `workflow_step` card in your inbox carrying the launch packet, the CEO's prompt preview and the step's cost estimate. Approve the card (`kompany inbox` to see it, then `kompany approval approve <id>`; the web inbox; or `POST /approvals/{id}/approve`) and the run resumes at that step; reject it and the run stops with a `workflow.cancelled` audit row. The four steps before the gate are never re-run.
+The last step (`ship_authorization`) is `autonomy_tier: approval`. The run stops there with `status: paused` and files a `workflow_step` card in your inbox carrying the launch packet, the CEO's prompt preview and the step's cost estimate. Approve the card (`kompany inbox` to see it, then approve it in the web inbox; see [Who approves](#who-approves) for the command line and the API) and the run resumes at that step; reject it and the run stops with a `workflow.cancelled` audit row. The four steps before the gate are never re-run.
 
 ### Where the cost lands
 
@@ -501,7 +501,7 @@ Categories:
 - `refund` — Returned funds
 - `founder_advance` — Money the founder paid privately; the rows add up to what the company owes the founder. Not income
 
-An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP. Paying the founder back is not booked yet.
+An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP, the SDK or automatic approval. Paying the founder back is not booked yet.
 
 ---
 
@@ -583,6 +583,32 @@ Three kinds of cards land in the INBOX from harness execution:
 - **`project_envelope_topup` — the project's budget envelope is exhausted.** Tasks are parked (never refused) and one top-up card per project shows the suggested amount. Approving actually moves money: the envelope is funded from unallocated treasury and parked tasks run on the project's next execution. If the treasury can't cover it yet, the approval stands — it retries once funds free up. Rejecting parks the project with explicit next steps.
 - **`harness_budget_increase` — a session hit its per-task cap.** The run pauses (the session is saved) and the card shows the cap, the amount spent, and the proposed increase. Approving raises the task's cap for real — re-run the project and the session continues from where it stopped. The payload slots `approved_top_up_usd` / `approved_increase_usd` are honored ahead of the suggested amounts — the hook for founder-edited amounts in a future inbox UI.
 
+### Who approves
+
+Every approval records who really approved it. The card keeps the entrance in `resolved_by` and the pages show a readable label; nothing falls back to the founder.
+
+| Entrance | Approve a card | GO for a waiting session | Loosen a tool policy | Recorded as |
+|---|---|---|---|---|
+| Dashboard or desktop app, logged in (login cookie) | yes | yes | yes | `dashboard` |
+| Telegram, from a chat in `telegram_allowed_chat_ids` | no cards | yes | no | `telegram` |
+| Command line with `--as <role> --owner-words-file <file>` | yes | yes | yes | the role, "for the founder (verbal, unsigned)" |
+| Command line without them | no | no | no | refused |
+| REST with `Authorization: Bearer` or `?token=` | no | no | no | refused |
+| MCP (stdio, `/mcp/tool`, remote commands) and the Python SDK | no | no | no | refused |
+| Local browser, no dashboard token set | only `system_alert`, `glossary_review`, `directive_execution`, `delivery_approval`, `override`, `project_create` with budget 0 | no | no | `dashboard-local`, "approved locally without login" |
+
+Rejecting, tightening a policy and reading stay open to every entrance. On `POST /remote/command`, a `telegram` source is only what the caller claims (chat ids are not secrets); the audit row marks it with `source_verified: false`, while a `mobile` source is checked with the mobile token. The automatic approvers keep their own cards: the auto-approve policy approves only tool actions, the system resolves only system alerts. Refusals write an `approval.refused` audit row and leave the card as it was.
+
+The command line form is a record, not proof: `--as cfo --owner-words-file words.txt` stores the role and the founder's words with the card, marked as a verbal authorization that is not signed. The same holds for policy loosening (`kompany set-tool-policy ... --as ...`), which also notifies the founder; `kompany tool-policy-loosened` lists such loosenings and `kompany tool-policy-undo <role> <tool>` puts one back. GO for a waiting session from `kompany directive` works the same way. The check that refuses the approval's own words for a start or release catches only an exact repeat of those words; it is a record, not a security boundary.
+
+Without a dashboard token there is no login. A browser on the same machine (loopback address, no forwarding headers, Host `127.0.0.1`, `localhost` or `[::1]`, Origin equal to the engine's own address or the desktop app) may approve only the card types above; any other card says why it waits and how to set up a login: create a token of at least 32 characters, put `web_dashboard_token: <token>` in `config.yaml` in the engine's data folder (readable only by your user), or run `kompany credential-set web_dashboard_token` for that data folder (it asks for the value without showing it); restart the engine or the app; log in once with the token. Where the token is read from, strongest first: the `WEB_DASHBOARD_TOKEN` environment variable, then the vault, then `web_dashboard_token` in `config.yaml`. The engine, the start check, `kompany-mcp` and `kompany-mcp-http` all use this order. When `config.yaml` holds a different token than the one in use, the start says which source counts and that the file entry is ignored and should be removed; it also warns when `config.yaml` holds the token and other users can read it (`chmod 600`). Executing an approved packet, releasing a delivery, GO for a waiting session and loosening a policy need the login too. Once an engine has had a token, losing it does not turn local approval back on. Direct directives and project execution start work without an approval card, with or without a login.
+
+Starting an approved packet and releasing a delivery are separate steps after the approval. Only the dashboard login (the "Start packet" and "Release delivery" buttons in Needs You) or the command line with `--as <role> --owner-words-file <file>` may do them; the words must name the card, and words given for the approval do not count. Token callers, the SDK, MCP, Telegram and a local browser without login are refused. `kompany approval show <id>` and the board say what happened to the run: started and no result yet, finished, failed, unknown, or started or executed before the upgrade. A run that has no result keeps its claim: look at the project before starting new work, and never start the same approval a second time.
+
+The login cookie is signed with the token and a random secret kept on the server. "Log out everywhere" (Settings, with the dashboard login; or `kompany dashboard-logout-everywhere --as <role> --owner-words-file <file>`) replaces the secret and ends every session. After restoring an old backup, log out everywhere again: the backup brings back the old secret and with it the sessions that were ended.
+
+An approved decision packet runs once: a second execution, also at the same moment, is refused, and a run that failed or stopped keeps its claim, so a new card is needed. A delivery is released once. `kompany approval executed` (stop the engine first) lists, read-only and from one snapshot, the packets already executed and the deliveries already released (from the card, the audit log and the project plan); run it before going back to an older version, which does not know this claim, and do not execute those again there.
+
 ### If the CLI Is Missing
 
 If the CLI for your chosen source isn't on PATH (say you picked the Claude subscription but `claude` isn't installed), nothing crashes: the engine records a `harness_vehicle_missing` health event with an install hint, and tasks fall back to the legacy single-shot, text-only mode until you install the CLI or switch the source in Settings.
@@ -605,7 +631,8 @@ kompany tools propose email.send \
   --json-inputs '{"to": "lead@example.com", "subject": "Hi", "body": "Hello"}' \
   --summary "Outreach to lead" --reason "follow up on signup"
 kompany inbox                       # the card appears here
-kompany approve <approval-id>       # executes the send for real
+# approve the card in the dashboard: that executes the send for real
+# (from the command line: kompany approve <approval-id> --as <role> --owner-words-file <file>)
 ```
 
 Same operations everywhere: REST `GET /tools` + `POST /tools/propose`, MCP `kompany_tools_list` / `kompany_tools_propose`, SDK `k.tools_list()` / `k.tools_propose(...)`.
@@ -852,7 +879,7 @@ kompany serve --host 0.0.0.0 --port 8000
 
 Then open `http://<your-machine's-LAN-IP>:8000/ui/` on the phone (find the IP with `ipconfig getifaddr en0` on macOS).
 
-**Authentication is required off-loopback.** Set `WEB_DASHBOARD_TOKEN` (env) or `web_dashboard_token` in `config.yaml` first — the server **refuses to bind** a non-loopback address without it (override only on purpose with `KOMPANY_ALLOW_OPEN_BIND=1`, e.g. behind an authenticating reverse proxy). With a token configured, **every** route (approvals, directives, credentials, tools, SSE) requires it: open `http://<ip>:8000/dashboard/login` once on the phone to get a session cookie (30 days by default, `DASHBOARD_SESSION_TTL_SECONDS`), or send `Authorization: Bearer <token>` from scripts. The desktop app in remote mode stores the token (Settings → Desktop Connection) and signs in by itself through `GET /dashboard/session?token=…&next=…`, which sets the cookie and redirects without the token. Cross-site browser requests are refused regardless (origin check). Host allowlist against DNS rebinding: when you bind a concrete address (`--host 192.168.1.20`) only that Host is accepted automatically; for a wildcard bind (`0.0.0.0`) or a reverse proxy set `KOMPANY_ALLOWED_HOSTS=<host,...>` to the names clients use. Still prefer a trusted network or the overlay-network path below; never port-forward the API to the internet without TLS in front.
+**Authentication is required off-loopback.** Set `WEB_DASHBOARD_TOKEN` (env) or `web_dashboard_token` in `config.yaml` first — the server **refuses to bind** a non-loopback address without it (override only on purpose with `KOMPANY_ALLOW_OPEN_BIND=1`, e.g. behind an authenticating reverse proxy). With a token configured, **every** route (approvals, directives, credentials, tools, SSE) requires it: open `http://<ip>:8000/dashboard/login` once on the phone to get a session cookie (30 days by default, `DASHBOARD_SESSION_TTL_SECONDS`), or send `Authorization: Bearer <token>` from scripts. The desktop app in remote mode stores the token (Settings → Desktop Connection) and signs in by itself through `GET /dashboard/session?token=…&next=…`, which sets the cookie and redirects without the token. Cross-site browser requests are refused regardless (origin check). Host allowlist against DNS rebinding: when you bind a concrete address (`--host 192.168.1.20`) only that Host is accepted automatically; for a wildcard bind (`0.0.0.0`) or a reverse proxy set `KOMPANY_ALLOWED_HOSTS=<host,...>` to the names clients use (exact names, any case, port ignored; wildcards, leading dots or empty entries stop the server from starting). **Behind any proxy, set a dashboard token**: the engine cannot tell what a proxy forwards. Without a token the server refuses to start when `KOMPANY_ALLOWED_HOSTS` names another host, unless `KOMPANY_ALLOW_OPEN_BIND=1` says that the proxy itself checks who calls; without a token, pages answer only on `127.0.0.1`, `localhost`, `[::1]` and the listed names. Still prefer a trusted network or the overlay-network path below; never port-forward the API to the internet without TLS in front.
 
 ### Remote (away from home): use a private overlay network
 

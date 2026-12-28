@@ -21,6 +21,7 @@ from kompany.plugins.contract import (
     Tool,
 )
 from kompany.state.models import Project, ProjectType, Task, TaskStatus
+from kompany.core.approval_identity import Actor
 
 ROLE = "social_growth"
 TOOL = "social.engage"
@@ -109,7 +110,7 @@ def engine(monkeypatch, tmp_path):
     eng = KompanyEngine()
     eng.settings.data_dir = tmp_path
     eng.settings.allow_envelope_overdraw = True
-    eng.set_tool_policy(ROLE, TOOL, allowed=True, requires_approval=False)
+    eng.set_tool_policy(ROLE, TOOL, allowed=True, requires_approval=False, actor=Actor("dashboard"))
     return eng
 
 

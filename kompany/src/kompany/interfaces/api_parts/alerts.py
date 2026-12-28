@@ -34,7 +34,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from kompany.state.models import APPROVAL_SEVERITIES, ApprovalRequest
@@ -106,11 +106,14 @@ def file_alert(req: AlertRequest) -> dict[str, Any]:
         # the latest failure rather than the first one. Stays pending.
         engine.db.execute(
             """UPDATE approval_requests
-               SET summary = ?, payload = ?, severity = ?, created_at = ?
+               SET summary = ?,
+                   payload = json_set(COALESCE(payload, '{}'), '$.source', ?, '$.message', ?),
+                   severity = ?, created_at = ?
                WHERE id = ?""",
             (
                 req.title,
-                json.dumps({"source": req.source, "message": req.message}),
+                req.source,
+                req.message,
                 req.severity,
                 now_iso,
                 existing.id,
@@ -138,13 +141,21 @@ def file_alert(req: AlertRequest) -> dict[str, Any]:
 
 
 @router.post("/alerts/{source}/resolve")
-def resolve_alert(source: str) -> dict[str, Any]:
+def resolve_alert(source: str, request: Request) -> dict[str, Any]:
     """Mark a pending system alert for ``source`` as resolved (acknowledged)."""
     engine = get_engine()
     existing = _find_pending_alert(engine, source)
     if existing is None:
         return {"status": "no_pending", "source": source}
-    result = engine.approve_request(existing.id, approved_by="system")
+    from kompany.core.approval_identity import SYSTEM, Actor
+    from kompany.interfaces.api_guard import request_actor
+
+    # The system resolves its own alerts; the audit row also names the HTTP
+    # caller that asked for it.
+    result = engine.approve_request(
+        existing.id, actor=Actor(SYSTEM),
+        audit_context={"initiated_by": request_actor(request).record()},
+    )
     if result is None:
         return {"status": "no_pending", "source": source}
     return {"id": existing.id, "status": "resolved", "source": source}

@@ -327,16 +327,16 @@ def proxy_tool_call(
 
 
 def _proxy_token() -> str:
-    """Bearer token for the sidecar bridge: ``KOMPANY_REMOTE_TOKEN`` /
-    ``WEB_DASHBOARD_TOKEN`` env, else the configured ``web_dashboard_token``."""
-    for name in ("KOMPANY_REMOTE_TOKEN", "WEB_DASHBOARD_TOKEN"):
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
+    """Bearer token for the engine: ``KOMPANY_REMOTE_TOKEN`` (a remote engine's
+    token) if set, else the dashboard token found the same way the engine finds
+    it: config.yaml, ``WEB_DASHBOARD_TOKEN``, then the vault."""
+    value = os.environ.get("KOMPANY_REMOTE_TOKEN", "").strip()
+    if value:
+        return value
     try:
-        from kompany.config.settings import KompanySettings
+        from kompany.core.effective_settings import load_effective_settings
 
-        return str(KompanySettings.load(None).web_dashboard_token or "")
+        return str(load_effective_settings(None).web_dashboard_token or "")
     except Exception:  # noqa: BLE001 — no settings yet: send no token
         return ""
 

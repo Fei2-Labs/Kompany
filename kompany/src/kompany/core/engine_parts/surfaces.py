@@ -64,11 +64,11 @@ class FounderSurfacesMixin:
     # ----- Anima persona surface (06-12-anima-persona PRD D5)
     # Thin wrappers — logic lives in ``core/anima.py``.
 
-    def anima_state(self) -> dict:
+    def anima_state(self, persist: bool = True) -> dict:
         """Current persona state (valence, energy, tone, last_diary_date)."""
         from kompany.core import anima
 
-        return anima.anima_state_op(self)
+        return anima.anima_state_op(self, persist=persist)
 
     def anima_diary_list(self, limit: int = 30) -> list[dict]:
         """Most recent diary entries, newest first."""
@@ -129,8 +129,22 @@ class FounderSurfacesMixin:
     def list_credentials(self) -> list[dict]:
         return [entry.model_dump(mode="json") for entry in self.credentials.list()]
 
-    def set_credential(self, name: str, value: str) -> dict:
+    def _check_protected_setting(self, name: str, actor, verb: str) -> None:
+        """Login, chat and vault settings need an allowed, explicit actor."""
+        from kompany.core.approval_identity import PROTECTED_CREDENTIALS, PROTECTED_SETTING, require_actor
+
+        if name not in PROTECTED_CREDENTIALS:
+            return
+        self.check_authority(
+            require_actor(actor), PROTECTED_SETTING, detail={"setting": name, "change": verb}
+        )
+
+    def set_credential(self, name: str, value: str, *, actor=None) -> dict:
+        """Store a credential. Login and chat settings need an allowed ``actor``."""
+        self._check_protected_setting(name, actor, "set")
         entry = self.credentials.set(name, value)
+        if name == "web_dashboard_token" and value:
+            self.remember_dashboard_token()
         # Always apply live — this is an explicit, user-initiated write
         # (API/CLI/UI), so it must take effect immediately even when the
         # field was already populated from an env var or config.yaml at
@@ -153,7 +167,9 @@ class FounderSurfacesMixin:
         )
         return entry.model_dump(mode="json")
 
-    def delete_credential(self, name: str) -> dict:
+    def delete_credential(self, name: str, *, actor=None) -> dict:
+        """Delete a credential. Login and chat settings need an allowed ``actor``."""
+        self._check_protected_setting(name, actor, "delete")
         result = self.credentials.delete(name)
         self.audit.record(
             "credential_vault.deleted",
@@ -162,7 +178,11 @@ class FounderSurfacesMixin:
         )
         return result
 
-    def rotate_credential_key(self, new_vault_key: str) -> dict:
+    def rotate_credential_key(self, new_vault_key: str, *, actor) -> dict:
+        """Re-encrypt the vault under a new key (needs an allowed ``actor``)."""
+        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+
+        self.check_authority(require_actor(actor), PROTECTED_SETTING, detail={"setting": "vault_key", "change": "rotate"})
         result = self.credentials.rotate_key(new_vault_key)
         self.settings.vault_key = new_vault_key
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
@@ -197,20 +217,155 @@ class FounderSurfacesMixin:
         allowed: bool,
         reason: str = "",
         requires_approval: bool = False,
+        *,
+        actor,
     ) -> dict:
-        """Create or update a tool authorization policy."""
-        policy = self.tool_authorization.set(
-            agent_role=agent_role,
-            tool_name=tool_name,
-            allowed=allowed,
-            reason=reason,
-            requires_approval=requires_approval,
+        """Create or update a tool authorization policy.
+
+        Tightening is open to every entrance. Loosening (allowing a tool, or
+        dropping its approval step) goes through the engine's approval check.
+        """
+        from kompany.core.approval_identity import POLICY_LOOSEN, require_actor
+
+        actor = require_actor(actor)
+        refused: str | None = None
+        # Reading the policy, judging the change and writing it (with its
+        # audit row) is one transaction, so the judgement always matches the
+        # policy that is actually replaced, also across processes.
+        with self.db.write_transaction():
+            current = self.tool_authorization.get(agent_role, tool_name)
+            loosens = bool(allowed) and (
+                current is None
+                or not current.allowed
+                or (current.requires_approval and not requires_approval)
+            )
+            before = (
+                {"allowed": current.allowed, "requires_approval": current.requires_approval}
+                if current is not None else None
+            )
+            after = {"allowed": bool(allowed), "requires_approval": bool(requires_approval)}
+            if loosens:
+                for part in (agent_role, tool_name):
+                    if not str(part or "").strip() or any(c in str(part) for c in "*?[]"):
+                        raise ValueError("loosen one role and one tool at a time; wildcards are not accepted")
+                refused = self.authority_reason(actor, POLICY_LOOSEN)
+            if refused is None:
+                policy = self.tool_authorization.set(
+                    agent_role=agent_role,
+                    tool_name=tool_name,
+                    allowed=allowed,
+                    reason=reason,
+                    requires_approval=requires_approval,
+                )
+                payload = policy.model_dump(mode="json")
+                self.audit.record(
+                    "tool_authorization.policy_updated",
+                    f"Tool policy updated for {agent_role}:{tool_name}",
+                    detail={**payload, "actor": actor.record(), "loosened": loosens,
+                            "before": before, "after": after},
+                    agent_role=agent_role,
+                )
+        if refused is not None:
+            self.refuse(
+                actor, POLICY_LOOSEN, refused,
+                detail={"agent_role": agent_role, "tool_name": tool_name, "before": before, "after": after},
+            )
+        if loosens and actor.delegated:
+            self._notify_delegated_loosening(agent_role, tool_name, actor, before, after)
+        return payload
+
+    def _notify_delegated_loosening(self, agent_role, tool_name, actor, before, after) -> None:
+        """Tell the founder: a Needs You card, and Telegram when configured."""
+        from kompany.state.models import ApprovalRequest
+
+        summary = (
+            f"Tool policy loosened for the founder by {actor.delegate}: "
+            f"{agent_role} / {tool_name} (verbal, unsigned)"
         )
-        payload = policy.model_dump(mode="json")
+        self.approvals.create(ApprovalRequest(
+            action_type="system_alert",
+            summary=summary,
+            payload={
+                "source": f"policy-loosened:{agent_role}:{tool_name}",
+                "message": "Undo with `kompany tool-policy-undo "
+                           f"{agent_role} {tool_name}` or POST /tools/policies/undo-loosening.",
+                "agent_role": agent_role,
+                "tool_name": tool_name,
+                "before": before,
+                "after": after,
+                "by": actor.delegate,
+                "owner_words": actor.owner_words,
+            },
+            requested_by="system",
+            severity="high",
+        ))
+        try:
+            self.dispatch_notifications(
+                [{"kind": "policy_loosened", "summary": summary, "severity": "high"}],
+                adapter="auto",
+            )
+        except Exception:  # noqa: BLE001 — the card above is the durable notice
+            pass
+
+    def list_loosened_policies(self) -> list[dict]:
+        """Policies whose latest change was a loosening done for the founder."""
+        latest: dict[tuple[str, str], dict] = {}
+        rows = self.db.execute(
+            "SELECT detail, timestamp FROM audit_log WHERE event_type = 'tool_authorization.policy_updated' "
+            "ORDER BY id DESC"
+        ).fetchall()
+        import json as _json
+
+        for row in rows:
+            try:
+                detail = _json.loads(row["detail"]) if isinstance(row["detail"], str) else (row["detail"] or {})
+            except ValueError:
+                continue
+            key = (str(detail.get("agent_role")), str(detail.get("tool_name")))
+            if key in latest:
+                continue
+            latest[key] = {**detail, "at": row["timestamp"]}
+        out = []
+        for (role, tool), detail in latest.items():
+            who = detail.get("actor") or {}
+            if detail.get("loosened") and who.get("on_behalf_of"):
+                out.append({
+                    "agent_role": role,
+                    "tool_name": tool,
+                    "by": who.get("by"),
+                    "on_behalf_of": who.get("on_behalf_of"),
+                    "signed": who.get("signed", False),
+                    "owner_words": who.get("owner_words"),
+                    "before": detail.get("before"),
+                    "after": detail.get("after"),
+                    "at": detail.get("at"),
+                })
+        return sorted(out, key=lambda r: r["at"] or "", reverse=True)
+
+    def undo_policy_loosening(self, agent_role: str, tool_name: str, *, actor) -> dict:
+        """Put a policy back to what it was before a loosening done for the founder.
+
+        Undoing only tightens, so every entrance may do it.
+        """
+        match = next(
+            (r for r in self.list_loosened_policies()
+             if r["agent_role"] == agent_role and r["tool_name"] == tool_name),
+            None,
+        )
+        if match is None:
+            raise ValueError(f"No loosening done for the founder is open for {agent_role}/{tool_name}")
+        before = match.get("before") or {"allowed": False, "requires_approval": True}
+        payload = self.set_tool_policy(
+            agent_role, tool_name, bool(before["allowed"]),
+            reason="undo loosening done for the founder",
+            requires_approval=bool(before["requires_approval"]),
+            actor=actor,
+        )
         self.audit.record(
-            "tool_authorization.policy_updated",
-            f"Tool policy updated for {agent_role}:{tool_name}",
-            detail=payload,
+            "tool_authorization.loosening_undone",
+            f"Undid loosening of {agent_role}:{tool_name}",
+            detail={"agent_role": agent_role, "tool_name": tool_name, "restored": before,
+                    "undone_by": actor.record()},
             agent_role=agent_role,
         )
         return payload
@@ -552,8 +707,10 @@ class FounderSurfacesMixin:
             not manual_approval_only
             and self._auto_approve_eligible(tool, payload, requested_by)
         ):
+            from kompany.core.approval_identity import AUTO_APPROVE_POLICY, Actor
+
             auto = self.approve_request(
-                request.id, approved_by="auto_approve_policy"
+                request.id, actor=Actor(AUTO_APPROVE_POLICY)
             )
             if auto is not None:
                 return auto

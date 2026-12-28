@@ -189,6 +189,7 @@ class DirectiveProcessingMixin:
         raw_input: str,
         session_id: str | None = None,
         context: DirectiveContext | None = None,
+        actor=None,
     ) -> DirectiveResult:
         """Main entry point. Takes natural language, returns result.
 
@@ -205,10 +206,12 @@ class DirectiveProcessingMixin:
         fresh session is opened for them. When provided, the message continues
         that session (a clarify reply); a closed session yields an error
         result. ``context`` carries transport-neutral company, project, channel,
-        sender, and active-agent identity.
+        sender, and active-agent identity. ``actor`` is the entrance that sent
+        the message; it only matters for a GO reply to a waiting session,
+        which :meth:`channel_go` refuses without an allowed actor.
         """
         with run_scope() as run_id:
-            result = self._process_directive_inner(raw_input, session_id, context)
+            result = self._process_directive_inner(raw_input, session_id, context, actor)
             # Stamp the run id onto the result so callers can scope per-run
             # SSE events (llm.spend / agent.activity both carry run_id) and
             # reconcile per-run cost. Done here — inside the scope — so even
@@ -317,6 +320,7 @@ class DirectiveProcessingMixin:
         raw_input: str,
         session_id: str | None = None,
         context: DirectiveContext | None = None,
+        actor=None,
     ) -> DirectiveResult:
         directive = Directive(raw_input=raw_input)
 
@@ -472,7 +476,9 @@ class DirectiveProcessingMixin:
         ):
             reply = raw_input.strip().lower()
             if reply in {"go", "g", "yes", "y"}:
-                return self.channel_go(session_id)
+                # ``actor`` says which entrance sent the reply; channel_go
+                # refuses when it is missing or may not continue the session.
+                return self.channel_go(session_id, actor=actor)
             if reply in {"abandon", "a", "no", "n"}:
                 return self.channel_abandon(session_id)
 

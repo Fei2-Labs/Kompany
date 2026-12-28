@@ -525,8 +525,12 @@ class EngineOpsMixin:
                               detail={"agent_role": agent_role, "name": name, "scope": scope})
         return row
 
-    def doctor(self) -> dict:
-        """Health tree: what is broken and how to fix it. Read-only, no LLM."""
+    def doctor(self, persist: bool = True) -> dict:
+        """Health tree: what is broken and how to fix it. No LLM.
+
+        ``persist=True`` (the local command) also saves the report and keeps
+        the doctor health event in step; ``persist=False`` writes nothing.
+        """
         from kompany.core.doctor import run_doctor
 
-        return run_doctor(self)
+        return run_doctor(self, persist=persist)

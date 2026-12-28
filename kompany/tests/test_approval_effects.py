@@ -30,13 +30,20 @@ from kompany.state.models import (
     TaskStatus,
 )
 from kompany.state.projects import Projects
+from kompany.core.approval_identity import Actor
 
 
 class FakeEngine:
     """Real stores, scripted treasury — mirrors ``engine.fund_project``
     semantics (ValueError on insufficient unallocated treasury)."""
 
+    check_authority = KompanyEngine.check_authority
+    authority_reason = KompanyEngine.authority_reason
+    refuse = KompanyEngine.refuse
+    _local_mode_refusal = KompanyEngine._local_mode_refusal
+
     def __init__(self, tmp_path, free_treasury=100.0):
+        self.settings = None
         self.db = Database(tmp_path)
         self.projects = Projects(self.db)
         self.approvals = ApprovalRequests(self.db)
@@ -126,7 +133,7 @@ def test_approve_topup_funds_project(tmp_path):
     task = _make_task(engine, project)
     request = _topup_request(engine, project, task, amount=0.5)
 
-    payload = KompanyEngine.approve_request(engine, request.id)
+    payload = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
 
     assert payload["effect"]["status"] == "funded"
     assert engine.fund_calls == [(project.id, 0.5)]
@@ -147,8 +154,8 @@ def test_approve_topup_is_idempotent_on_replay(tmp_path):
     task = _make_task(engine, project)
     request = _topup_request(engine, project, task, amount=0.5)
 
-    KompanyEngine.approve_request(engine, request.id)
-    replay = KompanyEngine.approve_request(engine, request.id)
+    KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
+    replay = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
 
     assert replay["effect"]["status"] == "already_applied"
     assert engine.fund_calls == [(project.id, 0.5)]  # exactly once
@@ -161,7 +168,7 @@ def test_approve_topup_insufficient_treasury_comments_no_booking(tmp_path):
     task = _make_task(engine, project)
     request = _topup_request(engine, project, task, amount=0.5)
 
-    payload = KompanyEngine.approve_request(engine, request.id)
+    payload = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
 
     assert payload["effect"]["status"] == "insufficient_treasury"
     assert engine.fund_calls == []  # nothing booked
@@ -176,7 +183,7 @@ def test_approve_topup_insufficient_treasury_comments_no_booking(tmp_path):
     # NOT stamped → a later replay retries once treasury recovers.
     assert "effect_applied" not in (engine.approvals.get(request.id).payload)
     engine.free_treasury = 10.0
-    retry = KompanyEngine.approve_request(engine, request.id)
+    retry = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
     assert retry["effect"]["status"] == "funded"
     assert engine.fund_calls == [(project.id, 0.5)]
 
@@ -197,7 +204,7 @@ def test_approve_budget_increase_raises_task_cap(tmp_path):
     )
     request = _increase_request(engine, project, task, increase=0.5)
 
-    payload = KompanyEngine.approve_request(engine, request.id)
+    payload = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
 
     assert payload["effect"]["status"] == "cap_raised"
     row = engine.projects.get_task(task.id)
@@ -209,7 +216,7 @@ def test_approve_budget_increase_raises_task_cap(tmp_path):
     events = [e["event_type"] for e in engine.audit.recent(limit=10)]
     assert "approval_effect.budget_cap_raised" in events
     # Replay does not raise the cap twice.
-    replay = KompanyEngine.approve_request(engine, request.id)
+    replay = KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
     assert replay["effect"]["status"] == "already_applied"
     assert engine.projects.get_task(task.id).budget_cap_usd == pytest.approx(1.0)
 
@@ -229,7 +236,7 @@ def test_reject_blocks_the_task_with_next_step(tmp_path):
     request = _increase_request(engine, project, task)
 
     payload = KompanyEngine.reject_request(
-        engine, request.id, reason="too expensive"
+        engine, request.id, reason="too expensive", actor=Actor("dashboard")
     )
 
     assert payload["effect"]["status"] == "declined"
@@ -250,7 +257,7 @@ def test_reject_topup_mentions_rescope_or_abandon(tmp_path):
     engine.projects.update_task_status(task.id, TaskStatus.PENDING)
     request = _topup_request(engine, project, task)
 
-    payload = KompanyEngine.reject_request(engine, request.id)
+    payload = KompanyEngine.reject_request(engine, request.id, actor=Actor("dashboard"))
 
     action = payload["effect"]["founder_action"]
     assert "re-scope" in action.lower() and "abandon" in action.lower()
@@ -309,7 +316,7 @@ def test_approve_budget_increase_without_stored_cap_raises_from_default(tmp_path
     request = _increase_request(engine, project, task, increase=DEFAULT_BUDGET_CAP_USD)
     engine.approvals.update_payload(request.id, {"cap_usd": DEFAULT_BUDGET_CAP_USD})
 
-    KompanyEngine.approve_request(engine, request.id)
+    KompanyEngine.approve_request(engine, request.id, actor=Actor("dashboard"))
 
     row = engine.projects.get_task(task.id)
     assert row.budget_cap_usd == pytest.approx(2 * DEFAULT_BUDGET_CAP_USD)

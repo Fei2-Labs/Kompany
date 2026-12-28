@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +73,7 @@ def test_approve_writes_recommended_as_agreed(engine: Any) -> None:
     out = engine.run_target_feasibility_review(skip_llm=True)
     approval_id = out["id"]
     rec_rev = out["payload"]["recommended_targets"]["revenue_target"]
-    engine.approve_request(approval_id, approved_by="master")
+    engine.approve_request(approval_id, actor=Actor("dashboard"))
     bundle = engine.get_targets_bundle()
     assert bundle.agreed is not None
     assert bundle.agreed.source == "agreed"
@@ -88,7 +89,7 @@ def test_reject_writes_original_as_agreed(engine: Any) -> None:
     out = engine.run_target_feasibility_review(skip_llm=True)
     approval_id = out["id"]
     original_rev = out["payload"]["original_targets"]["revenue_target"]
-    engine.reject_request(approval_id, rejected_by="master")
+    engine.reject_request(approval_id, actor=Actor("dashboard"))
     bundle = engine.get_targets_bundle()
     assert bundle.agreed is not None
     assert bundle.agreed.revenue_target == original_rev
@@ -138,7 +139,7 @@ def test_finalize_audit_event_on_approve(engine: Any) -> None:
     """``company.targets_agreed`` lands when the founder approves."""
     engine.apply_template("saas-startup")
     out = engine.run_target_feasibility_review(skip_llm=True)
-    engine.approve_request(out["id"], approved_by="master")
+    engine.approve_request(out["id"], actor=Actor("dashboard"))
     rows = engine.db.execute(
         "SELECT detail FROM audit_log "
         "WHERE event_type = 'company.targets_agreed'"

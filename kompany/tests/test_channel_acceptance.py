@@ -404,7 +404,13 @@ def test_rest_gated_session_restores_after_restart_then_go(tmp_path, monkeypatch
     )])
     _trivial_dispatch(engine)
     monkeypatch.setattr("kompany.interfaces.api._engine", engine)
+    # The founder is logged in to the dashboard: GO needs the login cookie.
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
+
+    token = "example-dashboard-token-0123456789abcdef"
+    engine.settings.web_dashboard_token = token
     client = TestClient(app)
+    client.cookies.set("kompany_dashboard_session", _dashboard_session_value(token))
 
     gated = client.post("/channel/send", json={"text": "launch campaign"}).json()
     assert gated["status"] == "gated"
@@ -423,6 +429,7 @@ def test_rest_gated_session_restores_after_restart_then_go(tmp_path, monkeypatch
     restarted = _build_engine(tmp_path, monkeypatch, initialize=False)
     assert not getattr(restarted, "_gated_directives", {})
     _trivial_dispatch(restarted)
+    restarted.settings.web_dashboard_token = token
     monkeypatch.setattr("kompany.interfaces.api._engine", restarted)
 
     # REST restore path: the full thread comes back after the restart.

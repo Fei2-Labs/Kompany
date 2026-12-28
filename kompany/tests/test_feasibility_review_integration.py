@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from kompany.core.debate_models import Claim, ClaimList, Source, SourceType
+from kompany.core.approval_identity import Actor
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +140,7 @@ def test_full_review_revise_iteration_then_approve(engine: Any) -> None:
     assert r4["ceo_claims"] != r3["ceo_claims"]
 
     # 4. Approve the latest round → agreed targets land.
-    out = engine.approve_request(current["id"], approved_by="master")
+    out = engine.approve_request(current["id"], actor=Actor("dashboard"))
     assert out is not None
     bundle = engine.get_targets_bundle()
     assert bundle.agreed is not None

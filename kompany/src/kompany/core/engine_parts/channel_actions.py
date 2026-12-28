@@ -144,8 +144,48 @@ class ChannelActionsMixin:
         finally:
             self.agent_status.set("ceo", "idle")
 
-    def channel_go(self, session_id: str) -> DirectiveResult:
+    def _refuse_go(self, session_id: str, actor, reason: str) -> DirectiveResult:
+        """A refused GO: audit row, session untouched, clear message."""
+        detail = {"action": "session_go", "session_id": session_id, "reason": reason}
+        detail.update(actor.record() if actor is not None else {"entrance": None})
+        self.audit.record(
+            "approval.refused",
+            f"Refused GO for session {session_id}",
+            detail=detail,
+        )
+        return DirectiveResult(
+            directive=Directive(raw_input="GO"),
+            status="refused",
+            message=f"GO refused: {reason}. Continue the session from the dashboard.",
+            session_id=session_id,
+            agents_used=[],
+            total_ai_cost=0.0,
+        )
+
+    def _authorize_go(self, session_id: str, actor) -> DirectiveResult | None:
+        """``None`` when ``actor`` may continue the session; else the refusal."""
+        from kompany.core.approval_identity import SESSION_GO, Actor, refusal
+
+        if not isinstance(actor, Actor):
+            return self._refuse_go(session_id, None, "no identity was given")
+        reason = refusal(actor, SESSION_GO, settings=self.settings)
+        if reason is not None:
+            return self._refuse_go(session_id, actor, reason)
+        return None
+
+    def _record_go(self, session_id: str, actor, held_text: str) -> None:
+        self.audit.record(
+            "channel.go",
+            f"GO for session {session_id}",
+            detail={"session_id": session_id, "held_directive": held_text[:200], **actor.record()},
+        )
+
+    def channel_go(self, session_id: str, *, actor) -> DirectiveResult:
         """Execute a gated or proposed session's held directive on founder GO.
+
+        ``actor`` is required (it may be ``None`` only to be refused): every
+        entrance and every spelling of GO arrives here, and the engine's
+        approval check decides. A refused GO leaves the session waiting.
 
         GATED: replays the persisted classification snapshot — no re-classify.
         PROPOSED: re-classifies the stashed proposal directive text (1 LLM
@@ -160,6 +200,10 @@ class ChannelActionsMixin:
                 return self._channel_action_error(
                     session_id, f"Unknown channel session {session_id!r}."
                 )
+            if session.state in (SessionStatus.GATED, SessionStatus.PROPOSED):
+                refused = self._authorize_go(session_id, actor)
+                if refused is not None:
+                    return refused
             rt = self.get_runtime_state()
             if rt["state"] == "suspended":
                 from kompany.state.export_bundle import HANDOFF_GUIDANCE
@@ -177,6 +221,7 @@ class ChannelActionsMixin:
                         session_id,
                         "No held proposal for this session; cannot GO.",
                     )
+                self._record_go(session_id, actor, proposal_text)
                 return self._dispatch_proposed(session_id, proposal_text)
             if session.state != SessionStatus.GATED:
                 return self._channel_action_error(
@@ -191,6 +236,7 @@ class ChannelActionsMixin:
                     "No held directive for this gated session; cannot GO.",
                 )
             raw_input, classification = stashed
+            self._record_go(session_id, actor, raw_input)
             return self._dispatch_gated(session_id, raw_input, classification)
 
     def _dispatch_gated(

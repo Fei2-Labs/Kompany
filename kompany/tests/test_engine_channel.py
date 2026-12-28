@@ -14,6 +14,7 @@ import pytest
 from kompany.agents.ceo import DirectiveClassification
 from kompany.channels.context import DirectiveContext
 from kompany.core.engine import KompanyEngine
+from kompany.core.approval_identity import Actor
 from kompany.state.models import Project, ProjectStatus, ProjectType, SessionStatus
 from kompany.state.targets import CompanyTargets
 
@@ -1296,7 +1297,7 @@ def test_go_dispatches_without_reclassify(engine):
     assert gated.status == "gated"
     assert fake.classify_calls == 1
 
-    result = engine.channel_go(gated.session_id)
+    result = engine.channel_go(gated.session_id, actor=Actor("dashboard"))
 
     assert result.status == "completed"
     assert result.session_id == gated.session_id
@@ -1316,7 +1317,7 @@ def test_go_on_non_gated_session_errors(engine):
     session = engine.channel.create_session()
     engine.channel.update_session_state(session.id, SessionStatus.ANSWERED)
 
-    result = engine.channel_go(session.id)
+    result = engine.channel_go(session.id, actor=Actor("dashboard"))
 
     assert result.status == "failed"
     assert result.session_id == session.id
@@ -1325,7 +1326,7 @@ def test_go_on_non_gated_session_errors(engine):
 
 
 def test_go_on_unknown_session_errors(engine):
-    result = engine.channel_go("nope")
+    result = engine.channel_go("nope", actor=Actor("dashboard"))
     assert result.status == "failed"
 
 
@@ -1350,7 +1351,7 @@ def test_abandon_from_gated(engine):
     kinds = [t.kind for t in engine.channel.session_turns(gated.session_id)]
     assert kinds == ["message", "preview", "final"]
     # A subsequent GO on the abandoned session must fail (no replay).
-    after = engine.channel_go(gated.session_id)
+    after = engine.channel_go(gated.session_id, actor=Actor("dashboard"))
     assert after.status == "failed"
 
 
@@ -1434,7 +1435,7 @@ def test_go_survives_engine_restart(tmp_path, monkeypatch):
     # if GO tried to classify this would raise — proving no re-classify.
     _trivial_operational(restarted)
 
-    result = restarted.channel_go(session_id)
+    result = restarted.channel_go(session_id, actor=Actor("dashboard"))
 
     assert result.status == "completed"
     assert result.session_id == session_id
@@ -1469,7 +1470,7 @@ def test_abandon_after_restart_clears_persisted_snapshot(tmp_path, monkeypatch):
     assert session.state == SessionStatus.ABANDONED
     assert "gated_directive" not in (session.payload or {})
     # A subsequent GO on the abandoned session must fail (no replay).
-    assert restarted.channel_go(session_id).status == "failed"
+    assert restarted.channel_go(session_id, actor=Actor("dashboard")).status == "failed"
 
 
 # ----------------------------------------------------------------------
@@ -1495,7 +1496,7 @@ def test_go_dispatch_failure_keeps_session_gated(engine):
     assert gated.status == "gated"
 
     engine._handle_operational = boom
-    result = engine.channel_go(gated.session_id)
+    result = engine.channel_go(gated.session_id, actor=Actor("dashboard"))
 
     # Clean failed result — no exception leaked.
     assert result.status == "failed"
@@ -1508,6 +1509,6 @@ def test_go_dispatch_failure_keeps_session_gated(engine):
 
     # Retry with a working handler succeeds.
     _trivial_operational(engine)
-    retry = engine.channel_go(gated.session_id)
+    retry = engine.channel_go(gated.session_id, actor=Actor("dashboard"))
     assert retry.status == "completed"
     assert engine.channel.get_session(gated.session_id).state == SessionStatus.DISPATCHED

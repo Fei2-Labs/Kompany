@@ -20,6 +20,7 @@ import { FounderRulesCard } from './settings/FounderRulesCard';
 import { IntegrationsCard } from './settings/IntegrationsCard';
 import { CredentialsCard } from './settings/CredentialsCard';
 import { WorkspacesCard } from './settings/WorkspacesCard';
+import { SessionsCard } from './settings/SessionsCard';
 import {
   SETTINGS_SECTIONS,
   resolveSettingsSection,
@@ -72,6 +73,7 @@ function SectionCards({ section }: { section: SettingsSectionId }) {
           <AppearanceCard />
           <UpdateCard />
           <WorkspacesCard />
+          <SessionsCard />
         </>
       );
   }
