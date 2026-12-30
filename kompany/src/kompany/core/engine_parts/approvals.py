@@ -248,6 +248,9 @@ class ApprovalsMixin:
         A token that disappears later must not turn local approval without
         login back on; :meth:`_local_mode_refusal` reads this note.
         """
+        from kompany.config.workspaces import record_login_seen
+
+        record_login_seen(str(self.settings.data_dir))  # for every workspace on this computer
         if getattr(self, "_token_seen_cached", False):
             return
         self.db.execute(
@@ -325,13 +328,11 @@ class ApprovalsMixin:
                 f"local approval without login is off because {exposed}; "
                 f"an engine reachable from elsewhere needs a login. {LOGIN_STEPS}"
             )
-        from kompany.config.workspaces import needs_login
+        from kompany.config.workspaces import local_approval_blocker
 
-        if needs_login(self.settings.data_dir):
-            return (
-                "this workspace was created or switched to on this machine, so nothing can be "
-                f"approved here without a login until one is set up in this workspace. {LOGIN_STEPS}"
-            )
+        blocked = local_approval_blocker(self.settings.data_dir, LOGIN_STEPS)
+        if blocked:
+            return blocked
         if self.dashboard_token_was_set():
             import logging
 
