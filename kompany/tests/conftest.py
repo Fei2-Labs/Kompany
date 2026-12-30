@@ -63,8 +63,10 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
 def _no_restart_mark_between_tests():
     """A restore marks the whole process until restart; each test is its own 'process'."""
     yield
-    from kompany.core import maintenance
-    from kompany.core.restart_needed import _reset_for_tests
-
+    try:  # (absent in older sources, when this test folder runs against them)
+        from kompany.core import maintenance
+        from kompany.core.restart_needed import _reset_for_tests
+    except ImportError:
+        return
     _reset_for_tests()
     maintenance._reset_for_tests()
