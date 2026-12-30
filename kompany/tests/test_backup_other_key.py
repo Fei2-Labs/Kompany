@@ -239,14 +239,14 @@ def _add_rows(path, rows):
     conn.close()
 
 
-@pytest.mark.parametrize("bad", ["other-key", "damaged-text", "blob", "number", "null"])
+@pytest.mark.parametrize("bad", ["other-key", "damaged-text", "blob", "number"])  # NULL: the schema forbids it
 def test_a_backup_with_some_rows_that_do_not_open_is_named_damaged_or_mixed(engine, bad):
     from kompany.state.backup import BackupVaultDamaged
 
     engine.set_credential("openai_api_key", "example-good")
     backup = engine.create_backup(label="mixed")
     value = {"other-key": Fernet(Fernet.generate_key()).encrypt(b"x").decode(), "damaged-text": "gAAAA-damaged",
-             "blob": b"\x00\x01binary", "number": 42, "null": None}[bad]
+             "blob": b"\x00\x01binary", "number": 42}[bad]
     import sqlite3
 
     conn = sqlite3.connect(backup["path"])
