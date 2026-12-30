@@ -232,6 +232,10 @@ class ApprovalsMixin:
             directive_id=request.directive_id if request is not None else None,
             project_id=request.project_id if request is not None else None,
         )
+        from kompany.core.restart_needed import RESTART_TEXT, RestartRequired
+
+        if reason == RESTART_TEXT:
+            raise RestartRequired(reason)
         raise ApprovalRefused(reason)
 
     # -- installs without a dashboard token ---------------------------------

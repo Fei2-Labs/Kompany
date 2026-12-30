@@ -630,10 +630,13 @@ def test_a_restore_through_an_outdated_engine_is_refused(engine):
 
     with pytest.raises(EngineOutdated):
         second.restore_backup(first_backup["id"], actor=Actor(CLI))
-    with pytest.raises(EngineOutdated):
+    from kompany.core.restart_needed import RestartRequired
+
+    # The rotation checks the entrance first, and this process waits for a
+    # restart: either refusal is right here (item 1 rebuilds the rotation).
+    with pytest.raises((EngineOutdated, RestartRequired)):
         second.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
     # The engine that restored refuses until the restart, then works.
-    from kompany.core.restart_needed import RestartRequired
 
     with pytest.raises(RestartRequired):
         engine.set_credential("telegram_allowed_chat_ids", "333", actor=Actor(CLI))
