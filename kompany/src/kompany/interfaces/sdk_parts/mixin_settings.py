@@ -87,8 +87,10 @@ class KompanySettingsOps:
         return self._engine.list_backups()
 
     def restore_backup(self, backup_id: str) -> dict[str, Any]:
-        """Restore a SQLite snapshot."""
-        return self._engine.restore_backup(backup_id, actor=_sdk_actor())
+        """Not available in this version: restore with ``kompany restore`` while Kompany is stopped."""
+        from kompany.core.restore_cli import RestoreRefused, refusal_for_entrance
+
+        raise RestoreRefused(refusal_for_entrance("sdk"))
 
     def model_source(self) -> dict[str, Any] | None:
         """Active model source as a plain dict; ``None`` = legacy billing.

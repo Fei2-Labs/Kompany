@@ -267,8 +267,19 @@ def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
     from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
 
     engine = get_engine()
+    actor = request_actor(request)
+    from kompany.core.approval_identity import PROTECTED_SETTING
+    from kompany.core.restore_cli import refusal_for_entrance
+
+    # The entrance is checked first (refusals of other entrances are audited
+    # as before); then the restore from the dashboard is not available yet.
+    engine.check_authority(actor, PROTECTED_SETTING,
+                           detail={"setting": "backup_restore", "change": "restore", "backup_id": backup_id})
+    refused = refusal_for_entrance(actor.entrance)
+    if refused:
+        raise HTTPException(status_code=409, detail=refused)
     try:
-        return engine.restore_backup(backup_id, actor=request_actor(request))
+        return engine.restore_backup(backup_id, actor=actor)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BackupIntegrityError as exc:
