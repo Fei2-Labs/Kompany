@@ -424,7 +424,8 @@ class EngineOpsMixin:
 
         A restore replaces login, chat and vault settings, so ``actor`` needs
         the right to change them (``core/approval_identity.py``): the dashboard
-        login, the command line or the SDK. In this process, restores and
+        login or the command line; the SDK entrance is refused at once, before
+        any lock (``core/restore_cli.refusal_for_entrance``). In this process, restores and
         changes of those settings for the same data folder run one after the
         other, through any engine object (``core/data_folder.py``). While the
         restore runs, every other read and write of the folder's database in
@@ -435,9 +436,13 @@ class EngineOpsMixin:
         seen is read with every writer held and written into the restored
         content before it becomes live.
         """
-        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+        from kompany.core.approval_identity import PROTECTED_SETTING, SDK, require_actor
+        from kompany.core.restore_cli import RestoreRefused, refusal_for_entrance
 
         actor = require_actor(actor)
+        if actor.entrance == SDK:
+            # Before any lock, copy or mark: the SDK runs inside someone else's program.
+            raise RestoreRefused(refusal_for_entrance(SDK))
         self._refuse_if_restore_runs_here()
         with self._protected_settings_lock():
             self._refuse_if_outdated(actor, "backup_restore", "restore")

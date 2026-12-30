@@ -322,13 +322,23 @@ def test_restore_with_the_login_works_and_says_to_restart(engine):
     assert restored and restored[-1]["entrance"] == DASHBOARD
 
 
-@pytest.mark.parametrize("entrance", [CLI, SDK])
-def test_restore_from_the_terminal_and_the_sdk(engine, entrance):
+def test_restore_from_the_terminal(engine):
     backup = _changed_after_backup(engine)
     _put_in_state(engine, "no_login")
-    result = engine.restore_backup(backup["id"], actor=Actor(entrance))
+    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert engine.credentials.get("telegram_allowed_chat_ids") == "111"
+
+
+def test_the_sdk_entrance_is_refused_by_the_engine_before_anything_happens(engine):
+    from kompany.core.restore_cli import SDK_REFUSAL, RestoreRefused
+
+    backup = _changed_after_backup(engine)
+    _put_in_state(engine, "no_login")
+    with pytest.raises(RestoreRefused) as refused:
+        engine.restore_backup(backup["id"], actor=Actor(SDK))
+    assert str(refused.value) == SDK_REFUSAL
+    assert engine.credentials.get("telegram_allowed_chat_ids") != "111"
 
 
 @pytest.mark.parametrize("entrance", [API, DASHBOARD_LOCAL, MCP, TELEGRAM])
