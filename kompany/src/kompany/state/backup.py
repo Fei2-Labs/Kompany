@@ -52,6 +52,9 @@ class BackupManager:
         target = self.backups_dir / f"{backup_id}.db"
         sidecar = self.backups_dir / f"{backup_id}.json"
 
+        if target.exists() or sidecar.exists():
+            # Never write over another backup that happens to have the same name.
+            raise FileExistsError(f"a backup named {backup_id} already exists")
         if source is not None:
             dest = sqlite3.connect(str(target))
             try:

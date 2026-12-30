@@ -294,36 +294,29 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
         pass
     try:
         result = await asyncio.to_thread(_restore_in_engine, engine, backup_id, actor)
-    except (RestoreRefused, FolderBusy, FolderInUse, BackupIntegrityError, BackupUnderOtherKey,
-            FileNotFoundError) as exc:
-        # Nothing changed: leave maintenance and start the loops again.
+    except Exception as exc:  # noqa: BLE001 -- before the copy: nothing changed, maintenance ends
         maintenance.leave()
         try:
             await engine.start()
         except Exception:  # noqa: BLE001
             pass
-        status = 404 if isinstance(exc, FileNotFoundError) else 422 if isinstance(exc, BackupIntegrityError) else 409
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
-    except RestoreUnverified as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc  # maintenance stays
+        known = (RestoreRefused, FolderBusy, FolderInUse, BackupIntegrityError, BackupUnderOtherKey,
+                 FileNotFoundError)
+        status = (404 if isinstance(exc, FileNotFoundError) else 422 if isinstance(exc, BackupIntegrityError)
+                  else 409 if isinstance(exc, known) else 500)
+        detail = str(exc) if isinstance(exc, known) else (
+            f"the restore did not happen ({type(exc).__name__}: {exc}); nothing was changed")
+        raise HTTPException(status_code=status, detail=detail) from exc
     return result
 
 
 def _restore_in_engine(engine, backup_id: str, actor) -> dict:
-    from kompany.core.engine_parts.ops import RESTORE_RESTART_NOTE
-    from kompany.core.restart_needed import mark_restored
     from kompany.core.restore_cli import restore_in_running_engine
 
     engine._refuse_if_restore_runs_here()
     with engine._protected_settings_lock():
         engine._refuse_if_outdated(actor, "backup_restore", "restore")
-        result = restore_in_running_engine(engine, backup_id, actor)
-        mark_restored(engine.settings.data_dir, backup_id)
-        folder = engine._data_folder()
-        folder.restores += 1
-        engine._restore_generation = folder.restores
-    result.update({"restart_required": True, "note": RESTORE_RESTART_NOTE})
-    return result
+        return restore_in_running_engine(engine, backup_id, actor)
 
 
 @router.get("/credentials")

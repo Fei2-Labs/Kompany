@@ -223,7 +223,9 @@ def hold_exclusive(db_path: Path, *, extra_paths: list[Path] | None = None,
     key rotation refuses. The caller releases the hold.
     """
     paths = database_files(db_path) + list(extra_paths or [])
-    conn = sqlite3.connect(str(db_path), timeout=0, isolation_level=None, check_same_thread=False)
+    # mode=rw: never create a missing database here.
+    conn = sqlite3.connect(f"file:{db_path}?mode=rw", uri=True, timeout=0, isolation_level=None,
+                           check_same_thread=False)
     try:
         conn.execute("PRAGMA locking_mode=EXCLUSIVE")
         conn.execute("BEGIN EXCLUSIVE")

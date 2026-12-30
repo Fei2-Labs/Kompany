@@ -534,14 +534,24 @@ def restore(
     if as_json:
         _emit_json(result)
         return
-    lines = [f"Restored: {result['id']}", f"Auto pre-restore: {result['auto_pre_restore_id']}"]
+    lines = [f"Restored: {result['id']}"]
+    if result.get("auto_pre_restore_id"):
+        lines.append(f"Automatic backup made before: {result['auto_pre_restore_id']}")
+    if result.get("safety_backup_id"):
+        lines.append(f"The database as it was before this rescue is kept in backup {result['safety_backup_id']}")
     if result.get("raw_copy"):
         lines.append(f"Files as they were before: {result['raw_copy']}")
-    if not result["checkpoint"]["complete"]:
+    if result.get("changed_protected_settings") is not None:
+        lines.append(result["protected_note"])
+    if not result.get("checkpoint", {}).get("complete", False):
         lines.append("The checkpoint did not finish; SQLite completes it the next time it opens the database.")
     if result["other_programs"].get("note"):
         lines.append(result["other_programs"]["note"])
     lines.append(result["note"])
+    if result.get("after_restore_error"):
+        lines.append(result["after_restore_error"])
+        console.print(Panel("\n".join(lines), title="Restore (restored, but not fully checked)"))
+        raise typer.Exit(2)
     console.print(Panel("\n".join(lines), title="Restore"))
 
 
