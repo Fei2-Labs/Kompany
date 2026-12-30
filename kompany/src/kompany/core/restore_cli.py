@@ -339,8 +339,15 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, af
     key = _vault_key(data_dir)
     prepared = manager.prepare_restore(backup_id)
     try:
-        if not vault_opens_with(prepared.db, key, prepared.meta.get("vault_key_fingerprint")):
-            raise RestoreRefused(other_key_text)
+        from kompany.state.backup import BackupUnderOtherKey, refuse_unless_vault_opens
+
+        try:
+            refuse_unless_vault_opens(prepared.db, key, prepared.meta.get("vault_key_fingerprint"))
+        except BackupUnderOtherKey as refused:
+            AuditLog(_HeldConnection(live)).record(
+                "backup.restore_refused", f"Restore refused: {backup_id}",
+                detail={"id": backup_id, "reason": type(refused).__name__, "entrance": entrance})
+            raise
         _match_page_size(prepared, live)
         restore_id = uuid.uuid4().hex
         audit = AuditLog(_HeldConnection(live))

@@ -623,24 +623,26 @@ class EngineOpsMixin:
         return sorted(n for n in PROTECTED_CREDENTIALS if live.get(n) != restored.get(n))
 
     def _refuse_snapshot_under_other_key(self, prepared, backup_id: str, actor, live_audit) -> None:
-        from kompany.state.backup import OTHER_KEY_TEXT, BackupUnderOtherKey
-        from kompany.state.vault_check import vault_opens_with
+        from kompany.state.backup import BackupUnderOtherKey, refuse_unless_vault_opens
 
         recorded = prepared.meta.get("vault_key_fingerprint")
-        if vault_opens_with(prepared.db, getattr(self.settings, "vault_key", ""), recorded):
+        try:
+            refuse_unless_vault_opens(prepared.db, getattr(self.settings, "vault_key", ""), recorded)
             return
+        except BackupUnderOtherKey as refusal:
+            refused = refusal
         try:
             live_audit.record(
                 "backup.restore_refused",
                 f"Restore refused: {backup_id}",
-                detail={"id": backup_id, "reason": "made under another vault key",
+                detail={"id": backup_id, "reason": type(refused).__name__,
                         **(actor.record() if actor is not None else {})},
             )
         except Exception:  # noqa: BLE001 — the refusal stands; only the log says so
             import logging
 
             logging.getLogger(__name__).exception("Could not write the audit row for a refused restore")
-        raise BackupUnderOtherKey(OTHER_KEY_TEXT)
+        raise refused
 
     def _write_into_restore_copy(self, prepared, backup_id: str, auto_meta: dict, actor,
                                  token_seen: bool) -> dict:

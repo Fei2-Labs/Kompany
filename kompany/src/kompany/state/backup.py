@@ -149,9 +149,8 @@ class BackupManager:
 
         The copy is checked (digest of the bytes, ``PRAGMA integrity_check``)
         and brought to the current schema; the caller may write into it.
-        Nothing in the live database changes. Call with the folder held
-        against other programs: leftover copies of earlier, cut-off restores
-        are removed here.
+        Nothing in the live database changes. Leftover copies of earlier,
+        cut-off restores are left alone (they are removed at the next start).
         """
         from kompany.state.database import Database
 
@@ -170,9 +169,8 @@ class BackupManager:
         work = self.data_dir / RESTORE_DIRNAME
         work.mkdir(mode=0o700, exist_ok=True)
         os.chmod(work, 0o700)
-        for stale in list(work.glob(RESTORE_COPY_PREFIX + "*")) + list(self.data_dir.glob(RESTORE_COPY_PREFIX + "*")):
-            with contextlib.suppress(OSError):
-                stale.unlink()
+        # Leftovers of an earlier, cut-off restore are not touched here: the
+        # first program that holds the folder alone at its start removes them.
         name = f"{RESTORE_COPY_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:12]}"
         copy = work / name
         prepared = PreparedRestore(copy)
@@ -237,11 +235,26 @@ class BackupUnderOtherKey(RuntimeError):
     """The snapshot's vault does not open with the live vault key."""
 
 
+class BackupVaultDamaged(BackupUnderOtherKey):
+    """Some stored credentials of the snapshot open with the live key and some do not."""
+
+
+def refuse_unless_vault_opens(db, vault_key, recorded_fingerprint=None, *, what: str = "this backup") -> None:
+    """Raise the true refusal when the incoming vault does not open completely with ``vault_key``."""
+    from kompany.state.vault_check import SOME_DO_NOT, check_vault, refusal_text
+
+    check = check_vault(db, vault_key, recorded_fingerprint)
+    if check.opens:
+        return
+    error = BackupVaultDamaged if check.status == SOME_DO_NOT else BackupUnderOtherKey
+    raise error(refusal_text(check, what=what))
+
+
 OTHER_KEY_TEXT = (
     "this backup was made under another vault key: the live key does not open its stored "
-    "credentials, so restoring it would make them unreadable. Nothing was changed. To restore it, "
-    "stop the engine, put the vault key that was live when the backup was made in place, start "
-    "the engine and restore again"
+    "credentials, so restoring it would make them unreadable. Your data was not changed. The refusal "
+    "was noted in the audit log. To restore it, stop Kompany, put the vault key that was live when the "
+    "backup was made in place, start Kompany and restore again"
 )
 
 
