@@ -285,6 +285,10 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
             if mine:
                 raise RestoreRefused("this program has the database files open (" + ", ".join(mine) + "); "
                                      "nothing was changed")
+            # Copies of SQLite in this process (reported here; the dashboard refuses unless 1).
+            from kompany.state.sqlite_count import sqlite_copies
+
+            copies = sqlite_copies(skip=db_guard.database_paths(db_path))
             try:
                 hold = hold_exclusive(db_path, extra_paths=[data_dir / ".kompany.lock"],
                                       in_use_text=OTHER_PROGRAM_TEXT, refuse_unknown=False)
@@ -298,8 +302,10 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
             for path in db_guard.database_paths(db_path):
                 db_guard.add_identity(path)
             try:
-                return _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark,
-                                   after_failed_restore, vault_opens_with, OTHER_KEY_TEXT, confirm)
+                result = _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark,
+                                     after_failed_restore, vault_opens_with, OTHER_KEY_TEXT, confirm)
+                result["sqlite_copies"] = copies
+                return result
             finally:
                 hold.release()
 
