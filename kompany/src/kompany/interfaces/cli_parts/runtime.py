@@ -537,6 +537,9 @@ def restore(
     lines = [f"Restored: {result['id']}"]
     if result.get("auto_pre_restore_id"):
         lines.append(f"Automatic backup made before: {result['auto_pre_restore_id']}")
+    if result.get("safety_raw_copy"):
+        lines.append("The database did not pass its own check, so no checked backup of it was possible; its files "
+                     f"as they were are kept in {result['safety_raw_copy']}")
     if result.get("safety_backup_id"):
         lines.append(f"The database as it was before this rescue is kept in backup {result['safety_backup_id']}")
     if result.get("raw_copy"):

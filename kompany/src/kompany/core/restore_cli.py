@@ -457,6 +457,10 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                 raise RestoreRefused(f"the safety backup of the database as it is now could not be made ({why}). "
                                      "Your data is unchanged; the mark stays")
             attempt["safety_backup_id"] = safety["id"] if safety else None
+            if safety is None:
+                # The database fails its own check: no checked backup of it is possible, so the
+                # files as they are were kept first (the raw copy of this command).
+                attempt["safety_raw_copy"] = str(raw) if raw else None
             attempt["auto_backup_id"], attempt["auto_backup_sha256"] = backup_id, mark["attempts"][0]["auto_backup_sha256"]
         else:
             auto, why = _verified_backup(manager, live, key, f"pre-restore-{backup_id}")
@@ -527,6 +531,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
     result = {"id": backup_id, "restored": True, "auto_pre_restore_id": attempt.get("auto_backup_id")
               if not rescue else None, "safety_backup_id": attempt.get("safety_backup_id"),
               "raw_copy": str(raw) if raw else None, "restore_id": restore_id,
+              "safety_raw_copy": attempt.get("safety_raw_copy"),
               "changed_protected_settings": changed,
               "protected_note": PROTECTED_NOTE + (
                   " These protected settings differ from before the restore: " + ", ".join(changed)
@@ -614,7 +619,8 @@ def settle_rule(mark: dict, db_restore_id: str | None, sound: bool, counts: dict
     if hit is None:
         return "start", "the last restore did not happen; the data is unchanged"
     if counts == hit.get("table_counts"):
-        return "start", f"the restore of {hit.get('backup_id')} had been written; it is checked now"
+        return "start", (f"the restore of {hit.get('backup_id')} had been written and the database is sound; "
+                         "something may have been changed since (equal row counts do not prove that nothing was)")
     return "refuse", (f"the restore of {hit.get('backup_id')} happened but was not checked before it stopped, and "
                       "the database has changed since (another program may have written to it). This is not "
                       f"damage, but it is not verified; Kompany does not start by itself. To go back to the state "
