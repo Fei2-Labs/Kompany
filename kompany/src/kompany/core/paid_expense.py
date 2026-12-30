@@ -29,8 +29,30 @@ ACTION_PAID_EXPENSE = "paid_expense"
 FOUNDER = "master"
 
 
+def normalize_receipt(receipt: str) -> str:
+    """The receipt id without spaces around it and without any leading
+    ``paid:`` prefixes. A receipt copied back from the ledger's external id
+    once produced keys like ``paid:paid:<id>``."""
+    receipt = (receipt or "").strip()
+    while receipt[:5].lower() == "paid:":
+        receipt = receipt[5:].strip()
+    return receipt
+
+
 def _key(receipt: str) -> str:
     return f"paid:{receipt}"
+
+
+def receipt_keys(receipt: str) -> list[str]:
+    """Every external id one receipt may have on the ledger: the current
+    ``paid:<id>`` and the doubled ``paid:paid:<id>`` of older rows."""
+    receipt = normalize_receipt(receipt)
+    return [_key(receipt), _key(_key(receipt))]
+
+
+def find_booked_receipt(engine: Any, receipt: str) -> dict[str, Any] | None:
+    """The ledger row of ``receipt`` on any project, under either key."""
+    return engine.ledger.find_any_external_id(receipt_keys(receipt))
 
 
 def request_paid_expense(
@@ -50,19 +72,20 @@ def request_paid_expense(
     description = (description or "").strip()
     if not description:
         raise ValueError("description is required")
-    receipt = (receipt or "").strip()
+    receipt = normalize_receipt(receipt)
     if not receipt:
         raise ValueError("receipt (receipt or invoice id) is required")
     budget = engine.project_budget(project_id)
     ledger_stamp(occurred_at)  # refuse a bad date now, not on approval
-    if engine.ledger.find_by_external_id(project_id, _key(receipt)):
-        raise ValueError(f"receipt {receipt!r} is already booked on project {project_id}")
+    booked = find_booked_receipt(engine, receipt)
+    if booked:
+        where = booked.get("project_id") or "the company"
+        raise ValueError(f"receipt {receipt!r} is already booked on {where}")
     for card in engine.approvals.list_pending():
         payload = card.payload or {}
         if (
             card.action_type == ACTION_PAID_EXPENSE
-            and payload.get("project_id") == project_id
-            and payload.get("receipt") == receipt
+            and normalize_receipt(str(payload.get("receipt") or "")) == receipt
         ):
             raise ValueError(f"approval {card.id} already asks to book receipt {receipt!r}")
 
@@ -115,11 +138,20 @@ def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any
 
     payload = request.payload or {}
     project_id = str(payload.get("project_id") or "")
-    receipt = str(payload.get("receipt") or "")
+    receipt = normalize_receipt(str(payload.get("receipt") or ""))
     amount = float(payload.get("amount") or 0.0)
     if not math.isfinite(amount) or amount <= 0 or not receipt \
             or engine.projects.get(project_id) is None:
         return {"status": "invalid_payload"}
+    booked = find_booked_receipt(engine, receipt)
+    if booked and (booked.get("project_id") != project_id
+                   or booked.get("external_id") != _key(receipt)):
+        # Booked on another project, or under the old doubled key: the
+        # receipt is on the ledger already, so this card books nothing.
+        engine.approvals.update_payload(
+            request.id, {"effect_applied": True, "ledger_id": booked["id"]}
+        )
+        return {"status": "already_booked", "ledger_id": booked["id"]}
     by_founder = bool(payload.get("paid_by_founder"))
     entry, created = engine.ledger.book_paid_expense(
         project_id=project_id,
@@ -170,6 +202,9 @@ def reject_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any]
 
 __all__ = [
     "ACTION_PAID_EXPENSE",
+    "find_booked_receipt",
+    "normalize_receipt",
+    "receipt_keys",
     "approve_paid_expense",
     "reject_paid_expense",
     "request_paid_expense",

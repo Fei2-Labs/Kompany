@@ -67,7 +67,7 @@ def collect_ledger_summary(
     tasks: list[TaskEntry],
 ) -> LedgerSummary:
     rows = db.execute(
-        "SELECT category, amount FROM ledger WHERE project_id = ?",
+        "SELECT category, amount, reverses_id FROM ledger WHERE project_id = ?",
         (project_id,),
     ).fetchall()
     total_income = 0.0
@@ -78,7 +78,14 @@ def collect_ledger_summary(
         amount = float(row["amount"] or 0.0)
         category = row["category"]
         by_category[category] = by_category.get(category, 0.0) + amount
-        if amount > 0:
+        if row["reverses_id"] is not None:
+            # A reversal (#210) shrinks the side of the row it cancels: a
+            # positive reversal undoes an expense, a negative one income.
+            if amount > 0:
+                total_expense += amount
+            else:
+                total_income += amount
+        elif amount > 0:
             total_income += amount
         else:
             total_expense += amount

@@ -45,6 +45,11 @@ from kompany.core.harness_execution.executor import (
     ACTION_ENVELOPE_TOPUP,
     _reconcile_terminal_delegated_task,
 )
+from kompany.core.ledger_reversal import (
+    ACTION_LEDGER_REVERSAL,
+    approve_ledger_reversal,
+    reject_ledger_reversal,
+)
 from kompany.core.paid_expense import (
     ACTION_PAID_EXPENSE,
     approve_paid_expense,
@@ -62,6 +67,11 @@ from kompany.core.tool_actions import (
 )
 from kompany.state.models import ApprovalRequest, TaskStatus
 
+# Cash repayment to the founder (#185). Same value as
+# ``core.founder_repayment.ACTION_FOUNDER_REPAYMENT``; that module is
+# imported only when such a card is resolved.
+ACTION_FOUNDER_REPAYMENT = "founder_repayment"
+
 # Action types whose approve/reject triggers an engine-side effect here.
 HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
     {
@@ -74,6 +84,8 @@ HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
         ACTION_CSUITE_REVIEW,
         ACTION_PROJECT_CREATE,
         ACTION_PAID_EXPENSE,
+        ACTION_LEDGER_REVERSAL,
+        ACTION_FOUNDER_REPAYMENT,
     }
 )
 
@@ -83,6 +95,8 @@ MONEY_EFFECT_ACTIONS: frozenset[str] = frozenset({
     ACTION_ENVELOPE_TOPUP,
     ACTION_BUDGET_INCREASE,
     ACTION_PAID_EXPENSE,
+    ACTION_LEDGER_REVERSAL,
+    ACTION_FOUNDER_REPAYMENT,
 })
 
 
@@ -102,6 +116,12 @@ def apply_post_approve_effect(
                 return _approve_envelope_topup(engine, current)
             if current.action_type == ACTION_BUDGET_INCREASE:
                 return _approve_budget_increase(engine, current)
+            if current.action_type == ACTION_LEDGER_REVERSAL:
+                return approve_ledger_reversal(engine, current)
+            if current.action_type == ACTION_FOUNDER_REPAYMENT:
+                from kompany.core.founder_repayment import approve_founder_repayment
+
+                return approve_founder_repayment(engine, current)
             return approve_paid_expense(engine, current)
     payload = request.payload or {}
     if payload.get("effect_applied"):
@@ -160,6 +180,12 @@ def apply_post_reject_effect(
         return reject_project_create(engine, request)
     if request.action_type == ACTION_PAID_EXPENSE:
         return reject_paid_expense(engine, request)
+    if request.action_type == ACTION_LEDGER_REVERSAL:
+        return reject_ledger_reversal(engine, request)
+    if request.action_type == ACTION_FOUNDER_REPAYMENT:
+        from kompany.core.founder_repayment import reject_founder_repayment
+
+        return reject_founder_repayment(engine, request)
     payload = request.payload or {}
     task_id = payload.get("task_id")
     if request.action_type == ACTION_ENVELOPE_TOPUP:

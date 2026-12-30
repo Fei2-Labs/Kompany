@@ -78,6 +78,17 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_project_external "
         "ON ledger(project_id, external_id) WHERE external_id IS NOT NULL"
     )
+    # Reversals (#210): a reversal row points at the row it cancels. The
+    # index above cannot see rows without a project, so reversals get their
+    # own: one approval card (its external_id) lands at most once per row.
+    try:
+        conn.execute("ALTER TABLE ledger ADD COLUMN reverses_id INTEGER")
+    except sqlite3.OperationalError:
+        pass  # column already exists
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_reversal "
+        "ON ledger(reverses_id, external_id) WHERE reverses_id IS NOT NULL"
+    )
 
     # Daemon ticks (06-12-daemon-tick-loop PR1): one row per autonomous
     # ticker pass (PRD D3 step 5). Retention = last 500 rows, pruned by
