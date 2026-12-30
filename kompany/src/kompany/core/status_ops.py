@@ -64,11 +64,15 @@ def build_status(engine: Any) -> dict[str, Any]:
         revenue_target = float(get_targets(engine.db).revenue_target or 0.0)
     except Exception:  # noqa: BLE001 — engine fakes without a db
         revenue_target = 0.0
-    from kompany.core.restart_needed import pending_text
+    from kompany.core.restart_needed import pending_text, status_on_disk
 
+    try:
+        elsewhere = status_on_disk(engine.settings.data_dir) is not None
+    except Exception:  # noqa: BLE001 -- engine fakes without a data folder
+        elsewhere = False
     return {
-        # A backup was restored in this process: restart before anything else.
-        "restart_required": pending_text() is not None,
+        # A backup was restored in this process, or in a running one: restart before anything else.
+        "restart_required": pending_text() is not None or elsewhere,
         "company": engine.settings.company_name,
         "goal": engine.settings.company_goal,
         "time_horizon": engine.settings.company_time_horizon,
