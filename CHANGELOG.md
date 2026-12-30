@@ -4,6 +4,22 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+## [0.1.40] - 2026-12-29
+
+### Changed
+- **The first dashboard login is set up in the terminal.** Login, chat and vault settings (`web_dashboard_token`, `mobile_remote_token`, `telegram_chat_id`, `telegram_allowed_chat_ids` and the vault key) change only through the dashboard login, the command line (`kompany credential-set`, `credential-delete`, `credential-rotate-key`) or the Python SDK. While no login is configured, `POST /credentials`, `DELETE /credentials/{name}` and `POST /credentials/rotate-key` refuse them, also for a browser on the same machine and also when a token was set before and is missing now; set the first token with `kompany credential-set web_dashboard_token` or `web_dashboard_token` in `config.yaml`, as before. Token callers (`Authorization: Bearer` or `?token=`) can no longer change these settings; use the dashboard login or the terminal. Other credentials work as before.
+- **Changing the Telegram chat list needs the dashboard login.** This applies to the Telegram card in Settings (`POST /integrations/telegram/connect`); connecting the bot with an unchanged chat list does not need it.
+- **Restoring a backup needs the dashboard login, `kompany restore` or the SDK.** Token callers, a browser without login, MCP and Telegram are refused for every backup. After a restore the engine or the app must be restarted: settings already loaded, such as the dashboard token and the Telegram chat ids, keep their old values until then. The answer of the restore says so (`restart_required`). A restore keeps the note that a dashboard token was set.
+- **Every change and refusal of these settings is audited** with the setting's name and the entrance, never a value. When the database cannot be written at that moment (for example during a failed restore), the refusal still stands and only the log records it. The check runs where the value is written; a change that fails inside its write transaction is rolled back, also in the running settings. Within one process and one data folder, changes of these settings and restores run one after the other, also through different engine objects; an engine object opened before a restore refuses them afterwards and must be opened again, and in the thread that runs a restore they are refused at once. One data folder means one directory, also under another spelling (a link, or a different case on a case-insensitive file system).
+- **Refusals are shown in plain words** in the board's settings and when deleting a credential on the settings page, instead of "403 Forbidden".
+
+### Upgrade notes
+- **Set a dashboard token** if you have not: create a token of at least 32 characters, run `kompany credential-set web_dashboard_token` for the engine's data folder (or put `web_dashboard_token: <token>` in `config.yaml`, readable only by your user), restart the engine or the app, and log in once.
+- **Scripts that changed the dashboard token, the mobile token, the Telegram chat ids or the vault key, or restored backups, through the API with a token or through MCP stop working.** Use the dashboard login or the command line.
+- **Stop the engine before `kompany restore`.** Only changes of login, chat and vault settings and restores within one process and one data folder are ordered; ordinary writes and other programs on the same data folder are not.
+- **Rotating the vault key does not update `KOMPANY_VAULT_KEY` or the key file `.vault-master.key`.** Put the new key there yourself before the next start, or the engine cannot read the vault.
+- Installations with a login keep working as before: the token, the login sessions and the command line stay valid. No table or column changed; going back to 0.1.39 needs no database step.
+
 ## [0.1.39] - 2026-12-28
 
 ### Changed
