@@ -1,0 +1,69 @@
+"""``kompany vault`` sub-app: the vault key without an engine (core/vault_admin.py)."""
+
+from __future__ import annotations
+
+import sys
+
+import typer
+from rich.console import Console
+
+vault_app = typer.Typer(name="vault", help="The vault key: status, repair, rotation.", no_args_is_help=True)
+console = Console()
+
+
+def _data_dir(config: str | None):
+    from kompany.config.settings import KompanySettings
+
+    return KompanySettings.load(config).data_dir
+
+
+@vault_app.command("status")
+def vault_status(
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
+):
+    """Every key's id, status and backups, and any unfinished step. Works when the engine cannot start."""
+    from kompany.core.vault_admin import status
+
+    result = status(_data_dir(config))
+    if as_json:
+        console.print_json(data=result)
+        return
+    console.print(f"Database uses key: {result['database_key'] or 'none recorded'}")
+    for k in result["keys"]:
+        console.print(f"  {k['id']}  {k['status']:<9} {k['source'] or ''}  local backups: {k['local_backups']}")
+    console.print(f"Key file: {result['key_file'] or 'none'}")
+    if result.get("environment_key"):
+        console.print(f"KOMPANY_VAULT_KEY: {result['environment_key']}")
+    for problem in result["problems"]:
+        console.print(f"[red]{problem}[/red]")
+    if result.get("unfinished"):
+        console.print(f"[yellow]Unfinished: {result['unfinished']}[/yellow]")
+
+
+@vault_app.command("repair")
+def vault_repair(
+    config: str = typer.Option(None, "--config", "-c"),
+    from_stdin: bool = typer.Option(False, "--from-stdin", help="Read a key from standard input"),
+    from_file: str = typer.Option(None, "--from-file", help="Read a key from a file that is 0600 and yours"),
+):
+    """Connect the key ring, the key file and the database again. Kompany must be stopped."""
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.vault_admin import VaultCommandRefused, repair
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
+    from kompany.state.vault_keyring import KeyringError
+
+    confirm = None
+    if sys.stdin.isatty() and not from_stdin:
+        def confirm(sentence: str) -> str:
+            console.print("[yellow]Type this sentence exactly to go on:[/yellow]")
+            console.print(sentence)
+            return input("> ")
+    try:
+        result = repair(_data_dir(config), from_stdin=from_stdin, from_file=from_file, confirm=confirm)
+    except (VaultCommandRefused, FolderInUse, FolderBusy, KeyringError, DescriptorCheckFailed,
+            GuardedFileOpened) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    console.print(f"Repaired: current key {result['current']} (from the {result['source']}); "
+                  f"older keys kept: {', '.join(result['previous']) or 'none'}")

@@ -428,28 +428,16 @@ def credential_delete(
     ))
 
 
-@app.command("credential-rotate-key")
-def credential_rotate_key(
-    new_vault_key: str = typer.Option(..., "--new-vault-key", prompt=True, hide_input=True),
-    config: str = typer.Option(None, "--config", "-c"),
-    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
-):
-    """Re-encrypt the credential vault with a new key and store that key.
-
-    The key file and, when it holds the current key, the keychain entry are
-    changed too. A key from KOMPANY_VAULT_KEY is refused (see the guide).
-    """
-    engine = _get_engine(config)
-    payload = engine.rotate_credential_key(new_vault_key, actor=_cli_actor())
-    if as_json:
-        _emit_json(payload)
-        return
-    lines = [f"Rotated credentials: {payload['rotated']}"]
-    if payload.get("keychain"):
-        lines.append(f"Keychain entry: {payload['keychain']}")
-    if payload.get("note"):
-        lines.append(payload["note"])
-    console.print(Panel("\n".join(lines), title="Credential Vault"))
+@app.command("credential-rotate-key", context_settings={"allow_extra_args": True,
+                                                       "ignore_unknown_options": True})
+def credential_rotate_key(ctx: typer.Context):
+    """Replaced by `kompany vault rotate-key` (Kompany stopped). Does nothing."""
+    console.print(
+        "This command no longer changes anything. Rotate the vault key with every Kompany program stopped: "
+        "`kompany vault rotate-key` (after a leak: `kompany vault rotate-key --compromised`). If you typed a "
+        "key on the command line, it is exposed (shell history, process list): do not use that key."
+    )
+    raise typer.Exit(1)
 
 
 @app.command("backup")
