@@ -281,3 +281,206 @@ def test_restore_and_rotation_follow_the_same_rule(engine):
             engine.restore_backup(backup["id"], actor=Actor(entrance))
         with pytest.raises(ApprovalRefused):
             engine.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(entrance))
+
+
+# --- second round: the folder really used, a broken list, logins on this computer ----
+
+def _write_registry(registry, workspaces_map: dict, active: str) -> None:
+    path = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"active": active, "workspaces": {
+        name: {"data_dir": str(folder), "label": name} for name, folder in workspaces_map.items()}}))
+
+
+def _engine_by_resolution(monkeypatch) -> KompanyEngine:
+    """The engine as a real start resolves its folder: no KOMPANY_DATA_DIR."""
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    e = KompanyEngine()
+    e.initialize_company("Example Co", 50.0)
+    e.settings.web_dashboard_token = ""
+    monkeypatch.setattr(api, "_engine", e)
+    return e
+
+
+def _seen_folder(folder: Path) -> None:
+    """A folder whose database notes that a login was set (as 0.1.40 writes it)."""
+    import sqlite3
+
+    folder.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(folder / "kompany.db"))
+    conn.execute("CREATE TABLE IF NOT EXISTS company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.execute("INSERT OR REPLACE INTO company_config VALUES ('dashboard_token_seen', '1', 'x')")
+    conn.commit()
+    conn.close()
+
+
+def test_a_switch_marks_the_folder_a_config_redirects_to(registry, monkeypatch):
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    w, redirected = registry / "w", registry / "redirected"
+    w.mkdir()
+    (w / "config.yaml").write_text(f"data_dir: {redirected}\n")
+    workspaces.register("w", str(w))
+    workspaces.set_active("w")
+    assert workspaces.needs_login(w) and workspaces.needs_login(redirected)
+    engine = _engine_by_resolution(monkeypatch)
+    assert Path(engine.settings.data_dir) == redirected
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403, r.text
+
+
+def test_a_redirect_added_after_the_switch_opens_no_way(registry, monkeypatch):
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    w, later = registry / "w2", registry / "added-later"
+    w.mkdir()
+    workspaces.register("w2", str(w))
+    workspaces.set_active("w2")
+    (w / "config.yaml").write_text(f"data_dir: {later}\n")  # after the switch: the new folder has no mark
+    engine = _engine_by_resolution(monkeypatch)
+    assert Path(engine.settings.data_dir) == later and not workspaces.needs_login(later)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403 and "created or switched to" in r.json()["detail"], r.text
+
+
+@pytest.mark.parametrize("broken", ["not-json", "a-list", "no-workspaces", "missing-active", "entry-without-folder"])
+def test_a_broken_workspace_list_refuses_local_approval_and_says_why(registry, monkeypatch, broken):
+    folder = registry / "only"
+    folder.mkdir()
+    path = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text({
+        "not-json": "{broken",
+        "a-list": "[1, 2]",
+        "no-workspaces": json.dumps({"active": "x", "workspaces": {}}),
+        "missing-active": json.dumps({"active": "missing-name", "workspaces": {"only": {"data_dir": str(folder)}}}),
+        "entry-without-folder": json.dumps({"active": "only", "workspaces": {"only": {"label": "x"}}}),
+    }[broken])
+    engine = _engine_for(registry / "engine-folder", monkeypatch)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert "workspace list" in detail and "repair" in detail and "kompany credential-set" in detail
+    # Nobody is locked out: the terminal still sets a login, and with it the dashboard approves.
+    engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
+    aid = file_card(engine, "system_alert")
+    engine.approve_request(aid, actor=Actor(DASHBOARD))
+
+
+def test_no_workspace_list_at_all_is_the_first_installation_unchanged(registry, monkeypatch):
+    assert not Path(os.environ["KOMPANY_WORKSPACES_FILE"]).exists()
+    engine = _engine_for(registry / "first", monkeypatch)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 200, r.text
+
+
+def test_a_login_in_workspace_a_turns_local_approval_off_in_b_and_in_a_new_c(registry, monkeypatch):
+    a, b = registry / "a", registry / "b"
+    _seen_folder(a)
+    b.mkdir()
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    engine = _engine_for(b, monkeypatch)  # the start notices it
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403
+    assert "a login has been set on this computer (in workspace a)" in r.json()["detail"]
+    assert f"KOMPANY_DATA_DIR={b}" in r.json()["detail"]
+    note = workspaces.login_seen_path()
+    assert note.exists() and oct(note.stat().st_mode & 0o777) == "0o600" and TOKEN not in note.read_text()
+    rows = engine.db.execute("SELECT detail FROM audit_log WHERE event_type = 'workspaces.login_required_everywhere'").fetchall()
+    assert rows and "a" in json.loads(rows[0]["detail"])["seen_in"]
+    engine.db.close()
+    workspaces.create("c")
+    c_engine = _engine_for(registry / "workspaces" / "c", monkeypatch)
+    r, _ = _approve_locally(c_engine)
+    assert r.status_code == 403
+
+
+def test_no_login_anywhere_leaves_local_approval_as_it_was(registry, monkeypatch):
+    a, b = registry / "a", registry / "b"
+    a.mkdir()
+    b.mkdir()
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    engine = _engine_for(b, monkeypatch)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 200, r.text
+    from kompany.core.doctor import check_workspace_logins
+
+    assert "no login was ever set on this computer" in check_workspace_logins(engine)["detail"]
+
+
+@pytest.mark.parametrize("case", ["not-mounted", "unreadable-database"])
+def test_a_workspace_that_cannot_be_checked_counts_as_unknown_not_as_no_login(registry, monkeypatch, case):
+    a, b = registry / "a", registry / "b"
+    b.mkdir()
+    if case == "unreadable-database":
+        a.mkdir()
+        (a / "kompany.db").write_bytes(b"not a database at all, " * 100)
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    engine = _engine_for(b, monkeypatch)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403, r.text
+    detail = r.json()["detail"]
+    assert f"workspace a ({a}) cannot be checked" in detail
+    assert "Mount the folder, set a login, or remove the workspace from the list" in detail
+
+
+def test_a_login_set_later_elsewhere_turns_it_off_here(registry, monkeypatch):
+    a, b = registry / "a", registry / "b"
+    a.mkdir()
+    b.mkdir()
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    engine_b = _engine_for(b, monkeypatch)
+    r, _ = _approve_locally(engine_b)
+    assert r.status_code == 200
+    engine_a = _engine_for(a, monkeypatch)
+    engine_a.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))  # a login set in a
+    engine_a.db.close()
+    monkeypatch.setattr(api, "_engine", engine_b)
+    r, _ = _approve_locally(engine_b)
+    assert r.status_code == 403 and "a login has been set on this computer" in r.json()["detail"]
+
+
+def test_a_folder_open_in_another_program_is_still_checked(registry, monkeypatch):
+    import subprocess
+    import sys
+    import textwrap
+
+    a, b = registry / "a", registry / "b"
+    _seen_folder(a)
+    b.mkdir()
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    holder = subprocess.Popen([sys.executable, "-c", textwrap.dedent('''
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA journal_mode=WAL")
+        c.execute("BEGIN IMMEDIATE")  # holds the write lock: readers still read
+        print("open", flush=True); sys.stdin.readline()
+    '''), str(a / "kompany.db")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "open"
+        state = workspaces.machine_login_state()
+        assert "a" in state["seen"], state
+    finally:
+        holder.communicate("done\n", timeout=60)
+
+
+def test_creating_a_workspace_is_all_or_nothing_and_says_created(registry, monkeypatch):
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    blocked_root = registry / "a-file"
+    blocked_root.write_text("x")
+    monkeypatch.setenv("KOMPANY_WORKSPACES_ROOT", str(blocked_root))
+    with pytest.raises(workspaces.WorkspaceError, match="Nothing was created"):
+        workspaces.create("cannot")
+    assert "cannot" not in {w["name"] for w in workspaces.workspaces_list()["workspaces"]}
+
+
+def test_a_getme_error_never_shows_the_token(engine, monkeypatch):
+    import urllib.request
+
+    engine.credentials.set("telegram_bot_token", "bad token-example")
+    engine.set_credential("telegram_allowed_chat_ids", "111", actor=Actor(CLI))
+
+    def failing(req, timeout=30):
+        raise ValueError(f"Invalid URL {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", failing)
+    r = _connect(_local_client(), {"bot_token": "", "allowed_chat_ids": "111"}, LOCAL)
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert "bad token" not in r.text and "api.telegram.org" not in r.text
