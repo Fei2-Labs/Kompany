@@ -328,11 +328,6 @@ class ApprovalsMixin:
                 f"local approval without login is off because {exposed}; "
                 f"an engine reachable from elsewhere needs a login. {LOGIN_STEPS}"
             )
-        from kompany.config.workspaces import local_approval_blocker
-
-        blocked = local_approval_blocker(self.settings.data_dir, LOGIN_STEPS)
-        if blocked:
-            return blocked
         if self.dashboard_token_was_set():
             import logging
 
@@ -343,6 +338,11 @@ class ApprovalsMixin:
                 "a dashboard token was set on this engine before and is missing now, "
                 f"so local approval without login stays off. {LOGIN_STEPS}"
             )
+        from kompany.config.workspaces import local_approval_blocker
+
+        blocked = local_approval_blocker(self.settings.data_dir, LOGIN_STEPS)
+        if blocked:
+            return blocked
         return None
 
     def approval_blocked_reason(self, request: ApprovalRequest) -> str | None:

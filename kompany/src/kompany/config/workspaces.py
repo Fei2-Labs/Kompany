@@ -343,6 +343,14 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
     if problem:
         return (f"{problem}; until it is repaired, nothing can be approved here without a login. Log in, "
                 f"or repair or remove the workspace list. {set_here}")
+    folders = {here}
+    if registry_path().exists():
+        data = json.loads(registry_path().read_text())
+        active = data["workspaces"][data["active"]]["data_dir"]
+        folders |= {Path(str(active)).expanduser(), effective_data_dir(active)}
+    if any(needs_login(f) for f in folders):
+        return ("this workspace was created or switched to on this machine, so nothing can be approved here "
+                f"without a login until one is set up in this workspace. {set_here}")
     record = login_seen_record()
     if record is not None:
         return (f"a login has been set on this computer (in workspace {record.get('workspace')}), so nothing "
@@ -357,14 +365,6 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
         return (f"workspace {first['workspace']} ({first['folder']}) cannot be checked: {first['why']}. Until it "
                 "is clear whether a login was set there, nothing can be approved here without a login. Mount "
                 f"the folder, set a login, or remove the workspace from the list. {set_here}")
-    folders = {here}
-    if registry_path().exists():
-        data = json.loads(registry_path().read_text())
-        active = data["workspaces"][data["active"]]["data_dir"]
-        folders |= {Path(str(active)).expanduser(), effective_data_dir(active)}
-    if any(needs_login(f) for f in folders):
-        return ("this workspace was created or switched to on this machine, so nothing can be approved here "
-                f"without a login until one is set up in this workspace. {set_here}")
     return None
 
 
