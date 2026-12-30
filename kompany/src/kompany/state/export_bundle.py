@@ -342,6 +342,9 @@ def check_bundle_keys(payload: bytes, data_dir: Path) -> None:
             fh.write(db_bytes)
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
+                                "'credential_vault'").fetchone():
+                return  # no vault table: nothing encrypted that could become unreadable
             check = check_vault(conn, key_afterwards)
         except sqlite3.DatabaseError as exc:
             raise BundleKeyMismatch(f"the database in this bundle cannot be read ({exc}). Nothing was changed") from exc

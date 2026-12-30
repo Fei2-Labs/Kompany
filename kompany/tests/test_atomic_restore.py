@@ -271,13 +271,19 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
     assert after == {"marker": "in-the-backup", "restored_rows": 1, "seen": True, "integrity": "ok"}
 
 
-def test_leftover_copies_of_a_cut_off_restore_are_removed_by_the_next_restore(engine):
+def test_leftover_copies_of_a_cut_off_restore_stay_until_the_next_start(engine):
+    """A restore never removes them (they may be all that is left of a crash); the next start does."""
     (_data_dir() / ".kompany-restore").mkdir(mode=0o700, exist_ok=True)
     stale = _data_dir() / ".kompany-restore" / (backup_module.RESTORE_COPY_PREFIX + "1-stale")
     stale.write_bytes(b"left over")
     backup = engine.create_backup(label="example")
     engine.restore_backup(backup["id"], actor=Actor(CLI))
-    assert _copies() == []
+    assert stale.exists()
+    _hand_over(engine)
+    out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],
+                         env=_child_env(), capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert not stale.exists()
 
 
 # --- other engine objects and threads of this process ------------------------
