@@ -78,6 +78,23 @@ def check_restart_needed(engine: Any) -> dict[str, Any]:
     return node("restart_needed", "Restart after restore", "ok", "no restore waits for a restart")
 
 
+def check_restore_files(engine: Any) -> dict[str, Any]:
+    """The mark of a cut-off restore, and the space the raw copies of command-line restores take."""
+    from pathlib import Path
+
+    from kompany.core.restore_cli import RAW_PREFIX, read_mark, rescue_command
+
+    data_dir = Path(engine.settings.data_dir)
+    mark = read_mark(data_dir)
+    raws = sorted((data_dir / "backups").glob(RAW_PREFIX + "*"))
+    size = sum(f.stat().st_size for d in raws for f in d.iterdir() if f.is_file())
+    space = f"{len(raws)} raw copies before restores, {size / 1024 / 1024:.1f} MiB (never removed automatically)"
+    if mark is not None:
+        return node("restore_files", "Restore files", "fail",
+                    f"a restore was cut off and is not checked yet; {space}", f"Run `{rescue_command(mark)}`.")
+    return node("restore_files", "Restore files", "ok", space)
+
+
 def check_runtime(engine: Any) -> dict[str, Any]:
     state = engine.get_runtime_state() or {}
     st = str(state.get("state") or "unknown")
@@ -278,6 +295,7 @@ CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("database", "SQLite database", check_database),
     ("folder_lock", "Data folder lock", check_folder_lock),
     ("restart_needed", "Restart after restore", check_restart_needed),
+    ("restore_files", "Restore files", check_restore_files),
     ("runtime", "Runtime", check_runtime),
     ("llm", "LLM provider", check_llm),
     ("health_events", "Watchdog events", check_health_events),
