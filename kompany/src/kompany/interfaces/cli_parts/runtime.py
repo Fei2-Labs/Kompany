@@ -511,12 +511,14 @@ def restore(
     (the engine, the desktop app) has the data folder open: stop it first.
     """
     from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.engine_parts.ops import RestoreNotDone
     from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
 
     engine = _get_engine(config)
     try:
         result = engine.restore_backup(backup_id, actor=_cli_actor())
-    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey) as exc:
+    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
+            RestoreNotDone) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:
@@ -526,7 +528,10 @@ def restore(
         f"Restored: {result['id']}\n"
         f"Auto pre-restore: {result['auto_pre_restore_id']}\n"
         f"Restored at: {result['restored_at']}\n"
-        f"{result.get('note', '')}",
+        f"{result.get('note', '')}"
+        + "".join(f"\n{result[k] if k != 'other_programs' else result[k].get('note', '')}"
+                  for k in ("after_restore_error", "folder_lock", "other_programs")
+                  if k in result and (k != "other_programs" or result[k].get("note"))),
         title="Restore",
     ))
 
