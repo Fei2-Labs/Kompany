@@ -1,0 +1,454 @@
+"""Restore, third round: the nine findings of the second review, through the production paths.
+
+Every restore here runs through ``core/restore_cli.py``: the command-line
+restore in its own process, or the dashboard route. Signals between
+processes are files, not sleeps.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+from cryptography.fernet import Fernet
+
+TOKEN = "example-dashboard-token-0123456789abcdef"
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", Fernet.generate_key().decode())
+    data = Path(os.environ["KOMPANY_DATA_DIR"])
+    setup = textwrap.dedent('''
+        import json
+        from kompany.core.engine import KompanyEngine
+        e = KompanyEngine(); e.initialize_company("Example Co", 1.0)
+        e.credentials.set("web_dashboard_token", "example-dashboard-token-0123456789abcdef")
+        e.db.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_marker', 'in-backup', datetime('now'))")
+        e.db.commit()
+        b = e.create_backup(label="example")
+        e.credentials.delete("web_dashboard_token")
+        e.db.execute("UPDATE company_config SET value = 'live' WHERE key = 'example_marker'")
+        e.db.commit()
+        print(json.dumps(b))
+    ''')
+    out = subprocess.run([sys.executable, "-c", setup], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    return data, json.loads(out.stdout.strip().splitlines()[-1])
+
+
+RUN = textwrap.dedent('''
+    import json, os, sys
+    plan = json.loads(sys.argv[1])
+    from kompany.core import restore_cli
+    from kompany.state import backup as backup_module
+    if plan.get("backup_fails"):
+        def failing(self, *a, **k):
+            raise {"disk": OSError(28, "No space left on device"), "taken": FileExistsError("a backup named x already exists"),
+                   "readonly": PermissionError(13, "Permission denied")}[plan["backup_fails"]]
+        backup_module.BackupManager.create_backup = failing
+    if plan.get("raw_fails"):
+        def raw_failing(*a, **k):
+            raise OSError(28, "No space left on device")
+        restore_cli._raw_copy = raw_failing
+    if plan.get("kill_before_copy"):
+        real_check = restore_cli._check_lock
+        def check(db, where):
+            if where == "before the copy":
+                os._exit(17)
+            return real_check(db, where)
+        restore_cli._check_lock = check
+    if plan.get("lose_after_copy"):
+        real_check2 = restore_cli._check_lock
+        def check2(db, where):
+            if where == "before the checkpoint":
+                raise restore_cli.RestoreUnverified("lost on purpose (test)")
+            return real_check2(db, where)
+        restore_cli._check_lock = check2
+    asked = []
+    def confirm(sentence):
+        asked.append(sentence)
+        return sentence
+    try:
+        r = restore_cli.restore_from_command_line(plan["data"], plan["backup"], after_failed_restore=plan.get("after", False),
+                                                  confirm=confirm)
+        print(json.dumps({"ok": True, "result": r, "asked": asked}))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "text": str(exc), "asked": asked}))
+''')
+
+
+def _run(plan: dict) -> dict:
+    out = subprocess.run([sys.executable, "-c", RUN, json.dumps(plan)], capture_output=True, text=True, timeout=300)
+    if plan.get("kill_before_copy"):
+        assert out.returncode == 17, out.stdout + out.stderr
+        return {}
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def _q(data: Path, sql: str, params=()):
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+
+def _marker(data: Path):
+    rows = _q(data, "SELECT value FROM company_config WHERE key = 'example_marker'")
+    return rows[0][0] if rows else None
+
+
+def _start():
+    return subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],
+                          capture_output=True, text=True, timeout=120)
+
+
+def _mark(data: Path):
+    path = data / ".kompany-restore-pending.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+# --- finding 1: a failed automatic backup is not damage ----------------------------------
+
+@pytest.mark.parametrize("why", ["disk", "taken", "readonly"])
+def test_a_failed_automatic_backup_is_a_plain_refusal_never_the_damage_path(folder, why):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "backup_fails": why})
+    assert not answer["ok"] and answer["error"] == "RestoreRefused", answer
+    assert answer["asked"] == [], "the typed confirmation is only for a damaged database"
+    assert "could not be made" in answer["text"] and "damaged" not in answer["text"]
+    assert _marker(data) == "live" and _mark(data) is None
+
+
+def test_the_answer_never_names_another_backup_as_the_automatic_one(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"]})
+    assert answer["ok"]
+    assert answer["result"]["auto_pre_restore_id"] != backup["id"]
+    assert "pre-restore" in answer["result"]["auto_pre_restore_id"]
+
+
+# --- finding 2: a missing or empty live database stays exactly as it was ----------------
+
+@pytest.mark.parametrize("state", ["missing", "empty"])
+def test_a_missing_or_empty_live_database_is_left_exactly_as_it_was(folder, state):
+    data, backup = folder
+    db = data / "kompany.db"
+    for extra in (data / "kompany.db-wal", data / "kompany.db-shm"):
+        extra.unlink(missing_ok=True)
+    if state == "missing":
+        db.unlink()
+    else:
+        db.write_bytes(b"")
+    backups_before = sorted(p.name for p in (data / "backups").iterdir())
+    answer = _run({"data": str(data), "backup": backup["id"]})
+    assert not answer["ok"] and answer["error"] == "RestoreRefused", answer
+    assert ("no live database" if state == "missing" else "is empty") in answer["text"]
+    if state == "missing":
+        assert not db.exists()
+    else:
+        assert db.stat().st_size == 0
+    assert sorted(p.name for p in (data / "backups").iterdir()) == backups_before
+
+
+def test_a_failed_raw_copy_changes_nothing(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "raw_fails": True})
+    assert not answer["ok"] and "No space left" in answer["text"]
+    assert _marker(data) == "live" and _mark(data) is None
+
+
+# --- finding 3: the mark chain and the rescue ------------------------------------------
+
+def _restored_but_not_checked(data, backup):
+    answer = _run({"data": str(data), "backup": backup["id"], "lose_after_copy": True})
+    assert answer["ok"] and answer["result"]["restored"] and "after_restore_error" in answer["result"], answer
+    assert _marker(data) == "in-backup" and _mark(data)
+    return _mark(data)["attempts"][0]["auto_backup_id"]
+
+
+def test_a_write_after_an_unchecked_restore_is_not_called_damage_and_the_rescue_keeps_it(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.close()
+    started = _start()
+    assert started.returncode != 0
+    assert "happened but was not checked" in started.stderr and "This is not damage" in started.stderr
+    answer = _run({"data": str(data), "backup": auto, "after": True})
+    assert answer["ok"], answer
+    safety = answer["result"]["safety_backup_id"]
+    assert safety
+    meta = json.loads((data / "backups" / f"{safety}.json").read_text())
+    kept = sqlite3.connect(meta["path"])
+    assert kept.execute("SELECT value FROM company_config WHERE key = 'written_after'").fetchone() == ("x",)
+    kept.close()
+    assert _marker(data) == "live" and _mark(data) is None
+
+
+def test_an_interrupted_rescue_keeps_the_chain_and_never_says_unchanged(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.close()
+    _run({"data": str(data), "backup": auto, "after": True, "kill_before_copy": True})
+    mark = _mark(data)
+    assert mark and len(mark["attempts"]) == 2 and mark["attempts"][1]["kind"] == "rescue"
+    started = _start()
+    assert started.returncode != 0 and "unchanged" not in started.stderr
+    assert _mark(data) is not None
+    # Running it again gives the same result: checked, old content back, chain gone.
+    again = _run({"data": str(data), "backup": auto, "after": True})
+    assert again["ok"], again
+    assert _marker(data) == "live" and _mark(data) is None
+
+
+def test_equal_row_counts_start_but_are_not_called_fully_checked(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    started = _start()
+    assert started.returncode == 0, started.stderr
+    assert "something may have been changed since" in started.stderr
+    rows = _q(data, "SELECT detail FROM audit_log WHERE event_type = 'backup.restore_checked_at_start'")
+    assert rows and _mark(data) is None
+
+
+def test_a_rescue_whose_backup_file_is_gone_is_refused_plainly(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    meta = json.loads((data / "backups" / f"{auto}.json").read_text())
+    Path(meta["path"]).unlink()
+    answer = _run({"data": str(data), "backup": auto, "after": True})
+    assert not answer["ok"] and "file is gone" in answer["text"]
+    assert _mark(data) is not None
+
+
+def test_a_rescue_over_a_database_that_fails_its_check_keeps_the_raw_copy(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("CREATE TABLE example_bulk (id INTEGER PRIMARY KEY, blob TEXT)")
+    conn.executemany("INSERT INTO example_bulk (blob) VALUES (?)", [("b" * 3000,) for _ in range(200)])
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    size = (data / "kompany.db").stat().st_size
+    with open(data / "kompany.db", "r+b") as fh:
+        fh.seek(size // 2 // 4096 * 4096)
+        fh.write(b"\xff" * 4096)
+    answer = _run({"data": str(data), "backup": auto, "after": True})
+    assert answer["ok"], answer
+    raw = answer["result"]["safety_raw_copy"]
+    assert raw and Path(raw, "kompany.db").exists()
+    assert _marker(data) == "live"
+
+
+def test_doctor_and_status_say_why_without_an_engine(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.close()
+    for cmd in (["doctor"], ["status"]):
+        out = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()", *cmd, "--json"],
+                             capture_output=True, text=True, timeout=120)
+        assert out.returncode == 1, out.stdout + out.stderr
+        report = json.loads(out.stdout)
+        assert report["engine"] == "cannot start" and "--after-failed-restore" in report["restore_mark"]["command"]
+
+
+# --- findings 4 and 9: the dashboard after the copy, and the protected settings --------
+
+@pytest.fixture
+def dashboard(folder, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from kompany.core.engine import KompanyEngine
+    from kompany.interfaces import api
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
+
+    data, backup = folder
+    e = KompanyEngine()
+    e.settings.web_dashboard_token = TOKEN
+    e.remember_dashboard_token()
+    monkeypatch.setattr(api, "_engine", e)
+    client = TestClient(api.app, base_url="http://127.0.0.1:8000")
+    client.cookies.set("kompany_dashboard_session", _dashboard_session_value(TOKEN))
+    yield e, backup, client
+    e.db.close()
+
+
+def test_a_failure_after_the_copy_is_restored_but_with_the_restart_mark(dashboard, monkeypatch):
+    from kompany.core import maintenance, restart_needed
+
+    engine, backup, client = dashboard
+
+    def broken(*_a, **_k):
+        raise OSError("example failure after the copy")
+
+    monkeypatch.setattr("kompany.core.restore_cli._after_the_copy", broken)
+    r = client.post(f"/backups/{backup['id']}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["restored"] is True and "example failure after the copy" in r.json()["after_restore_error"]
+    assert restart_needed.pending_here() is not None and maintenance.active()
+
+
+def test_an_unexpected_error_before_the_copy_ends_maintenance(dashboard, monkeypatch):
+    from kompany.core import maintenance
+
+    engine, backup, client = dashboard
+
+    def broken(*_a, **_k):
+        raise OSError("example failure before the copy")
+
+    monkeypatch.setattr("kompany.core.restore_cli._write_mark", broken)
+    r = client.post(f"/backups/{backup['id']}/restore")
+    assert r.status_code == 500 and "did not happen" in r.json()["detail"]
+    assert not maintenance.active()
+
+
+def test_a_request_that_never_ends_lets_the_restore_refuse_and_end_maintenance(dashboard, monkeypatch):
+    from kompany.core import maintenance, restore_cli
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 0.5)
+    maintenance.request_started()  # a request that does not finish
+    try:
+        r = client.post(f"/backups/{backup['id']}/restore")
+    finally:
+        maintenance.request_finished()
+    assert r.status_code == 409 and "did not finish in time" in r.json()["detail"]
+    assert not maintenance.active()
+
+
+@pytest.mark.parametrize("where", ["command line", "dashboard"])
+def test_the_answer_names_the_protected_settings_that_differ(folder, where, monkeypatch, request):
+    data, backup = folder
+    if where == "command line":
+        result = _run({"data": str(data), "backup": backup["id"]})["result"]
+    else:
+        engine, backup, client = request.getfixturevalue("dashboard")
+        result = client.post(f"/backups/{backup['id']}/restore").json()
+    assert result["changed_protected_settings"] == ["web_dashboard_token"]
+    assert "Log out everywhere" in result["protected_note"] and "web_dashboard_token" in result["protected_note"]
+
+
+# --- finding 6: fork while the database lock is held -------------------------------------
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_child_forked_while_the_database_lock_is_held_refuses_at_once(folder):
+    import threading
+
+    from kompany.core.engine import KompanyEngine
+
+    e = KompanyEngine()
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with e.db.locked():
+            held.set()
+            release.wait(30)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    assert held.wait(10)
+    pid = os.fork()
+    if pid == 0:
+        code = 3
+        try:
+            e.db.execute("SELECT 1")
+        except Exception as exc:  # noqa: BLE001
+            code = 0 if type(exc).__name__ == "ForkedDatabaseError" else 4
+        os._exit(code)
+    deadline = time.monotonic() + 20
+    status = None
+    while time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        time.sleep(0.05)
+    release.set()
+    t.join(10)
+    if status is None or not os.WIFEXITED(status):
+        os.kill(pid, 9)
+        pytest.fail("the child hung on the inherited lock")
+    assert os.WEXITSTATUS(status) == 0
+    e.db.close()
+
+
+# --- finding 7: a new data folder is 0700 --------------------------------------------------
+
+def test_a_new_data_folder_is_0700_and_an_inherited_0775_one_is_left_and_reported(tmp_path, monkeypatch):
+    from kompany.core.engine import KompanyEngine
+
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    new = tmp_path / "brand-new-data"
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(new))
+    e = KompanyEngine()
+    assert stat.S_IMODE(new.stat().st_mode) == 0o700
+    e.db.close()
+    old = tmp_path / "inherited"
+    old.mkdir()
+    os.chmod(old, 0o775)
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(old))
+    e2 = KompanyEngine()
+    assert stat.S_IMODE(old.stat().st_mode) == 0o775  # not changed
+    from kompany.core.doctor import check_file_rights
+
+    assert "chmod 700" in check_file_rights(e2)["fix"]
+    e2.db.close()
+
+
+# --- finding 8: the mark is settled before anything opens the live database ---------------
+
+def test_effective_settings_settles_the_mark_before_any_other_open(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    script = textwrap.dedent('''
+        import json, sys
+        events = []
+        def hook(event, args):
+            if event == "sqlite3.connect":
+                events.append(str(args[0]))
+        sys.addaudithook(hook)
+        from kompany.core.effective_settings import load_effective_settings
+        load_effective_settings()
+        print(json.dumps(events))
+    ''')
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    events = [e for e in json.loads(out.stdout.strip().splitlines()[-1]) if "kompany.db" in e]
+    assert events and "mode=rw" in events[0], events  # the settle's own check comes first
+    assert _mark(data) is None
+
+
+def test_a_mark_that_does_not_pass_stops_effective_settings_and_changes_nothing(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    before = (data / "kompany.db").read_bytes()
+    out = subprocess.run([sys.executable, "-c", "from kompany.core.effective_settings import load_effective_settings; "
+                          "load_effective_settings()"], capture_output=True, text=True, timeout=120)
+    assert out.returncode != 0 and "RestoreUnverified" in out.stderr
+    assert (data / "kompany.db").read_bytes() == before
