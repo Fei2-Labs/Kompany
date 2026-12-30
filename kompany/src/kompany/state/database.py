@@ -97,9 +97,13 @@ class Database:
         self._tx_depth = 0
         if shared:
             from kompany.core.data_folder import data_folder
+            from kompany.core.restore_cli import check_mark_at_start
 
             folder = data_folder(data_dir)
             folder.hold()
+            # A restore that is not checked yet is settled before anything opens
+            # the database here (schema, migrations, reads): every opener passes this.
+            check_mark_at_start(data_dir)
             folder.wait_for_restore()
             folder.register(self)
             self._folder = folder
