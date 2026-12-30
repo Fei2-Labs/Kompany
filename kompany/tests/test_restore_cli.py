@@ -77,3 +77,252 @@ def test_a_command_line_restore_restores_and_keeps_the_files_as_they_were(folder
     # The raw copy is not a backup in the list.
     listing = subprocess.run(CLI + ["backups", "--json"], capture_output=True, text=True, timeout=120)
     assert raw.name not in listing.stdout
+
+
+# --- a child that runs the restore with test hooks --------------------------------
+#
+# The hooks are set up by the child script below, never by Kompany itself.
+
+RUNNER = textwrap.dedent('''
+    import json, os, sys, threading, time
+    plan = json.loads(sys.argv[1])
+    events = []
+    if plan.get("record"):
+        def hook(event, args):
+            if event == "sqlite3.connect":
+                events.append(["connect", str(args[0])])
+            elif event == "open" and isinstance(args[0], str) and args[0].endswith("manifest.json.tmp"):
+                events.append(["manifest", args[0]])
+        sys.addaudithook(hook)
+    from kompany.core import restore_cli
+    from kompany.state import lock_probe
+    real_check = lock_probe.lock_still_held
+    point = {"n": 0}
+    def check(db_path):
+        point["n"] += 1
+        n = point["n"]
+        if plan.get("sync"):
+            open(plan["sync"] + f".at{n}", "w").close()
+            while not os.path.exists(plan["sync"] + f".go{n}"):
+                time.sleep(0.01)
+        if plan.get("lose_at") == n:
+            return False, "lost on purpose (test)"
+        return real_check(db_path)
+    lock_probe.lock_still_held = check
+    if plan.get("open_db_first"):
+        held_fd = os.open(os.path.join(plan["data"], "kompany.db"), os.O_RDONLY)
+    if plan.get("thread"):
+        threading.Thread(target=time.sleep, args=(30,), daemon=True).start()
+    if plan.get("platforms") is not None:
+        restore_cli.LOCK_TESTED_PLATFORMS = tuple(plan["platforms"])
+    if plan.get("touch_db_while_locked"):
+        real_match = restore_cli._match_page_size
+        def match(prepared, live):
+            open(os.path.join(plan["data"], "kompany.db"), "rb").close()
+            return real_match(prepared, live)
+        restore_cli._match_page_size = match
+    try:
+        result = restore_cli.restore_from_command_line(plan["data"], plan["backup"],
+                                                       after_failed_restore=plan.get("after", False))
+        print(json.dumps({"ok": True, "result": result, "events": events}))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "text": str(exc), "events": events}))
+''')
+
+
+def _run(plan: dict, background=False):
+    cmd = [sys.executable, "-c", RUNNER, json.dumps(plan)]
+    if background:
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def _start_engine():
+    return subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_nothing_opens_the_database_before_the_raw_copy_is_listed(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "record": True})
+    assert answer["ok"], answer
+    kinds = [kind for kind, path in answer["events"]
+             if kind == "manifest" or path.endswith("kompany.db")]
+    assert kinds and kinds[0] == "manifest", answer["events"]
+
+
+def test_with_a_wal_file_the_raw_copy_has_it_and_comes_before_sqlite(folder):
+    data, backup = folder
+    # Leave a -wal behind: a writer that ends without closing its connection.
+    leave = textwrap.dedent('''
+        import os, sqlite3, sys
+        c = sqlite3.connect(sys.argv[1]); c.execute("PRAGMA wal_autocheckpoint=0")
+        c.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_in_wal', '1', datetime('now'))")
+        c.commit(); os._exit(0)
+    ''')
+    subprocess.run([sys.executable, "-c", leave, str(data / "kompany.db")], check=True, timeout=60)
+    assert (data / "kompany.db-wal").stat().st_size > 0
+    answer = _run({"data": str(data), "backup": backup["id"], "record": True})
+    assert answer["ok"], answer
+    kinds = [kind for kind, path in answer["events"] if kind == "manifest" or path.endswith("kompany.db")]
+    assert kinds[0] == "manifest"
+    raw = Path(answer["result"]["raw_copy"])
+    names = {f["name"] for f in json.loads((raw / "manifest.json").read_text())["files"]}
+    assert "kompany.db-wal" in names
+
+
+def _outside_try(db: Path) -> dict:
+    probe = textwrap.dedent('''
+        import json, sqlite3, sys
+        r = {}
+        c = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)
+        try:
+            c.execute("BEGIN IMMEDIATE"); c.execute("ROLLBACK"); r["write"] = "got in"
+        except sqlite3.OperationalError as e: r["write"] = str(e)
+        try:
+            c.execute("SELECT count(*) FROM company_config").fetchone(); r["read"] = "got in"
+        except sqlite3.OperationalError as e: r["read"] = str(e)
+        print(json.dumps(r))
+    ''')
+    out = subprocess.run([sys.executable, "-c", probe, str(db)], capture_output=True, text=True, timeout=60)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_from_the_lock_to_the_release_no_other_process_gets_in(folder, tmp_path):
+    """At every lock check (before the copy, before the checkpoint, before the release)."""
+    data, backup = folder
+    sync = str(tmp_path / "sync")
+    child = _run({"data": str(data), "backup": backup["id"], "sync": sync}, background=True)
+    import time
+
+    seen = []
+    for n in (1, 2, 3):
+        deadline = time.time() + 120
+        while not os.path.exists(f"{sync}.at{n}") and time.time() < deadline:
+            time.sleep(0.02)
+        assert os.path.exists(f"{sync}.at{n}"), child.stderr.read() if child.poll() is not None else "no point"
+        seen.append(_outside_try(data / "kompany.db"))
+        open(f"{sync}.go{n}", "w").close()
+    out, err = child.communicate(timeout=300)
+    assert json.loads(out.strip().splitlines()[-1])["ok"], out + err
+    for got in seen:
+        assert "locked" in got["write"] and "locked" in got["read"], seen
+    assert _outside_try(data / "kompany.db") == {"write": "got in", "read": "got in"}
+
+
+def test_a_program_that_waits_during_the_restore_writes_into_the_restored_database(folder, tmp_path):
+    data, backup = folder
+    inode = os.stat(data / "kompany.db").st_ino
+    sync = str(tmp_path / "sync")
+    child = _run({"data": str(data), "backup": backup["id"], "sync": sync}, background=True)
+    import time
+
+    while not os.path.exists(f"{sync}.at1"):
+        time.sleep(0.02)
+    writer = subprocess.Popen([sys.executable, "-c", textwrap.dedent('''
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1], timeout=120)
+        c.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_waiting', 'x', datetime('now'))")
+        c.commit(); print("committed")
+    '''), str(data / "kompany.db")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    assert writer.poll() is None  # it waits
+    for n in (1, 2, 3):
+        while not os.path.exists(f"{sync}.at{n}"):
+            time.sleep(0.02)
+        open(f"{sync}.go{n}", "w").close()
+    out, _ = child.communicate(timeout=300)
+    assert json.loads(out.strip().splitlines()[-1])["ok"]
+    wout, werr = writer.communicate(timeout=180)
+    assert wout.strip() == "committed", werr
+    assert _marker(data) == "in-backup"
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    assert conn.execute("SELECT value FROM company_config WHERE key = 'example_waiting'").fetchone() == ("x",)
+    conn.close()
+    assert os.stat(data / "kompany.db").st_ino == inode
+
+
+def test_a_lost_lock_before_the_copy_stops_keeps_the_mark_and_the_next_start_clears_it(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "lose_at": 1})
+    assert not answer["ok"] and answer["error"] == "RestoreUnverified", answer
+    assert (data / ".kompany-restore-pending.json").exists()
+    assert _marker(data) == "live"
+    started = _start_engine()
+    assert started.returncode == 0, started.stderr
+    assert not (data / ".kompany-restore-pending.json").exists()
+    assert _marker(data) == "live"
+
+
+def test_a_lost_lock_after_the_copy_keeps_the_mark_and_the_next_start_checks_the_restored_data(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
+    assert not answer["ok"] and answer["error"] == "RestoreUnverified", answer
+    assert (data / ".kompany-restore-pending.json").exists()
+    assert _marker(data) == "in-backup"  # the copy was committed
+    started = _start_engine()
+    assert started.returncode == 0, started.stderr
+    assert not (data / ".kompany-restore-pending.json").exists()
+
+
+def test_a_mark_that_does_not_pass_stops_the_start_and_names_the_command(folder):
+    data, backup = folder
+    _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
+    mark_path = data / ".kompany-restore-pending.json"
+    mark = json.loads(mark_path.read_text())
+    mark["table_counts"]["company_config"] += 1  # does not match the data any more
+    mark_path.write_text(json.dumps(mark))
+    started = _start_engine()
+    assert started.returncode != 0
+    assert f"kompany restore {mark['auto_backup_id']} --after-failed-restore" in started.stderr
+    assert mark_path.exists()
+    # The command named there writes the automatic backup back and clears the mark.
+    again = _run({"data": str(data), "backup": mark["auto_backup_id"], "after": True})
+    assert again["ok"], again
+    assert not mark_path.exists()
+    assert _marker(data) == "live"
+
+
+def test_after_failed_restore_refuses_another_backup_than_the_one_in_the_mark(folder):
+    data, backup = folder
+    _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
+    answer = _run({"data": str(data), "backup": backup["id"], "after": True})
+    assert not answer["ok"] and "not the automatic backup named in the mark" in answer["text"]
+
+
+def test_opening_a_database_file_while_the_lock_is_held_is_stopped(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "touch_db_while_locked": True})
+    assert not answer["ok"] and answer["error"] == "GuardedFileOpened", answer
+    assert _marker(data) == "live"
+
+
+def test_a_database_file_open_in_this_program_before_the_lock_stops_the_restore(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "open_db_first": True})
+    assert not answer["ok"] and "has the database files open" in answer["text"], answer
+    assert _marker(data) == "live"
+
+
+def test_another_thread_in_this_program_stops_the_restore(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "thread": True})
+    assert not answer["ok"] and "other threads" in answer["text"]
+
+
+def test_a_system_where_the_gap_tests_did_not_pass_is_refused(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"], "platforms": []})
+    assert not answer["ok"] and "not verified on this system" in answer["text"]
+    assert _marker(data) == "live"
+
+
+def test_the_dashboard_and_the_sdk_name_the_command(folder):
+    from kompany.core.restore_cli import DASHBOARD_REFUSAL, refusal_for_entrance
+
+    assert refusal_for_entrance("cli") is None
+    for entrance in ("dashboard", "sdk", "api", "mcp"):
+        assert refusal_for_entrance(entrance) == DASHBOARD_REFUSAL
+    assert "kompany restore" in DASHBOARD_REFUSAL
