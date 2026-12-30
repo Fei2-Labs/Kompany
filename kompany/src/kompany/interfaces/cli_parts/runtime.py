@@ -502,7 +502,7 @@ def restore(
     """Restore a SQLite snapshot. Auto-creates a pre-restore backup."""
     engine = _get_engine(config)
     try:
-        result = engine.restore_backup(backup_id)
+        result = engine.restore_backup(backup_id, actor=_cli_actor())
     except FileNotFoundError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
@@ -512,7 +512,8 @@ def restore(
     console.print(Panel(
         f"Restored: {result['id']}\n"
         f"Auto pre-restore: {result['auto_pre_restore_id']}\n"
-        f"Restored at: {result['restored_at']}",
+        f"Restored at: {result['restored_at']}\n"
+        f"{result.get('note', '')}",
         title="Restore",
     ))
 

@@ -395,7 +395,7 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
 
     if name == "kompany_backup_restore":
         try:
-            return engine.restore_backup(arguments["backup_id"])
+            return engine.restore_backup(arguments["backup_id"], actor=mcp_actor())
         except FileNotFoundError as exc:
             return {"error": str(exc)}
 

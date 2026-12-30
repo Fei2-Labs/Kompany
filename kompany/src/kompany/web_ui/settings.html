@@ -889,9 +889,10 @@
         if (!confirming) { confirming = true; del.textContent = "[ × confirm ]"; return; }
         del.disabled = true;
         try {
-          const r = await fetch(`/credentials/${encodeURIComponent(entry.name)}`, { method: "DELETE" });
+          const r = await fetch(`/credentials/${encodeURIComponent(entry.name)}`, { method: "DELETE", headers: { Accept: "application/json" } });
+          const d = await r.json().catch(() => ({}));
           if (r.ok) { crShow(`✓ ${entry.name} deleted`, true); crLoad(); igLoad(); }
-          else crShow("✗ delete failed", false);
+          else crShow("✗ " + (d.detail || "delete failed"), false);
         } catch (e) { crShow("delete failed: " + e.message, false); }
         finally { del.disabled = false; }
       });

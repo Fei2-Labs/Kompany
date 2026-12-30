@@ -186,7 +186,20 @@ class KompanyEngine(
         self._config_path = config_path
         self.settings = KompanySettings.load(config_path)
         self.settings.data_dir.mkdir(parents=True, exist_ok=True)
-        self.db = Database(self.settings.data_dir)
+        # Open the database only while no restore of this data folder runs in
+        # this process, and remember which restore count it was opened at
+        # (core/data_folder.py). In the thread that runs a restore, opening is
+        # refused at once: the lock would let it in.
+        from kompany.core.approval_identity import RESTORE_RUNNING_TEXT, RestoreRunning
+        from kompany.core.data_folder import data_folder
+
+        folder = data_folder(self.settings.data_dir)
+        if folder.restore_running_here():
+            raise RestoreRunning(RESTORE_RUNNING_TEXT)
+        with folder.lock:
+            self.db = Database(self.settings.data_dir)
+            self._restore_generation = folder.restores
+            self._folder = folder
         self.ledger = Ledger(self.db)
         self.journal = Journal(self.db)
         self.projects = Projects(self.db)

@@ -52,16 +52,29 @@ def _patch_getme(monkeypatch, payload, *, raise_http=None):
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
 
+TOKEN = "example-dashboard-token-0123456789abcdef"
+
+
+def _logged_in_client(api_module):
+    """The chat-id allowlist is a protected setting: changing it needs the dashboard login."""
+    from fastapi.testclient import TestClient
+
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
+
+    api_module.get_engine().settings.web_dashboard_token = TOKEN
+    client = TestClient(api_module.app)
+    client.cookies.set("kompany_dashboard_session", _dashboard_session_value(TOKEN))
+    return client
+
+
 def test_connect_telegram_verifies_then_stores(telegram_env, monkeypatch):
     """POST /integrations/telegram/connect calls getMe, stores both
     credentials in the vault, returns ok=True with the bot username."""
-    from fastapi.testclient import TestClient
-
     _patch_getme(
         monkeypatch,
         {"ok": True, "result": {"id": 42, "username": "kompany_bot"}},
     )
-    client = TestClient(telegram_env.app)
+    client = _logged_in_client(telegram_env)
 
     r = client.post(
         "/integrations/telegram/connect",
@@ -79,8 +92,6 @@ def test_connect_telegram_verifies_then_stores(telegram_env, monkeypatch):
 
 def test_connect_telegram_rejects_bad_token(telegram_env, monkeypatch):
     """A 401 from getMe returns ok=False and writes nothing to the vault."""
-    from fastapi.testclient import TestClient
-
     _patch_getme(
         monkeypatch,
         None,
@@ -92,7 +103,7 @@ def test_connect_telegram_rejects_bad_token(telegram_env, monkeypatch):
             fp=io.BytesIO(b'{"ok":false}'),
         ),
     )
-    client = TestClient(telegram_env.app)
+    client = _logged_in_client(telegram_env)
 
     r = client.post(
         "/integrations/telegram/connect",
@@ -110,8 +121,6 @@ def test_connect_telegram_rejects_bad_token(telegram_env, monkeypatch):
 def test_connect_telegram_empty_token_keeps_saved(telegram_env, monkeypatch):
     """Empty bot_token means "keep the saved token" — verifies the saved
     one, updates only allowed_chat_ids. Mirrors the Resend pattern."""
-    from fastapi.testclient import TestClient
-
     eng = telegram_env.get_engine()
     eng.credentials.set("telegram_bot_token", "saved:token")
     eng.credentials.set("telegram_allowed_chat_ids", "old")
@@ -120,7 +129,7 @@ def test_connect_telegram_empty_token_keeps_saved(telegram_env, monkeypatch):
         monkeypatch,
         {"ok": True, "result": {"id": 42, "username": "kompany_bot"}},
     )
-    client = TestClient(telegram_env.app)
+    client = _logged_in_client(telegram_env)
 
     r = client.post(
         "/integrations/telegram/connect",

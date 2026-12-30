@@ -1173,6 +1173,7 @@ def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engi
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
     engine.set_credential("telegram_bot_token", "secret-token")
 
+    engine.settings.web_dashboard_token = "example-dashboard-token-0123456789abcdef"  # a logged-in dashboard
     result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
 
     assert result == {"rotated": 1, "names": ["telegram_bot_token"]}
@@ -1534,7 +1535,7 @@ def test_engine_restore_backup_reverts_state_and_audits(engine):
     )
     assert engine.ledger.get_balance() == 75.0
 
-    result = engine.restore_backup(snap["id"])
+    result = engine.restore_backup(snap["id"], actor=Actor("cli"))
 
     assert result["id"] == snap["id"]
     assert result["auto_pre_restore_id"]
@@ -1552,7 +1553,7 @@ def test_engine_restore_backup_unknown_raises(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=10.0)
 
     with pytest.raises(FileNotFoundError):
-        engine.restore_backup("nope")
+        engine.restore_backup("nope", actor=Actor("cli"))
 
 
 def test_approval_required_creates_pending_request(engine):

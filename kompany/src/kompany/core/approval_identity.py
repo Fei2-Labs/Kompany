@@ -76,8 +76,28 @@ LOGIN_STEPS = (
 )
 
 
+FIRST_LOGIN_IN_TERMINAL = (
+    "login, chat and vault settings cannot be changed here without a dashboard login; "
+    "the first dashboard login is set up in the terminal or in config.yaml. " + LOGIN_STEPS
+)
+
+
 class ApprovalRefused(PermissionError):
     """The entrance may not perform this action."""
+
+
+class EngineOutdated(ApprovalRefused):
+    """A backup was restored after this engine object opened its database."""
+
+
+class RestoreRunning(ApprovalRefused):
+    """A restore of this data folder runs in the calling thread."""
+
+
+RESTORE_RUNNING_TEXT = (
+    "a restore of this data folder is running in this same thread; opening an engine for it, "
+    "changing login, chat or vault settings and a second restore are refused until it has finished"
+)
 
 
 @dataclass(frozen=True)
@@ -227,7 +247,7 @@ def _budget_is_zero(payload: dict | None) -> bool:
 def _local_refusal(action: str, action_type: str | None, payload: dict | None, handled_types) -> str | None:
     """The rules for a local browser without login (no token configured)."""
     if action == PROTECTED_SETTING:
-        return None  # needed to set up the login in the first place
+        return FIRST_LOGIN_IN_TERMINAL
     if action != APPROVE:
         return f"this needs a dashboard login. {LOGIN_STEPS}"
     if action_type not in LOCAL_APPROVABLE:
@@ -299,7 +319,15 @@ def refusal(
     if action == PROTECTED_SETTING:
         if entrance in (MCP, AUTO_APPROVE_POLICY, SYSTEM, TELEGRAM):
             return f"{entrance} callers cannot change login, chat or vault settings"
-        return None
+        if entrance == API:
+            if not str(getattr(settings, "web_dashboard_token", "") or ""):
+                return FIRST_LOGIN_IN_TERMINAL
+            return ("a token caller cannot change login, chat or vault settings; "
+                    "log in to the dashboard or use the terminal")
+        if entrance == DASHBOARD and not str(getattr(settings, "web_dashboard_token", "") or ""):
+            # The login can be gone between the route's check and the write.
+            return FIRST_LOGIN_IN_TERMINAL
+        return None  # dashboard with a login, the command line, the SDK in this process
     if action == SESSIONS_END:
         if entrance == DASHBOARD or (entrance == CLI and actor.delegated):
             return None
@@ -388,5 +416,5 @@ __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "SESSIONS_END", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
+    "EngineOutdated", "FIRST_LOGIN_IN_TERMINAL", "RESTORE_RUNNING_TEXT", "RestoreRunning", "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
 ]

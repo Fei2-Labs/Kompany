@@ -5,6 +5,7 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from kompany.core.event_hub import get_event_hub
@@ -34,6 +35,10 @@ from kompany.state.shadow_costs import ShadowCostStore
 from kompany.state.templates import TemplateAlreadyApplied, TemplateNotFound
 from kompany.state.tool_authorization import ToolAuthorizationStore
 
+RESTORE_RESTART_NOTE = (
+    "Restart the engine or the app: settings already loaded (the dashboard token, "
+    "Telegram chat ids, the mobile token) keep their old values until then."
+)
 
 
 class EngineOpsMixin:
@@ -364,17 +369,39 @@ class EngineOpsMixin:
         """List all SQLite snapshots, newest first."""
         return self.backups.list_backups()
 
-    def restore_backup(self, backup_id: str) -> dict:
+    def restore_backup(self, backup_id: str, *, actor) -> dict:
         """Restore a snapshot, automatically creating a pre-restore backup.
 
-        Re-binds dependent stores so subsequent queries see the restored state
-        without restarting the process. Raises ``FileNotFoundError`` if the
-        backup does not exist.
-        """
-        meta = self.backups.get(backup_id)
-        if meta is None:
-            raise FileNotFoundError(f"Backup '{backup_id}' not found")
+        Re-binds the stores to the restored database. Settings already loaded
+        in the running engine (tokens, chat ids) keep their values until the
+        engine is restarted; the answer says so. Raises ``FileNotFoundError``
+        if the backup does not exist.
 
+        A restore replaces login, chat and vault settings, so ``actor`` needs
+        the right to change them (``core/approval_identity.py``): the dashboard
+        login, the command line or the SDK. In this process, restores and
+        changes of those settings for the same data folder run one after the
+        other, through any engine object (``core/data_folder.py``); ordinary
+        writes and other programs are not covered. The note that a
+        dashboard token was seen is read at the swap and written again after it.
+        """
+        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+
+        actor = require_actor(actor)
+        self._refuse_if_restore_runs_here()
+        with self._protected_settings_lock():
+            self._refuse_if_outdated(actor, "backup_restore", "restore")
+            self.check_authority(
+                actor, PROTECTED_SETTING,
+                detail={"setting": "backup_restore", "change": "restore", "backup_id": backup_id},
+            )
+            meta = self.backups.get(backup_id)
+            if meta is None:
+                raise FileNotFoundError(f"Backup '{backup_id}' not found")
+            return self._restore_backup_file(backup_id, meta, actor)
+
+    def _restore_backup_file(self, backup_id: str, meta: dict, actor) -> dict:
+        """The swap itself; the caller holds the settings lock and checked the actor."""
         # 1. Auto pre-restore snapshot (recorded in current live audit).
         auto_meta = self.backups.create_backup(
             label=f"pre-restore-{backup_id}", kind="auto"
@@ -385,7 +412,36 @@ class EngineOpsMixin:
             detail={"id": auto_meta["id"], "for_restore": backup_id},
         )
 
-        # 2. Close live DB and swap file.
+        # 2. Close live DB and swap file. Whether a login was ever there is
+        # read now, at the swap: from the live database or the running settings.
+        token_seen = self.dashboard_token_was_set() or bool(
+            str(getattr(self.settings, "web_dashboard_token", "") or "")
+        )
+        # From here on the file can change: every other engine object of this
+        # folder in this process holds an outdated connection. This engine
+        # rebinds its stores and stays usable.
+        # In this thread, opening an engine for the folder, a protected change
+        # and a second restore are refused until the restore has finished.
+        folder = self._data_folder()
+        folder.restoring_thread = threading.get_ident()
+        folder.restores += 1
+        self._restore_generation = folder.restores
+        try:
+            return self._swap_and_rebind(backup_id, meta, actor, auto_meta)
+        finally:
+            # A restore never takes away the note that a login was there,
+            # also when it fails half way.
+            self._token_seen_cached = False
+            if token_seen:
+                try:
+                    self.remember_dashboard_token()
+                except Exception:  # noqa: BLE001 — never hide the restore's own error
+                    import logging
+
+                    logging.getLogger(__name__).exception("Could not write the dashboard_token_seen note")
+            folder.restoring_thread = None
+
+    def _swap_and_rebind(self, backup_id: str, meta: dict, actor, auto_meta: dict) -> dict:
         self.db.close()
         result = self.backups.restore_backup(backup_id)
 
@@ -456,12 +512,15 @@ class EngineOpsMixin:
                 "id": backup_id,
                 "auto_pre_restore_id": auto_meta["id"],
                 "restored_from": result["restored_from"],
+                **(actor.record() if actor is not None else {}),
             },
         )
         return {
             **meta,
             "restored_at": result["restored_at"],
             "auto_pre_restore_id": auto_meta["id"],
+            "restart_required": True,
+            "note": RESTORE_RESTART_NOTE,
         }
 
     def export_company(

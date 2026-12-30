@@ -88,7 +88,7 @@ class KompanySettingsOps:
 
     def restore_backup(self, backup_id: str) -> dict[str, Any]:
         """Restore a SQLite snapshot."""
-        return self._engine.restore_backup(backup_id)
+        return self._engine.restore_backup(backup_id, actor=_sdk_actor())
 
     def model_source(self) -> dict[str, Any] | None:
         """Active model source as a plain dict; ``None`` = legacy billing.
