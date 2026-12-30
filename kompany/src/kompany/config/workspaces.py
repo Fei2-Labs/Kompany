@@ -33,6 +33,7 @@ Tests override the registry location via ``KOMPANY_WORKSPACES_FILE``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -86,7 +87,7 @@ def load_registry() -> dict[str, Any]:
         return _seed_registry()
     try:
         data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: broken JSON, or not UTF-8
         return _seed_registry()
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict):
         return _seed_registry()
@@ -251,7 +252,7 @@ def _registry_snapshot() -> tuple[dict[str, Any] | None, str | None]:
         text = path.read_text()
     except FileNotFoundError:
         return None, None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: not UTF-8 (UnicodeDecodeError)
         return None, f"the workspace list {path} cannot be read ({type(exc).__name__})"
     try:
         data = json.loads(text)
@@ -507,20 +508,60 @@ def remove(name: str) -> dict[str, Any]:
     return payload
 
 
+def _missing_parents(path: Path) -> list[Path]:
+    """``path`` and its parents that do not exist yet, deepest first."""
+    missing = []
+    for p in [path, *path.parents]:
+        if os.path.lexists(p):
+            break
+        missing.append(p)
+    return missing
+
+
 def create(name: str, label: str = "") -> dict[str, Any]:
     """Create a fresh workspace dir under ``~/.kompany-workspaces/<name>``
-    and register it. Onboarding then runs against it after a switch."""
+    and register it. Onboarding then runs against it after a switch.
+
+    All or nothing: when any step fails, what this run made (the mark, the
+    folder, its parents, the list's temporary file and folders) is removed
+    again, and only that; a folder or file that was there before is never
+    touched. Every failure says "Nothing was created" with the reason.
+    """
     root = Path(
         os.environ.get("KOMPANY_WORKSPACES_ROOT", DEFAULT_WORKSPACES_ROOT)
     ).expanduser()
     target = root / name
     if not _NAME_RE.match(name):
         register(name, str(target), label=label)  # raises the plain name error
-    # The folder and its mark first; only then the list: all or nothing.
-    mark_needs_login(target, doing="created")
+    reg = registry_path()
+    reg_tmp = reg.with_suffix(reg.suffix + ".tmp")
+    made_dirs = _missing_parents(target) + [p for p in _missing_parents(reg.parent) if p not in _missing_parents(target)]
+    mark = target / NEEDS_LOGIN_FILENAME
+    mark_was_there = os.path.lexists(mark)
+    tmp_was_there = os.path.lexists(reg_tmp)
     try:
+        if name in load_registry()["workspaces"]:
+            raise WorkspaceError(f"Workspace {name!r} already exists. Nothing was created.")
+        # The folder and its mark first; only then the list.
+        mark_needs_login(target, doing="created")
         payload = register(name, str(target), label=label)
-    except WorkspaceError:
+    except BaseException as exc:
+        if not mark_was_there:
+            with contextlib.suppress(OSError):
+                mark.unlink()
+        if not tmp_was_there:
+            with contextlib.suppress(OSError):
+                reg_tmp.unlink()
+        for folder in sorted(made_dirs, key=lambda p: len(p.parts), reverse=True):
+            with contextlib.suppress(OSError):
+                folder.rmdir()  # only when empty: whatever else appeared there stays
+        if isinstance(exc, WorkspaceError):
+            text = str(exc)
+            raise WorkspaceError(text if "Nothing was created" in text else f"{text} Nothing was created.") from exc
+        if isinstance(exc, Exception):
+            raise WorkspaceError(
+                f"Could not create workspace {name!r}: {type(exc).__name__}: {exc}. Nothing was created."
+            ) from exc
         raise
     payload["created"] = True
     return payload

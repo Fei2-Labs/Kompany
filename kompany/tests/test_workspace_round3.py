@@ -253,3 +253,106 @@ def test_a_database_that_keeps_changing_is_unknown_not_no_login(registry, monkey
         assert "changed while it was read" in state["unknown"][0]["why"]
     finally:
         holder.communicate("done\n", timeout=60)
+
+
+# --- I4R2-3: creating a workspace is all or nothing ------------------------------------
+
+
+def _tree(root: Path) -> dict:
+    return {str(p.relative_to(root)): (p.is_dir(), p.read_bytes() if p.is_file() else None)
+            for p in sorted(root.rglob("*"))}
+
+
+def test_a_list_that_cannot_be_saved_after_the_mark_leaves_nothing_behind(registry, monkeypatch):
+    blocker = registry / "blocker"
+    blocker.write_text("a file where the list's folder should be")
+    monkeypatch.setenv("KOMPANY_WORKSPACES_FILE", str(blocker / "workspaces.json"))
+    before = _tree(registry)
+    with pytest.raises(workspaces.WorkspaceError, match="Nothing was created") as err:
+        workspaces.create("cannot")
+    assert "FileExistsError" in str(err.value) or "NotADirectoryError" in str(err.value)
+    assert _tree(registry) == before  # no folder, no mark, no parent folder
+
+
+def test_a_failure_while_saving_removes_the_temporary_list_too(registry, monkeypatch):
+    real = workspaces._save_registry
+
+    def half_saved(data):
+        path = workspaces.registry_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.with_suffix(path.suffix + ".tmp").write_text("{}")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(workspaces, "_save_registry", half_saved)
+    before = _tree(registry)
+    with pytest.raises(workspaces.WorkspaceError, match="No space left on device. Nothing was created"):
+        workspaces.create("full")
+    assert _tree(registry) == before
+    monkeypatch.setattr(workspaces, "_save_registry", real)
+    assert workspaces.create("full")["created"] is True  # nothing left over blocks a second try
+
+
+def test_a_folder_that_was_there_before_is_never_touched(registry, monkeypatch):
+    target = registry / "workspaces" / "kept"
+    target.mkdir(parents=True)
+    (target / "notes.txt").write_text("the user's own file")
+    monkeypatch.setattr(workspaces, "register", lambda *a, **k: (_ for _ in ()).throw(OSError(13, "Permission denied")))
+    before = _tree(registry)
+    with pytest.raises(workspaces.WorkspaceError, match="Nothing was created"):
+        workspaces.create("kept")
+    assert _tree(registry) == before
+
+
+def test_an_interruption_in_the_middle_also_removes_what_was_made(registry, monkeypatch):
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(workspaces, "register", interrupted)
+    before = _tree(registry)
+    with pytest.raises(KeyboardInterrupt):
+        workspaces.create("stopped")
+    assert _tree(registry) == before
+
+
+def test_a_duplicate_name_creates_nothing_and_says_so(registry, monkeypatch):
+    workspaces.create("twice")
+    before = _tree(registry)
+    with pytest.raises(workspaces.WorkspaceError, match="already exists. Nothing was created"):
+        workspaces.create("twice")
+    assert _tree(registry) == before
+
+
+# --- I4R2-1a: a list that is not UTF-8 gives the plain refusal --------------------------
+
+
+def test_a_workspace_list_that_is_not_utf8_refuses_and_doctor_still_answers(registry, monkeypatch):
+    engine = _engine_for(registry / "engine-folder", monkeypatch)
+    path = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff")
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403, r.text
+    assert f"the workspace list {path} cannot be read" in r.json()["detail"]
+    from kompany.core.doctor import check_workspace_logins
+
+    node = check_workspace_logins(engine)
+    assert node["status"] == "warn" and str(path) in node["detail"], node
+    assert workspaces.load_registry()["active"] == "default"  # the reader falls back, no exception
+
+
+def test_the_check_at_start_looks_at_the_folder_the_engine_was_started_with(registry, monkeypatch):
+    a = registry / "a"
+    a.mkdir()
+    _write_registry(registry, {"a": a}, "a")
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    started = registry / "given-by-argument"
+    _seen_folder(started)
+    from kompany.core.engine import KompanyEngine
+
+    engine = KompanyEngine.__new__(KompanyEngine)
+    recorded = []
+    engine.settings = type("S", (), {"data_dir": started})()
+    engine.audit = type("A", (), {"record": lambda self, *a, **k: recorded.append((a, k))})()
+    engine._note_login_on_this_computer()
+    assert workspaces.login_seen_path().exists()
+    assert recorded and f"the folder in use ({started})" in recorded[0][1]["detail"]["seen_in"]
