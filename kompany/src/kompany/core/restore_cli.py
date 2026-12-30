@@ -330,7 +330,7 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
 
 
 def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, after_failed_restore,
-                vault_opens_with, other_key_text, confirm=None) -> dict:
+                vault_opens_with, other_key_text, confirm=None, entrance="cli") -> dict:
     from kompany.state.audit import AuditLog
     from kompany.core.engine_parts.ops import _HeldConnection
 
@@ -393,7 +393,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, af
         seen = live.execute("SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'").fetchone()
         copy = prepared.db
         detail = {"id": backup_id, "auto_pre_restore_id": auto_id, "restored_from": str(meta.get("path", "")),
-                  "entrance": "cli", "restore_id": restore_id}
+                  "entrance": entrance, "restore_id": restore_id}
         with copy.write_transaction():
             if seen is not None:
                 copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES "
@@ -547,7 +547,8 @@ def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
                     db_guard.add_identity(path)
                 try:
                     result = _while_held(data_dir, db_path, hold, engine.backups, meta, backup_id, None, None,
-                                         False, vault_opens_with, OTHER_KEY_TEXT, None)
+                                         False, vault_opens_with, OTHER_KEY_TEXT, None,
+                                         entrance=getattr(actor, "entrance", "dashboard"))
                 finally:
                     hold.release()
     finally:

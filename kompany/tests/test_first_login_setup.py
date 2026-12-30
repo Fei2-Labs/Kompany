@@ -321,14 +321,16 @@ def test_restore_route_refuses_also_when_nothing_protected_differs(engine, state
     assert _vault_value(engine, "custom_base_url") == "https://example.com"
 
 
-def test_restore_with_the_login_names_the_command_line(engine):
-    """A logged-in dashboard passes the entrance check; restoring itself is done on the command line."""
+def test_restore_with_the_login_works_and_says_to_restart(engine):
     backup = _changed_after_backup(engine)
     _put_in_state(engine, "login")
     r = _send(_client(), "POST", f"/backups/{backup['id']}/restore", {"headers": {}, "cookie": True})
-    assert r.status_code == 409, r.text
-    assert "kompany restore" in r.json()["detail"]
-    assert engine.credentials.get("telegram_allowed_chat_ids") == "222"  # nothing restored
+    assert r.status_code == 200, r.text
+    assert r.json()["restart_required"] is True
+    assert "Restart Kompany" in r.json()["note"]
+    assert engine.credentials.get("telegram_allowed_chat_ids") == "111"
+    restored = audit_rows(engine, "backup.restored")
+    assert restored and restored[-1]["entrance"] == DASHBOARD
 
 
 @pytest.mark.parametrize("entrance", [CLI, SDK])
