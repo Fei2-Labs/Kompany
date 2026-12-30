@@ -104,13 +104,17 @@ class Database:
         self._init_schema()
         self._migrate()
 
-    @property
-    def conn(self) -> sqlite3.Connection:
+    def _refuse_after_fork(self) -> None:
+        """Checked before any lock is taken: a lock held in the parent would never be released here."""
         if self._pid != os.getpid():
             raise ForkedDatabaseError(
                 "this Database was opened in another process before a fork; open the engine "
                 "(or the Database) again in this process"
             )
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        self._refuse_after_fork()
         if self._conn is None:
             # check_same_thread=False: FastAPI runs sync endpoints AND
             # BackgroundTasks in a worker threadpool, so the connection
@@ -152,6 +156,7 @@ class Database:
         ``lastrowid`` / ``description`` — but all SQLite work happens here,
         inside the lock.
         """
+        self._refuse_after_fork()
         with self._lock:
             cur = self.conn.execute(sql, params)
             rows = cur.fetchall() if cur.description is not None else []
@@ -159,10 +164,12 @@ class Database:
 
     @contextmanager
     def locked(self) -> Iterator[None]:
+        self._refuse_after_fork()
         with self._lock:
             yield
 
     def commit(self) -> None:
+        self._refuse_after_fork()
         with self._lock:
             if self._tx_depth:
                 return
@@ -176,6 +183,7 @@ class Database:
         the state the writes are based on, and everything commits or rolls
         back together. Nested use joins the outer transaction.
         """
+        self._refuse_after_fork()
         with self._lock:
             if self._tx_depth:
                 self._tx_depth += 1
@@ -205,6 +213,7 @@ class Database:
                 raise
 
     def close(self) -> None:
+        self._refuse_after_fork()
         with self._lock:
             self._close_connection()
 
