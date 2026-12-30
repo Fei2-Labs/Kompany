@@ -1164,7 +1164,9 @@ def test_engine_list_credentials_returns_full_catalog_with_configured_flag(engin
     assert all(e["updated_at"] is None for e in unconfigured)
 
 
-def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engine):
+def test_engine_rotation_is_refused_and_names_the_command(engine):
+    """The vault key is rotated on the command line with Kompany stopped; the engine changes nothing."""
+    from kompany.core.approval_identity import VaultKeyRotationRefused
     from kompany.state.credentials import CredentialVaultStore
 
     old_key = CredentialVaultStore.generate_key()
@@ -1172,22 +1174,13 @@ def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engi
     engine.settings.vault_key = old_key
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
     engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
-
+    before = engine.db.execute("SELECT ciphertext FROM credential_vault").fetchall()
     engine.settings.web_dashboard_token = "example-dashboard-token-0123456789abcdef"  # a logged-in dashboard
-    result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
-
-    assert result["rotated"] == 1 and result["names"] == ["telegram_bot_token"]
-    assert engine.settings.vault_key == new_key
-    assert engine.credentials.get("telegram_bot_token") == "secret-token"
-    events = engine.audit.recent(limit=5)
-    assert "credential_vault.key_rotated" in [event["event_type"] for event in events]
-    assert "secret-token" not in str(result)
-    assert "secret-token" not in str(events)
-    assert old_key not in str(result)
-    assert new_key not in str(result)
-    assert old_key not in str(events)
-    assert new_key not in str(events)
-    assert "ciphertext" not in str(events)
+    with pytest.raises(VaultKeyRotationRefused, match="kompany vault rotate-key"):
+        engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
+    assert engine.db.execute("SELECT ciphertext FROM credential_vault").fetchall() == before
+    assert engine.settings.vault_key == old_key
+    assert new_key not in str(engine.audit.recent(limit=20))
 
 
 def test_engine_set_credential_overrides_already_populated_settings_field(engine):
