@@ -202,7 +202,20 @@ def test_a_logged_in_dashboard_changes_protected_settings(engine, name):
     assert NEW_VALUE not in _audit_text(engine) and OLD_VALUE not in _audit_text(engine)
 
 
-def test_a_logged_in_dashboard_rotates_the_vault_key(engine):
+def _with_key_file(engine, monkeypatch):
+    """Let the engine read its vault key from the key file, not the environment.
+
+    A key from KOMPANY_VAULT_KEY cannot be rotated. No keychain is used.
+    """
+    from kompany.state import vault_keys
+
+    monkeypatch.setattr(vault_keys, "_load_keyring", lambda: None)
+    vault_keys._write_vault_key_to_file(engine.settings.vault_key, engine.settings.data_dir)
+    engine._vault_key_source = "file"
+
+
+def test_a_logged_in_dashboard_rotates_the_vault_key(engine, monkeypatch):
+    _with_key_file(engine, monkeypatch)
     engine.credentials.set("telegram_bot_token", OLD_VALUE)
     _put_in_state(engine, "login")
     new_key = Fernet.generate_key().decode()
@@ -923,6 +936,7 @@ def test_a_rolled_back_write_leaves_the_running_settings_as_they_were(engine, mo
 
 
 def test_a_rolled_back_key_rotation_keeps_the_old_key(engine, monkeypatch):
+    _with_key_file(engine, monkeypatch)
     engine.set_credential("telegram_bot_token", OLD_VALUE, actor=Actor(CLI))
     old_key = engine.settings.vault_key
 

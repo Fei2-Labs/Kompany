@@ -19,7 +19,6 @@ from kompany.state.audit import AuditLog
 from kompany.state.checkpoints import CheckpointStore
 from kompany.state.conversation import ConversationStore
 from kompany.state.credentials import CredentialVaultStore
-from kompany.state.vault_keys import resolve_vault_key
 from kompany.state.database import Database
 from kompany.state.journal import Journal
 from kompany.state.ledger import Ledger
@@ -470,21 +469,7 @@ class EngineOpsMixin:
         # subsequent engine instance → LLMClient routes via model-name
         # prefix (gpt-5.5 → openai.com) and the custom-provider key
         # 401s. Keychain lookup carries the key across sidecar restarts.
-        if not self.settings.vault_key:
-            try:
-                vault_key, _source = resolve_vault_key(
-                    self.settings.vault_key,
-                    keychain_service=getattr(
-                        self.settings, "vault_keychain_service", "kompany"
-                    ),
-                    keychain_account=getattr(
-                        self.settings, "vault_keychain_account", "vault-master-key"
-                    ),
-                    data_dir=self.settings.data_dir,
-                )
-                self.settings.vault_key = vault_key
-            except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
-                pass
+        self._open_vault_key()
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         self._apply_vault_credentials()
         self.tool_authorization = ToolAuthorizationStore(self.db)

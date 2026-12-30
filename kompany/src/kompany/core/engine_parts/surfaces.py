@@ -311,29 +311,217 @@ class FounderSurfacesMixin:
         return result
 
     def rotate_credential_key(self, new_vault_key: str, *, actor) -> dict:
-        """Re-encrypt the vault under a new key (needs an allowed ``actor``)."""
-        from kompany.core.approval_identity import require_actor
+        """Re-encrypt the vault under a new key and store that key (needs an allowed ``actor``).
+
+        The key file and, when it holds the current key, the keychain entry
+        change with the vault, in an order where a failure or a crash at any
+        step leaves a stored key that opens the vault
+        (``state/vault_rotation.py``). A key from ``KOMPANY_VAULT_KEY`` (or
+        handed to the engine directly) cannot be changed here: refused.
+        Other programs and engine objects on the same data folder keep the
+        old key until they are started again; their vault writes are refused
+        meanwhile.
+        """
+        from kompany.core.approval_identity import (
+            PROTECTED_SETTING,
+            VAULT_KEY_FROM_ENVIRONMENT_TEXT,
+            VaultKeyRotationRefused,
+            require_actor,
+        )
+        from kompany.state.credentials import CredentialVaultError
+        from kompany.state.vault_rotation import is_valid_key, key_file_lock
 
         actor = require_actor(actor)
-        result = self._protected_change(
-            "vault_key", actor, "rotate", lambda _who: self._reencrypt_vault(new_vault_key)
-        )
-        try:
-            from kompany.state.vault_keys import set_vault_key_in_keychain
+        self._refuse_if_restore_runs_here()
+        # Courtesy check first, so an entrance that may not rotate hears that,
+        # not where the key lives; the write checks again in its transaction.
+        self.check_authority(actor, PROTECTED_SETTING, detail={"setting": "vault_key", "change": "rotate"})
+        state: dict = {}
+        # Folder lock before key lock, the same order as everywhere else.
+        with self._protected_settings_lock(), key_file_lock(self.settings.data_dir):
+            self._refuse_if_outdated(actor, "vault_key", "rotate")
+            if getattr(self, "_vault_key_source", None) == "given":
+                self._refuse_rotation(actor, "the vault key comes from the environment")
+                raise VaultKeyRotationRefused(VAULT_KEY_FROM_ENVIRONMENT_TEXT)
+            if not is_valid_key(new_vault_key):
+                raise CredentialVaultError("the new vault key is not a valid key")
+            if new_vault_key == self.settings.vault_key:
+                raise CredentialVaultError("the new vault key is the same as the current one")
+            try:
+                result = self._protected_change(
+                    "vault_key", actor, "rotate",
+                    lambda who: self._rotate_vault_and_stored_key(new_vault_key, who, state),
+                )
+            except BaseException:
+                self._undo_prepared_rotation(state)
+                raise
+            self._place_new_key_file(state, actor)
+        return result
 
-            set_vault_key_in_keychain(
-                new_vault_key,
-                service=getattr(self.settings, "vault_keychain_service", "kompany"),
-                account=getattr(self.settings, "vault_keychain_account", "vault-master-key"),
+    def _refuse_rotation(self, actor, reason: str) -> None:
+        try:
+            self.audit.record(
+                "credential_vault.key_rotation_refused",
+                "Vault key rotation refused",
+                detail={"reason": reason, **actor.record()},
             )
-        except ImportError:
-            pass
+        except Exception:  # noqa: BLE001 — the refusal stands; only the log says so
+            import logging
+
+            logging.getLogger(__name__).exception("Could not write the audit row for a refused rotation")
+
+    def _rotate_vault_and_stored_key(self, new_vault_key: str, actor, state: dict) -> dict:
+        """Steps 1 to 3 of a rotation; runs inside the protected write transaction."""
+        from kompany.state.credentials import KEY_CHANGED_ELSEWHERE_TEXT, CredentialVaultError
+        from kompany.state.vault_keys import get_vault_key_from_keychain, set_vault_key_in_keychain
+        from kompany.state.vault_rotation import KeyPaths, read_key_file, write_key_file, fsync_folder
+
+        old_key = self.settings.vault_key
+        paths = KeyPaths(self.settings.data_dir)
+        on_disk = read_key_file(paths.key)
+        if on_disk is not None and on_disk != old_key:
+            raise CredentialVaultError(KEY_CHANGED_ELSEWHERE_TEXT)
+        if paths.new.exists() or paths.old.exists():
+            raise CredentialVaultError(
+                "an earlier vault key rotation was cut off; restart the engine so it is finished "
+                "or undone, then rotate again"
+            )
+        service = getattr(self.settings, "vault_keychain_service", "kompany")
+        account = getattr(self.settings, "vault_keychain_account", "vault-master-key")
+        state.update(paths=paths, old_key=old_key, new_key=new_vault_key, service=service, account=account)
+
+        # 1. Both keys on disk before anything else changes.
+        write_key_file(paths.old, old_key)
+        state["old_written"] = True
+        write_key_file(paths.new, new_vault_key)
+        state["new_written"] = True
+        fsync_folder(paths.folder)
+
+        # 2. The keychain, when it holds the current key (or is the source).
+        keychain = get_vault_key_from_keychain(service, account)
+        source = getattr(self, "_vault_key_source", None)
+        if keychain == old_key or (source == "keychain" and keychain is not None):
+            state["keychain_touched"] = True
+            stored = set_vault_key_in_keychain(new_vault_key, service, account)
+            if not stored or get_vault_key_from_keychain(service, account) != new_vault_key:
+                raise CredentialVaultError(
+                    "the new vault key could not be stored in the keychain; nothing was changed"
+                )
+            keychain_result = "changed"
+        elif keychain is None:
+            keychain_result = "not used"
+        else:
+            keychain_result = "holds another key; not changed"
+
+        # 3. Vault rows, fingerprint and audit row in this one transaction.
+        result = self._reencrypt_vault(new_vault_key)
         self.audit.record(
             "credential_vault.key_rotated",
             "Credential vault key rotated",
-            detail={"rotated": result["rotated"], "names": result["names"], **actor.record()},
+            detail={"rotated": result["rotated"], "names": result["names"],
+                    "keychain": keychain_result, **actor.record()},
         )
+        result = dict(result)
+        result.update({
+            "key_file": str(paths.key),
+            "previous_key_file": str(paths.previous),
+            "keychain": keychain_result,
+            "note": ("The new key is stored in the key file. The key before it is kept in "
+                     f"{paths.previous.name} for backups made under it. Other programs that use "
+                     "this data folder must be restarted."),
+        })
         return result
+
+    def _undo_prepared_rotation(self, state: dict) -> None:
+        """Undo steps 1 and 2 after a failure before the commit."""
+        import logging
+
+        from kompany.state.vault_keys import get_vault_key_from_keychain, set_vault_key_in_keychain
+        from kompany.state.vault_rotation import remove_file
+
+        paths = state.get("paths")
+        if paths is None:
+            return
+        keep_new = False
+        if state.get("keychain_touched") and (
+            get_vault_key_from_keychain(state["service"], state["account"]) != state["old_key"]
+        ):
+            if not set_vault_key_in_keychain(state["old_key"], state["service"], state["account"]):
+                # The next start sees .new, finds the old key still opens the
+                # vault and puts it back into the keychain.
+                keep_new = True
+                logging.getLogger(__name__).error(
+                    "The vault key rotation failed and the old key could not be put back into the "
+                    "keychain; the next start will try again"
+                )
+        if not keep_new:
+            if state.get("new_written"):
+                remove_file(paths.new)
+            if state.get("old_written"):
+                remove_file(paths.old)
+
+    def _place_new_key_file(self, state: dict, actor) -> None:
+        """Step 4: the committed new key becomes the key file."""
+        import logging
+
+        from kompany.state.vault_rotation import replace_file
+
+        paths = state["paths"]
+        try:
+            replace_file(paths.new, paths.key)
+        except BaseException as exc:
+            self._roll_back_committed_rotation(state, actor, exc)
+            raise
+        try:
+            replace_file(paths.old, paths.previous)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "The vault key was rotated, but the old key could not be moved to %s; it stays in %s",
+                paths.previous.name, paths.old.name,
+            )
+
+    def _roll_back_committed_rotation(self, state: dict, actor, exc: BaseException) -> None:
+        """The key file could not be replaced: re-encrypt the vault back to the old key."""
+        import logging
+
+        from kompany.state.credentials import CredentialVaultError
+        from kompany.state.vault_keys import set_vault_key_in_keychain
+        from kompany.state.vault_rotation import remove_file
+
+        log = logging.getLogger(__name__)
+        old_key = state["old_key"]
+        try:
+            with self.db.write_transaction():
+                self._reencrypt_vault(old_key)
+                self.audit.record(
+                    "credential_vault.key_rotation_rolled_back",
+                    "Vault key rotation rolled back: the key file could not be replaced",
+                    detail={"error": type(exc).__name__, **actor.record()},
+                )
+        except BaseException:
+            log.exception("The vault key file could not be replaced and the vault could not be "
+                          "re-encrypted back; %s holds the new key and the next start uses it",
+                          state["paths"].new.name)
+            raise CredentialVaultError(
+                "the vault was re-encrypted, but the key file could not be replaced and the vault "
+                "could not be changed back. The new key is kept next to the key file and the next "
+                "start finishes the rotation"
+            ) from exc
+        if state.get("keychain_touched") and not set_vault_key_in_keychain(
+            old_key, state["service"], state["account"]
+        ):
+            log.error("Rotation rolled back, but the keychain entry still holds the new key; "
+                      "the next start puts the old key back")
+            raise CredentialVaultError(
+                "the key file could not be replaced, so the vault was changed back to the old key; "
+                "nothing else changed"
+            ) from exc
+        remove_file(state["paths"].new)
+        remove_file(state["paths"].old)
+        raise CredentialVaultError(
+            "the key file could not be replaced, so the vault was changed back to the old key; "
+            "nothing changed"
+        ) from exc
 
     def _reencrypt_vault(self, new_vault_key: str) -> dict:
         result = self.credentials.rotate_key(new_vault_key)

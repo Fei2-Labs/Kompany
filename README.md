@@ -243,7 +243,7 @@ ANTHROPIC_API_KEY=your-key-here
 
 To use other providers, set their API keys too (see [Multi-Provider LLM Support](#multi-provider-llm-support)).
 
-For the encrypted credential vault, Kompany resolves a master key in this order: `KOMPANY_VAULT_KEY` env var → a file at `<data_dir>/.vault-master.key` (auto-generated, `chmod 0600`) → OS keychain (legacy) → freshly generated. The file-based default avoids repeated keychain prompts on unsigned desktop builds. Your provider API keys are then stored encrypted (Fernet) in the `credential_vault` table under that master key — never in plaintext on disk.
+For the encrypted credential vault, Kompany resolves a master key in this order: `KOMPANY_VAULT_KEY` env var → a file at `<data_dir>/.vault-master.key` (auto-generated, `chmod 0600`) → OS keychain (legacy) → freshly generated. The file-based default avoids repeated keychain prompts on unsigned desktop builds. Your provider API keys are then stored encrypted (Fernet) in the `credential_vault` table under that master key — never in plaintext on disk. `kompany credential-rotate-key` re-encrypts the vault under a new key and stores that key in the key file (and in the keychain entry when it holds the current key); a key from `KOMPANY_VAULT_KEY` is not rotated by Kompany (see the usage guide).
 
 ### Verify Installation
 

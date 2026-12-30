@@ -160,7 +160,13 @@ class Database:
                 conn.rollback()
                 raise
             self._tx_depth = 0
-            conn.commit()
+            try:
+                conn.commit()
+            except BaseException:
+                # A failed COMMIT leaves the transaction open; the next
+                # write must not commit it by accident.
+                conn.rollback()
+                raise
 
     def close(self) -> None:
         with self._lock:

@@ -241,21 +241,7 @@ class KompanyEngine(
         # subsequent engine instance → LLMClient routes via model-name
         # prefix (gpt-5.5 → openai.com) and the custom-provider key
         # 401s. Keychain lookup carries the key across sidecar restarts.
-        if not self.settings.vault_key:
-            try:
-                vault_key, _source = resolve_vault_key(
-                    self.settings.vault_key,
-                    keychain_service=getattr(
-                        self.settings, "vault_keychain_service", "kompany"
-                    ),
-                    keychain_account=getattr(
-                        self.settings, "vault_keychain_account", "vault-master-key"
-                    ),
-                    data_dir=self.settings.data_dir,
-                )
-                self.settings.vault_key = vault_key
-            except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
-                pass
+        self._open_vault_key()
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         broker_backend = (
             HttpCredentialBroker(
@@ -549,6 +535,48 @@ class KompanyEngine(
             },
         )
         return delegation
+
+    def _open_vault_key(self) -> None:
+        """Find the vault key and remember where it came from.
+
+        ``given``: ``KOMPANY_VAULT_KEY`` or a key set on the settings before
+        the engine opened; Kompany cannot change it. Otherwise a rotation
+        that was cut off earlier is finished or undone first
+        (``state/vault_rotation.py``), then the key is read from the key
+        file or the keychain, or made, under the key lock, so a rotation
+        running in another process is waited for.
+        """
+        if self.settings.vault_key:
+            if getattr(self, "_vault_key_source", None) is None:
+                self._vault_key_source = "given"
+            return
+        from kompany.state.vault_rotation import finish_unfinished_rotation, key_file_lock
+
+        service = getattr(self.settings, "vault_keychain_service", "kompany")
+        account = getattr(self.settings, "vault_keychain_account", "vault-master-key")
+        try:
+            outcome = finish_unfinished_rotation(
+                self.settings.data_dir, self.db, keychain_service=service, keychain_account=account,
+            )
+            if outcome:
+                self.audit.record(
+                    "credential_vault.rotation_recovered",
+                    f"A cut-off vault key rotation was looked at: {outcome}",
+                    detail={"outcome": outcome},
+                )
+        except Exception:  # noqa: BLE001 — never block the start; the key files stay as they are
+            import logging
+
+            logging.getLogger(__name__).exception("Could not look at a cut-off vault key rotation")
+        try:
+            with key_file_lock(self.settings.data_dir):
+                vault_key, source = resolve_vault_key(
+                    "", keychain_service=service, keychain_account=account, data_dir=self.settings.data_dir,
+                )
+            self.settings.vault_key = vault_key
+            self._vault_key_source = source
+        except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
+            pass
 
     def _resolve_vault_key(self) -> None:
         vault_key, source = resolve_vault_key(

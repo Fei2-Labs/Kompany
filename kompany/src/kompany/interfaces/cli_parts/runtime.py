@@ -434,16 +434,22 @@ def credential_rotate_key(
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Re-encrypt credential vault entries with a new vault key."""
+    """Re-encrypt the credential vault with a new key and store that key.
+
+    The key file and, when it holds the current key, the keychain entry are
+    changed too. A key from KOMPANY_VAULT_KEY is refused (see the guide).
+    """
     engine = _get_engine(config)
     payload = engine.rotate_credential_key(new_vault_key, actor=_cli_actor())
     if as_json:
         _emit_json(payload)
         return
-    console.print(Panel(
-        f"Rotated credentials: {payload['rotated']}",
-        title="Credential Vault",
-    ))
+    lines = [f"Rotated credentials: {payload['rotated']}"]
+    if payload.get("keychain"):
+        lines.append(f"Keychain entry: {payload['keychain']}")
+    if payload.get("note"):
+        lines.append(payload["note"])
+    console.print(Panel("\n".join(lines), title="Credential Vault"))
 
 
 @app.command("backup")

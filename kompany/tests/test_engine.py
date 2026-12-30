@@ -1176,7 +1176,7 @@ def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engi
     engine.settings.web_dashboard_token = "example-dashboard-token-0123456789abcdef"  # a logged-in dashboard
     result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
 
-    assert result == {"rotated": 1, "names": ["telegram_bot_token"]}
+    assert result["rotated"] == 1 and result["names"] == ["telegram_bot_token"]
     assert engine.settings.vault_key == new_key
     assert engine.credentials.get("telegram_bot_token") == "secret-token"
     events = engine.audit.recent(limit=5)
