@@ -7,6 +7,7 @@ environment, then the encrypted vault, then config.yaml.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 
@@ -36,19 +37,18 @@ def warn_if_file_token_ignored(source: str, token: str, file_token: str) -> bool
 
 
 def _vault_token(settings: Any) -> str | None:
-    vault_key = getattr(settings, "vault_key", "")
-    if not vault_key:
-        try:
-            from kompany.state.vault_keys import resolve_vault_key
+    """The dashboard token from the vault; reads only, never makes or moves a key."""
+    vault_key = getattr(settings, "vault_key", "") or ""
+    try:
+        from kompany.state import vault_keyring as kr
 
-            vault_key, _source = resolve_vault_key(
-                "",
-                keychain_service=getattr(settings, "vault_keychain_service", "kompany"),
-                keychain_account=getattr(settings, "vault_keychain_account", "vault-master-key"),
-                data_dir=settings.data_dir,
-            )
-        except Exception:  # noqa: BLE001 — no key means no vault token
-            return None
+        ring = kr.load_keyring(Path(settings.data_dir))
+        if ring is not None:
+            vault_key = kr.current(ring)["key"]
+        elif not vault_key:
+            vault_key = kr.read_key_file(Path(settings.data_dir)) or ""
+    except Exception:  # noqa: BLE001 — no readable key means no vault token
+        return None
     if not vault_key:
         return None
     try:

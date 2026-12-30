@@ -701,7 +701,8 @@ class EngineOpsMixin:
         self.checkpoints = CheckpointStore(self.db)
         self.runtime = RuntimeStateStore(self.db)
         self.remote_replay = RemoteReplayStore(self.db)
-        self._open_vault_key()
+        # The vault key stays the one chosen at start (a restore refuses a
+        # backup whose stored credentials the key does not open).
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         self.tool_authorization = ToolAuthorizationStore(self.db)
         # Re-wire after backup restore: same hub instance, fresh ledger.

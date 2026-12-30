@@ -43,7 +43,6 @@ from kompany.state.audit import AuditLog
 from kompany.state.checkpoints import CheckpointStore
 from kompany.state.conversation import ConversationStore
 from kompany.state.credentials import ALLOWED_CREDENTIALS, CredentialVaultStore
-from kompany.state.vault_keys import resolve_vault_key
 from kompany.state.database import Database
 from kompany.state.documents import ProjectDocumentStore
 from kompany.state.journal import Journal
@@ -573,59 +572,22 @@ class KompanyEngine(
         return key_fingerprint(key) if key else None
 
     def _open_vault_key(self) -> None:
-        """Find the vault key and remember where it came from.
+        """Choose the vault key from the data (``core/vault_start.py``, table A to I).
 
-        ``given``: ``KOMPANY_VAULT_KEY`` or a key set on the settings before
-        the engine opened; Kompany cannot change it. Otherwise a rotation
-        that was cut off earlier is finished or undone first
-        (``state/vault_rotation.py``), then the key is read from the key
-        file or the keychain, or made, under the key lock, so a rotation
-        running in another process is waited for.
+        ``KOMPANY_VAULT_KEY`` is only a source when a folder first moves to
+        the key ring; afterwards the database's fingerprint decides. A start
+        that cannot be made safe raises ``VaultStartRefused`` with the reason
+        and the command to run.
         """
-        if self.settings.vault_key:
-            if getattr(self, "_vault_key_source", None) is None:
-                self._vault_key_source = "given"
-            return
-        from kompany.state.vault_rotation import finish_unfinished_rotation, key_file_lock
+        from kompany.core.vault_start import choose_key
 
-        service = getattr(self.settings, "vault_keychain_service", "kompany")
-        account = getattr(self.settings, "vault_keychain_account", "vault-master-key")
-        try:
-            outcome = finish_unfinished_rotation(
-                self.settings.data_dir, self.db, keychain_service=service, keychain_account=account,
-            )
-            if outcome:
-                self.audit.record(
-                    "credential_vault.rotation_recovered",
-                    f"A cut-off vault key rotation was looked at: {outcome}",
-                    detail={"outcome": outcome},
-                )
-        except Exception:  # noqa: BLE001 — never block the start; the key files stay as they are
-            import logging
+        choice = choose_key(self.settings.data_dir, self.db, self.audit)
+        self.settings.vault_key = choice.key
+        self._vault_start = choice
+        import logging
 
-            logging.getLogger(__name__).exception("Could not look at a cut-off vault key rotation")
-        try:
-            with key_file_lock(self.settings.data_dir):
-                vault_key, source = resolve_vault_key(
-                    "", keychain_service=service, keychain_account=account, data_dir=self.settings.data_dir,
-                )
-            self.settings.vault_key = vault_key
-            self._vault_key_source = source
-        except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
-            pass
-
-    def _resolve_vault_key(self) -> None:
-        vault_key, source = resolve_vault_key(
-            self.settings.vault_key,
-            keychain_service=getattr(self.settings, "vault_keychain_service", "kompany"),
-            keychain_account=getattr(self.settings, "vault_keychain_account", "vault-master-key"),
-        )
-        self.settings.vault_key = vault_key
-        self.audit.record(
-            "credential_vault.key_resolved",
-            "Credential vault key resolved",
-            detail={"source": source},
-        )
+        for note in choice.notes:
+            logging.getLogger(__name__).warning("Vault key: %s", note)
 
     def _apply_dashboard_token_order(self, env_token: str) -> None:
         """Environment, then vault (already applied), then config.yaml."""

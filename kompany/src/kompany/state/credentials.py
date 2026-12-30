@@ -122,7 +122,8 @@ class CredentialVaultStore:
 
     def _refuse_if_key_changed(self) -> None:
         """Refuse when the database records a different key than this store's."""
-        from kompany.state.vault_rotation import key_fingerprint, stored_fingerprint
+        from kompany.state.vault_check import key_fingerprint
+        from kompany.state.vault_keyring import db_fingerprint as stored_fingerprint
 
         fingerprint = stored_fingerprint(self.db)
         if fingerprint and self.vault_key and fingerprint != key_fingerprint(self.vault_key):
@@ -157,7 +158,7 @@ class CredentialVaultStore:
         Run it inside ``db.write_transaction()`` to make it part of a larger
         change; on its own it commits at the end.
         """
-        from kompany.state.vault_rotation import store_fingerprint
+        from kompany.state.vault_keyring import write_db_fingerprint as store_fingerprint
 
         old_fernet = self._fernet()
         new_fernet = self._fernet_for_key(new_vault_key)
