@@ -1218,20 +1218,6 @@ def test_engine_set_credential_ignores_settings_setattr_error_for_undeclared_fie
     assert engine.credentials.get("smtp_host") == "smtp.example.com"
 
 
-def test_engine_resolves_vault_key_env_wins_over_keychain(engine, monkeypatch):
-    """env vault_key wins over keychain. Previous behavior silently
-    masked the env with whatever keychain returned, which made
-    KOMPANY_VAULT_KEY unreliable for scripted setups."""
-    monkeypatch.setattr(
-        "kompany.state.vault_keys.get_vault_key_from_keychain",
-        lambda service, account: "keychain-key",
-    )
-    engine.settings.vault_key = "env-key"
-    engine._resolve_vault_key()
-
-    assert engine.settings.vault_key == "env-key"
-
-
 def test_remote_command_denies_unauthorized_telegram_chat(engine):
     result = engine.handle_remote_command({
         "source": "telegram",

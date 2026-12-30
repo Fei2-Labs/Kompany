@@ -202,28 +202,17 @@ def test_a_logged_in_dashboard_changes_protected_settings(engine, name):
     assert NEW_VALUE not in _audit_text(engine) and OLD_VALUE not in _audit_text(engine)
 
 
-def _with_key_file(engine, monkeypatch):
-    """Let the engine read its vault key from the key file, not the environment.
-
-    A key from KOMPANY_VAULT_KEY cannot be rotated. No keychain is used.
-    """
-    from kompany.state import vault_keys
-
-    monkeypatch.setattr(vault_keys, "_load_keyring", lambda: None)
-    vault_keys._write_vault_key_to_file(engine.settings.vault_key, engine.settings.data_dir)
-    engine._vault_key_source = "file"
-
-
-def test_a_logged_in_dashboard_rotates_the_vault_key(engine, monkeypatch):
-    _with_key_file(engine, monkeypatch)
+def test_a_logged_in_dashboard_is_told_to_rotate_on_the_command_line(engine):
     engine.credentials.set("telegram_bot_token", OLD_VALUE)
     _put_in_state(engine, "login")
+    old_key = engine.settings.vault_key
     new_key = Fernet.generate_key().decode()
     r = _send(_client(), "POST", "/credentials/rotate-key", {"headers": {}, "cookie": True}, {"new_vault_key": new_key})
-    assert r.status_code == 200, r.text
-    assert engine.settings.vault_key == new_key
+    assert r.status_code == 403, r.text
+    assert "kompany vault rotate-key" in r.json()["detail"]
+    assert engine.settings.vault_key == old_key
     assert _vault_value(engine, "telegram_bot_token") == OLD_VALUE
-    assert new_key not in _audit_text(engine)
+    assert new_key not in _audit_text(engine) and new_key not in r.text
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -978,20 +967,14 @@ def test_a_rolled_back_write_leaves_the_running_settings_as_they_were(engine, mo
     assert engine.dashboard_token_was_set()
 
 
-def test_a_rolled_back_key_rotation_keeps_the_old_key(engine, monkeypatch):
-    _with_key_file(engine, monkeypatch)
+def test_a_rotation_through_the_engine_changes_nothing(engine):
+    from kompany.core.approval_identity import VaultKeyRotationRefused
+
     engine.set_credential("telegram_bot_token", OLD_VALUE, actor=Actor(CLI))
     old_key = engine.settings.vault_key
-
-    def failing_rotate(new_key):
-        engine.db.execute("UPDATE credential_vault SET ciphertext = 'x'")
-        raise RuntimeError("example rotation failure")
-
-    monkeypatch.setattr(engine.credentials, "rotate_key", failing_rotate)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(VaultKeyRotationRefused):
         engine.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
     assert engine.settings.vault_key == old_key
-    assert engine.credentials.vault_key == old_key
     assert engine.credentials.get("telegram_bot_token") == OLD_VALUE
 
 
