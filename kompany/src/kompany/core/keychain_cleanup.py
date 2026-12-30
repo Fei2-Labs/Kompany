@@ -37,14 +37,33 @@ def _read() -> dict:
     return read_keychain()
 
 
-def keychain_holds(key: str) -> str:
-    """``"yes"`` when the keychain entry holds ``key``, ``"no"`` when not (or no keychain), ``"unknown"``."""
+#: Probe answers "none" that mean the keychain was not looked at although one may exist.
+NOT_LOOKED_AT = ("switched off in the settings",)
+
+
+def _state(key: str) -> tuple[str, str]:
+    """``(yes|no|unknown, why)``; ``no`` only when the entry was read, or there is no keychain for Kompany at all."""
     answer = _read()
+    why = str(answer.get("why") or "")
     if answer.get("answer") == "found":
-        return "yes" if answer.get("key") == key else "no"
+        return ("yes", "") if answer.get("key") == key else ("no", "the keychain holds another key")
     if answer.get("answer") == "none":
-        return "no"
-    return "unknown"
+        if why in NOT_LOOKED_AT:
+            return "unknown", f"the keychain was not looked at ({why}; KOMPANY_VAULT_KEYCHAIN=off)"
+        if why == "no entry":
+            return "no", "the keychain has no Kompany entry"
+        return "no", f"there is no keychain for Kompany on this computer ({why or 'no backend'})"
+    return "unknown", f"the keychain could not be read ({why or 'no clear answer'})"
+
+
+def keychain_holds(key: str) -> str:
+    """``"yes"`` when the keychain entry holds ``key``, ``"no"`` when not (or no keychain), ``"unknown"``.
+
+    Switched off in the settings is ``"unknown"``: a keychain may exist and
+    hold the key, it was only not looked at (CISO R7: never "not there"
+    unless it was really checked).
+    """
+    return _state(key)[0]
 
 
 # -- the registered workspaces ------------------------------------------------------------
@@ -99,8 +118,9 @@ def checked_folders(data_dir: Path) -> tuple[list[Path], list[tuple[Path, str]]]
         resolved = used.resolve() if used.exists() else used
         if resolved not in out:
             out.append(resolved)
-        if folder in registered and not folder.exists():
-            problems.append((folder, "the folder is not there (not mounted?)"))
+        if not used.exists() and (folder in registered or used != folder):
+            problems.append((folder, "the folder is not there (not mounted?)" if used == folder
+                             else f"its data folder {used} is not there (not mounted?)"))
     return out, problems
 
 
@@ -110,9 +130,26 @@ def _opens_all(key: str, rows) -> bool:
     return opens(key, rows)
 
 
+def _read_database(db: Path) -> tuple[str | None, list]:
+    """Fingerprint and vault rows, read strictly: a file that is not a readable database raises."""
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        fp = None
+        if "company_config" in tables:
+            row = conn.execute("SELECT value FROM company_config WHERE key = 'vault_key_fingerprint'").fetchone()
+            fp = row[0] if row else None
+        rows = []
+        if "credential_vault" in tables:
+            for name, value in conn.execute("SELECT name, ciphertext FROM credential_vault"):
+                rows.append((str(name), value.encode("utf-8") if isinstance(value, str) else value))
+    finally:
+        conn.close()
+    return fp, rows
+
+
 def _folder_problem(folder: Path) -> str | None:
     """Why ``folder`` may need the keychain entry; ``None`` when it opens with its own key file."""
-    from kompany.core.vault_start import _rows
     from kompany.state import vault_keyring as kr
     from kompany.state.vault_check import key_fingerprint
 
@@ -127,12 +164,7 @@ def _folder_problem(folder: Path) -> str | None:
     if not kr.is_valid_key(file_key):
         return "its .vault-master.key holds no valid key"
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
-        try:
-            fp = kr.db_fingerprint(conn)
-            rows = _rows(conn)
-        finally:
-            conn.close()
+        fp, rows = _read_database(db)
     except sqlite3.Error as exc:
         return f"its database cannot be read ({type(exc).__name__})"
     if fp is not None:
@@ -197,13 +229,13 @@ def delete_leaked_entry(key: str, data_dir: Path, ask: Callable[[str], str]) -> 
     not be read. Only ``"deleted"`` lets the compromised flow finish.
     """
     texts: list[str] = []
-    held = keychain_holds(key)
+    held, why = _state(key)
     if held == "unknown":
-        return "unknown", ["the keychain could not be read, so it is not known whether it still holds the "
-                           "compromised key; the compromised rotation is not finished. Unlock the keychain and run "
-                           "`kompany vault rotate-key --compromised --resume` again"]
+        return "unknown", [f"{why}, so it is not known whether it still holds the compromised key; the compromised "
+                           "rotation is not finished. Run `kompany vault rotate-key --compromised --resume` again in a "
+                           "terminal of the logged-in desktop with the keychain unlocked and not switched off"]
     if held == "no":
-        return "deleted", ["the keychain does not hold the compromised key"]
+        return "deleted", [f"{why}: it does not hold the compromised key"]
     same = folders_with_the_same_key(key, data_dir)
     if same:
         texts.append("these folders hold the compromised key in their own key file and need their own "

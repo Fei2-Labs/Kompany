@@ -14,7 +14,6 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-import time
 import types
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,14 +82,6 @@ def _mark_retiring(d) -> None:
     kr.save_keyring(d.dir, ring)
 
 
-@pytest.fixture
-def quiet(monkeypatch):
-    """Keychain without the key, no older program, the key file replaced after the last boot."""
-    monkeypatch.setattr(keychain_cleanup, "_read", lambda: {"answer": "none", "why": "test"})
-    monkeypatch.setattr(process_age, "kompany_processes_started_before", lambda when: [])
-    monkeypatch.setattr(process_age, "boot_time", lambda: 0.0)
-
-
 class Answers:
     def __init__(self, *answers):
         self.answers, self.prompts = list(answers), []
@@ -113,10 +104,6 @@ def _audit_rows(d) -> list[dict]:
     return [json.loads(r[0]) for r in rows]
 
 
-def _all_retiring_answers(d) -> Answers:
-    return Answers(vault_retire.RESTARTED_SENTENCE, vault_retire.ENVIRONMENT_SENTENCE, d.id0)
-
-
 # -- a previous key (R11) -----------------------------------------------------------------------
 
 def test_retire_key_needs_a_typed_id_and_no_backup(data, backups, tmp_path):
@@ -137,8 +124,7 @@ def test_retire_key_needs_a_typed_id_and_no_backup(data, backups, tmp_path):
     entry = kr.find(ring, key_fingerprint(d.k0))
     assert entry["status"] == "retired" and "key" not in entry and entry["retired_at"]
     assert d.k0 not in kr.keyring_path(d.dir).read_text()
-    assert _audit_rows(d) == [{"id": d.id0, "was": "previous", "current": kr.key_id(key_fingerprint(d.k1)),
-                               "restarted": None}]
+    assert _audit_rows(d) == [{"id": d.id0, "was": "previous", "current": kr.key_id(key_fingerprint(d.k1))}]
     joined = " ".join(texts + ask.prompts)
     assert d.k0 not in joined and d.k1 not in joined
 
@@ -176,125 +162,65 @@ def test_retire_key_on_the_command_line_is_refused_while_another_program_has_the
     assert _status(d) == "previous"
 
 
-# -- a compromised key (section 5 step 6) ----------------------------------------------------------
+# -- a compromised key: retired only by the compromised flow (review F5) -------------------------
 
-def test_retiring_after_a_restart_of_the_computer(data, backups, quiet, monkeypatch):
+@pytest.mark.parametrize("state", ["L3-key-file-still-old", "all-steps-done"])
+def test_a_compromised_key_is_refused_and_names_the_resume_command(data, backups, monkeypatch, state):
+    """retire-key never retires a retiring key; `--compromised --resume` does, after its earlier steps."""
     d = data
     _mark_retiring(d)
-    progress = {"flow": "compromised", "from": key_fingerprint(d.k0), "to": key_fingerprint(d.k1)}
+    progress = {"flow": "compromised", "from": key_fingerprint(d.k0), "to": key_fingerprint(d.k1), "steps": {}}
     kr.write_private_atomic(d.dir / ".vault-rotation.json", json.dumps(progress).encode())
-    monkeypatch.setattr(process_age, "boot_time", lambda: time.time() + 10)  # booted after the key file
-    monkeypatch.setattr(process_age, "kompany_processes_started_before",
-                        lambda when: pytest.fail("not needed after a restart"))
-    ask = Answers(vault_retire.ENVIRONMENT_SENTENCE, d.id0)
-    texts = vault_retire.retire_key(d.dir, d.id0, [], ask)
-    assert len(ask.prompts) == 2 and vault_retire.RESTARTED_SENTENCE not in " ".join(ask.prompts)
-    assert _status(d) == "retired" and "finished" in texts[0]
-    assert not (d.dir / ".vault-rotation.json").exists()
-    assert _audit_rows(d)[0]["restarted"] is True
-
-
-def test_retiring_without_a_restart_needs_the_copied_sentence(data, backups, quiet):
-    d = data
-    _mark_retiring(d)
-    ask = _all_retiring_answers(d)
-    vault_retire.retire_key(d.dir, d.id0, [], ask)
-    assert vault_retire.RESTARTED_SENTENCE in ask.prompts[0]
-    for name in ("daemon", "remote read-only service", "desktop", "scheduled", "SDK"):
-        assert name in ask.prompts[0]
-    assert _status(d) == "retired" and _audit_rows(d)[0]["restarted"] is False
-
-
-@pytest.mark.parametrize("case", ["mixed-row", "unopened-row", "older-program", "unknown-start-time",
-                                  "not-confirmed", "environment-not-confirmed", "keychain-holds",
-                                  "keychain-unknown", "environment", "backup-left", "database-elsewhere"])
-def test_retiring_is_refused(data, backups, quiet, monkeypatch, case):
-    d = data
-    _mark_retiring(d)
-    ask = _all_retiring_answers(d)
-    if case in ("mixed-row", "unopened-row"):
-        key = d.k0 if case == "mixed-row" else Fernet.generate_key().decode()
-        conn = sqlite3.connect(d.dir / "kompany.db")
-        conn.execute("INSERT INTO credential_vault (name, ciphertext) VALUES (?, ?)",
-                     ("smtp_password", Fernet(key.encode()).encrypt(b"example").decode()))
-        conn.commit()
-        conn.close()
-    elif case == "older-program":
-        monkeypatch.setattr(process_age, "kompany_processes_started_before",
-                            lambda when: [(4242, "python -m kompany serve")])
-    elif case == "unknown-start-time":
-        monkeypatch.setattr(process_age, "kompany_processes_started_before", lambda when: None)
-    elif case == "not-confirmed":
-        ask = Answers("I restarted most of them", vault_retire.ENVIRONMENT_SENTENCE, d.id0)
-    elif case == "environment-not-confirmed":
-        ask = Answers(vault_retire.RESTARTED_SENTENCE, "no", d.id0)
-    elif case == "keychain-holds":
-        monkeypatch.setattr(keychain_cleanup, "_read", lambda: {"answer": "found", "key": d.k0})
-    elif case == "keychain-unknown":
-        monkeypatch.setattr(keychain_cleanup, "_read", lambda: {"answer": "unknown", "why": "locked"})
-    elif case == "environment":
-        monkeypatch.setenv("KOMPANY_VAULT_KEY", d.k0)
-    elif case == "backup-left":
-        backups.files = [BackupFile(d.dir / "backups" / "x.db", key_fingerprint(d.k0), d.id0)]
-    elif case == "database-elsewhere":
-        conn = sqlite3.connect(d.dir / "kompany.db")
-        kr.write_db_fingerprint(conn, d.k0)
-        conn.commit()
-        conn.close()
+    if state == "L3-key-file-still-old":
+        kr.write_private_atomic(kr.key_file_path(d.dir), d.k0.encode())
+    monkeypatch.setattr(keychain_cleanup, "_read", lambda: {"answer": "none", "why": "no entry"})
+    monkeypatch.setattr(process_age, "kompany_processes_started_before", lambda when: [])
     ring_before = kr.keyring_path(d.dir).read_bytes()
+    ask = Answers(d.id0, d.id0, d.id0)
     with pytest.raises(VaultCommandRefused) as refused:
         vault_retire.retire_key(d.dir, d.id0, [], ask)
     text = str(refused.value)
-    assert "nothing was changed" in text.lower() and "finished" not in text
+    assert "--compromised --resume" in text and "Nothing was changed" in text and "finished" not in text
     assert kr.keyring_path(d.dir).read_bytes() == ring_before and _status(d) == "retiring"
-    assert d.k0 not in text and d.k1 not in text
-    if case == "older-program":
-        assert "4242" in text and "Restart the computer" in text
-    if case == "mixed-row":
-        assert "smtp_password" in text and "start Kompany once" in text
+    assert (d.dir / ".vault-rotation.json").exists() and ask.prompts == []
 
 
-def test_a_kompany_process_older_than_the_key_file_refuses_the_retirement(data, backups, quiet, monkeypatch):
-    """The moment compared is when the key file was replaced (noted by the flow, else the file's time)."""
+# -- a live row under the previous key (review F4) -----------------------------------------------------
+
+@pytest.mark.parametrize("rows", ["one-row-under-k0", "row-under-k0-among-others"])
+def test_a_previous_key_that_a_stored_credential_still_uses_is_not_retired(data, backups, rows):
     d = data
-    _mark_retiring(d)
-    seen = []
-    monkeypatch.setattr(process_age, "boot_time", lambda: 0.0)
-    monkeypatch.setattr(process_age, "kompany_processes_started_before",
-                        lambda when: seen.append(when) or [(77, "kompany-sidecar")])
-    with pytest.raises(VaultCommandRefused, match="kompany-sidecar"):
-        vault_retire.retire_key(d.dir, d.id0, [], _all_retiring_answers(d))
-    assert seen == [kr.key_file_path(d.dir).stat().st_mtime]
-    kr.write_private_atomic(d.dir / ".vault-rotation.json",
-                            json.dumps({"flow": "compromised", "key_file_replaced_at": 12345.0}).encode())
-    with pytest.raises(VaultCommandRefused):
-        vault_retire.retire_key(d.dir, d.id0, [], _all_retiring_answers(d))
-    assert seen[-1] == 12345.0
+    conn = sqlite3.connect(d.dir / "kompany.db")
+    conn.execute("INSERT INTO credential_vault (name, ciphertext) VALUES (?, ?)",
+                 ("smtp_password", Fernet(d.k0.encode()).encrypt(b"example").decode()))
+    if rows == "row-under-k0-among-others":
+        conn.execute("INSERT INTO credential_vault (name, ciphertext) VALUES (?, ?)",
+                     ("unknown_row", Fernet(Fernet.generate_key()).encrypt(b"x").decode()))
+    conn.commit()
+    conn.close()
+    ring_before = kr.keyring_path(d.dir).read_bytes()
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    text = str(refused.value)
+    assert "smtp_password" in text and "unknown_row" not in text and "Nothing was changed" in text
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before and _status(d) == "previous"
+    assert d.k0 not in text
+    # The row still opens with K0, which is still in the ring.
+    conn = sqlite3.connect(d.dir / "kompany.db")
+    token = conn.execute("SELECT ciphertext FROM credential_vault WHERE name = 'smtp_password'").fetchone()[0]
+    conn.close()
+    assert Fernet(kr.find(kr.load_keyring(d.dir), key_fingerprint(d.k0))["key"].encode()).decrypt(token.encode())
 
 
-def test_a_cut_off_while_writing_the_ring_leaves_the_old_or_the_new_ring(data, backups, quiet, monkeypatch):
-    """L9: the ring is the previous one (K0 retiring, run again) or the new one (K0 retired, done)."""
+def test_a_row_no_key_opens_does_not_stop_retiring_another_previous_key(data, backups):
     d = data
-    _mark_retiring(d)
-    progress = {"flow": "compromised", "from": key_fingerprint(d.k0), "to": key_fingerprint(d.k1)}
-    kr.write_private_atomic(d.dir / ".vault-rotation.json", json.dumps(progress).encode())
-    real = kr.write_private_atomic
-
-    def fails(path, data_bytes):
-        if path.name == kr.KEYRING_FILENAME:
-            raise OSError("disk write failed (test)")
-        real(path, data_bytes)
-    monkeypatch.setattr(kr, "write_private_atomic", fails)
-    with pytest.raises(OSError):
-        vault_retire.retire_key(d.dir, d.id0, [], _all_retiring_answers(d))
-    assert _status(d) == "retiring" and (d.dir / ".vault-rotation.json").exists()
-    monkeypatch.setattr(kr, "write_private_atomic", real)
-    vault_retire.retire_key(d.dir, d.id0, [], _all_retiring_answers(d))
-    assert _status(d) == "retired" and not (d.dir / ".vault-rotation.json").exists()
-    # The new ring was written but the progress file was not removed yet: the next run finishes.
-    kr.write_private_atomic(d.dir / ".vault-rotation.json", json.dumps(progress).encode())
-    assert "already retired" in vault_retire.retire_key(d.dir, d.id0, [], Answers())[0]
-    assert not (d.dir / ".vault-rotation.json").exists()
+    conn = sqlite3.connect(d.dir / "kompany.db")
+    conn.execute("INSERT INTO credential_vault (name, ciphertext) VALUES (?, ?)",
+                 ("unknown_row", Fernet(Fernet.generate_key()).encrypt(b"x").decode()))
+    conn.commit()
+    conn.close()
+    vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    assert _status(d) == "retired"
 
 
 def test_a_retired_key_never_opens_the_data_again(data, backups):

@@ -321,3 +321,75 @@ def test_mac_ps_lines_are_read(monkeypatch):
     rows = process_age._mac()
     assert [(r[0], r[2] is not None) for r in rows] == [(201, True), (202, True)]
     assert rows[0][2] < rows[1][2]
+
+
+# -- review findings on 706371f -----------------------------------------------------------------
+
+def test_f1_a_folder_whose_config_points_to_an_unmounted_data_folder_refuses(home, chain, tmp_path):
+    k0, k1 = _new(), _new()
+    b = _folder(tmp_path / "b", k1)
+    w = tmp_path / "w"
+    w.mkdir()
+    missing = tmp_path / "external-disk" / "kompany-data"
+    (w / "config.yaml").write_text(f"data_dir: {missing}\n")
+    _register(b, w)
+    chain.value = k0
+    status, texts = kc.delete_leaked_entry(k0, b, lambda q: kc.UNREGISTERED_SENTENCE)
+    assert status == "kept" and chain.value == k0 and chain.deletes == 0
+    assert str(missing) in " ".join(texts) and "not mounted" in " ".join(texts)
+
+
+@pytest.mark.parametrize("content", [b"this is not a database\n" * 300, b"SQLite format 3\x00" + b"\xff" * 4096])
+def test_f2_an_unreadable_database_with_a_valid_key_file_refuses(home, chain, tmp_path, content):
+    k0, k1 = _new(), _new()
+    b = _folder(tmp_path / "b", k1)
+    c = tmp_path / "c"
+    c.mkdir()
+    (c / "kompany.db").write_bytes(content)
+    kr.write_private_atomic(kr.key_file_path(c), _new().encode())
+    _register(b, c)
+    chain.value = k0
+    status, texts = kc.delete_leaked_entry(k0, b, lambda q: kc.UNREGISTERED_SENTENCE)
+    assert status == "kept" and chain.value == k0
+    assert str(c) in " ".join(texts) and "cannot be read" in " ".join(texts)
+
+
+def test_f3_a_keychain_switched_off_is_unknown_not_absent(home, tmp_path, monkeypatch):
+    """With KOMPANY_VAULT_KEYCHAIN=off the keychain was not looked at: never "does not hold"."""
+    monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "off")
+    k0, k1 = _new(), _new()
+    b = _folder(tmp_path / "b", k1)
+    assert kc.keychain_holds(k0) == "unknown"
+    status, texts = kc.delete_leaked_entry(k0, b, lambda q: pytest.fail("not asked"))
+    assert status == "unknown" and "not looked at" in texts[0] and "does not hold" not in texts[0]
+
+
+@pytest.mark.parametrize("why,expected", [("keyring is not installed", "no"), ("backend keyring.backends.fail.Keyring", "no"),
+                                          ("no entry", "no"), ("switched off in the settings", "unknown")])
+def test_f3_each_none_answer_says_what_was_looked_at(chain, monkeypatch, why, expected):
+    monkeypatch.setattr(kc, "_read", lambda: {"answer": "none", "why": why})
+    k0 = _new()
+    assert kc.keychain_holds(k0) == expected
+    status, texts = kc.delete_leaked_entry(k0, Path("/nonexistent-b2"), lambda q: kc.UNREGISTERED_SENTENCE)
+    if expected == "no":
+        assert status == "deleted"
+        assert ("no Kompany entry" in texts[0]) if why == "no entry" else ("no keychain for Kompany" in texts[0])
+
+
+@pytest.mark.parametrize("command,expected", [
+    ("/usr/local/bin/kompany serve", True),
+    ("/opt/kompany/.venv/bin/python /opt/kompany/.venv/bin/kompany vault status", True),
+    ("python3 -m kompany.interfaces.remote --port 8000", True),
+    ("/usr/bin/python3 -c from kompany.interfaces.cli import app; app()", True),
+    ("/Applications/Kompany.app/Contents/MacOS/kompany-sidecar", True),
+    ("/Applications/Kompany.app/Contents/MacOS/Kompany", True),
+    ("kompany-mcp", True),
+    ("sh -c cd kompany && make test", False),
+    ("bash /home/u/orca/workspaces/kompany-engine/run.sh", False),
+    ("vim /home/u/kompany/src/kompany/core/vault_retire.py", False),
+    ("tmux new -s kompany", False),
+    ("bwrap --bind /home/u/kompany /home/u/kompany -- sh", False),
+    ("python3 /home/u/scripts/report.py --data /home/u/.kompany", False),
+])
+def test_f7_only_kompany_programs_count(command, expected):
+    assert process_age._is_kompany(command) is expected

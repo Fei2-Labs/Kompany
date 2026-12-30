@@ -12,6 +12,7 @@ time cannot be read while its command names Kompany makes the answer
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -20,8 +21,32 @@ from pathlib import Path
 PROC = Path("/proc")
 
 
+_CODE = re.compile(r"\b(from|import)\s+kompany\b")
+_APP = re.compile(r"^\S*kompany[^/]*\.app/contents/macos/", re.IGNORECASE)
+
+
 def _is_kompany(command: str) -> bool:
-    return "kompany" in command.lower()
+    """A Kompany program: its executable is ``kompany*`` (or inside a Kompany app), a Python running a
+    ``kompany*`` script, ``-m kompany...`` or ``-c`` code importing ``kompany``. A shell or an editor
+    that only has a path with "kompany" in its arguments is not one."""
+    tokens = command.split()
+    if not tokens:
+        return False
+    names = [os.path.basename(t).lower() for t in tokens]
+    if names[0].startswith("kompany") or _APP.match(command):
+        return True
+    if not names[0].startswith("python"):
+        return False
+    rest = tokens[1:]
+    for i, token in enumerate(rest):
+        if token == "-m":
+            return i + 1 < len(rest) and rest[i + 1].lower().startswith("kompany")
+        if token == "-c":
+            return bool(_CODE.search(" ".join(rest[i + 1:])))
+        if token.startswith("-"):
+            continue
+        return os.path.basename(token).lower().startswith("kompany")  # the script
+    return False
 
 
 def boot_time() -> float | None:

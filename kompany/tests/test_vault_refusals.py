@@ -55,7 +55,7 @@ def _no_key_anywhere(engine, key: str) -> None:
     assert key not in json.dumps([list(r) for r in rows])
 
 
-@pytest.mark.parametrize("entrance", ["dashboard", "dashboard-local", "api", "sdk", "mcp", "telegram", "cli", "master"])
+@pytest.mark.parametrize("entrance", ["dashboard", "dashboard-local", "api", "sdk", "mcp", "telegram", "cli"])
 def test_the_engine_refuses_every_entrance_with_the_command(engine, entrance):
     key = Fernet.generate_key().decode()
     before = _files(engine)
