@@ -84,7 +84,9 @@ def test_after_a_restore_a_remote_backup_upload_is_refused(monkeypatch):
             calls.append(kw)
 
     monkeypatch.setattr(restart_needed, "_pending", {"pid": 1, "backup_id": "x"})
-    cfg = remote_backup.RemoteBackupConfig.from_dict({"bucket": "b", "passphrase": "example-passphrase-1234"})
+    cfg = remote_backup.RemoteBackupConfig.from_dict({
+        "bucket": "b", "passphrase": "example-passphrase-1234", "endpoint_url": "https://s3.example.com",
+        "access_key_id": "example-id", "secret_access_key": "example-secret"})
     import pytest
 
     with pytest.raises(RestartRequired):
@@ -102,4 +104,4 @@ def test_after_a_restore_a_model_provider_call_is_refused(monkeypatch):
     monkeypatch.setattr(restart_needed, "_pending", {"pid": 1, "backup_id": "x"})
     client = LLMClient.__new__(LLMClient)
     with pytest.raises(RestartRequired):
-        client._invoke_provider("anthropic", "model", "system", "prompt", 10)
+        client._invoke_provider("anthropic", "model", "system", "prompt", 10, agent_name="x", directive_id=None)
