@@ -67,3 +67,45 @@ def vault_repair(
         raise typer.Exit(1) from exc
     console.print(f"Repaired: current key {result['current']} (from the {result['source']}); "
                   f"older keys kept: {', '.join(result['previous']) or 'none'}")
+
+
+@vault_app.command("rotate-key")
+def vault_rotate_key(
+    config: str = typer.Option(None, "--config", "-c"),
+    ask: bool = typer.Option(False, "--ask", help="Type the new key (hidden, twice)"),
+    from_stdin: bool = typer.Option(False, "--from-stdin", help="Read the new key from standard input"),
+    from_file: str = typer.Option(None, "--from-file", help="Read the new key from a 0600 file of yours"),
+    save_new_key_to: str = typer.Option(None, "--save-new-key-to",
+                                        help="Keep a 0600 copy of the key Kompany makes (new file)"),
+):
+    """Rotate the vault key (routine). Every Kompany program must be stopped.
+
+    By default Kompany makes the new key and shows only its id. The key is
+    never taken from the command line or the environment.
+    """
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.vault_admin import VaultCommandRefused
+    from kompany.core.vault_rotate import RotationRefused, RotationStopped, rotate
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
+    from kompany.state.vault_keyring import KeyringError
+
+    data_dir = _data_dir(config)
+    try:
+        report = rotate(data_dir, ask=ask, from_stdin=from_stdin, from_file=from_file, save_to=save_new_key_to)
+    except KeyboardInterrupt:
+        from kompany.core.vault_admin import status
+
+        state = status(data_dir)
+        console.print(f"[red]Stopped by the user.[/red] The database uses key {state['database_key']}; run "
+                      "`kompany vault status` for the rest.")
+        raise typer.Exit(130) from None
+    except (RotationRefused, RotationStopped, VaultCommandRefused, FolderInUse, FolderBusy, KeyringError,
+            DescriptorCheckFailed, GuardedFileOpened) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    console.print(f"Rotated: the vault key is now {report['to']} (was {report['from']}, kept as previous for "
+                  "older backups).")
+    if from_file:
+        console.print(f"Delete {from_file} once the key is stored safely.")
+    for note in report["notes"]:
+        console.print(note)

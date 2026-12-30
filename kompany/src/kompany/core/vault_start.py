@@ -101,6 +101,7 @@ def _held_alone(data_dir: Path):
 def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
     """Decide the key for this start (see the module text); raises :class:`VaultStartRefused`."""
     data_dir = Path(data_dir)
+    settled = _settle_unfinished(data_dir, db)
     fp = kr.db_fingerprint(db)
     rows = _rows(db)
     try:
@@ -144,12 +145,60 @@ def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
         choice = _case_b(data_dir, ring, entry, audit)
     _key_file_matches(data_dir, ring, choice, audit)
     _mixed_rows(data_dir, db, ring, rows, choice, audit)
+    choice.notes = settled + choice.notes + _saved_file_reminders(data_dir, choice.key)
     env = _env_key()
     if env and env != choice.key:
         choice.env_differs = True
         choice.notes.append("KOMPANY_VAULT_KEY is set to another key than the one the data uses; it is not "
                             "used. Remove it from the start settings (0.1.40 would use it)")
     return choice
+
+
+def _settle_unfinished(data_dir: Path, db) -> list[str]:
+    """P1: an unfinished rotation (or its half-written files) is settled first, with the folder alone."""
+    from kompany.core import vault_rotate
+
+    pending = (vault_rotate.progress_path(data_dir).exists()
+               or any(data_dir.glob(kr.KEYRING_FILENAME + ".tmp-*"))
+               or any(data_dir.glob(kr.KEY_FILENAME + ".tmp-*")))
+    if not pending:
+        return []
+    progress = vault_rotate.read_progress(data_dir) or {}
+    if progress.get("flow") == "unreadable":
+        raise VaultStartRefused(f"the progress file {vault_rotate.PROGRESS_FILENAME} cannot be read; run "
+                                "`kompany vault status` and `kompany vault repair`")
+    if progress and progress.get("flow") != "rotate":
+        return []  # the compromised flow and imports are settled by their own steps
+    held = _held_alone(data_dir)
+    if held is None:
+        raise VaultStartRefused("a vault key rotation was cut off and the folder cannot be locked to settle it; "
+                                "Kompany does not start")
+    from kompany.state.exclusive_check import FolderInUse
+
+    try:
+        with held:
+            return vault_rotate.settle_at_start(data_dir, db)
+    except FolderInUse as exc:
+        raise VaultStartRefused(f"a vault key rotation was cut off; settling it needs the folder alone, but "
+                                f"{exc}. Stop the other programs and start again") from exc
+
+
+def _saved_file_reminders(data_dir: Path, current_key: str) -> list[str]:
+    """Copies of generated keys (``--save-new-key-to``) that still exist."""
+    try:
+        ring = kr.load_keyring(data_dir)
+    except kr.KeyringError:
+        return []
+    out = []
+    for f in (ring or {}).get("saved_files", []):
+        if not Path(f.get("path", "")).exists():
+            continue
+        if f.get("id") == kr.key_id(key_fingerprint(current_key)):
+            out.append(f"{f['path']} holds the current vault key ({f['id']}): store it in your password manager, "
+                       "then delete the file")
+        else:
+            out.append(f"{f['path']} holds key {f.get('id')}, which is not in use: it can be deleted")
+    return out
 
 
 def _audit(audit, event: str, text: str, detail: dict) -> None:
