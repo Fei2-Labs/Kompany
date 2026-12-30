@@ -132,7 +132,7 @@ def prepare_source(path: Path, passphrase: str | None, workdir: Path) -> Path:
             raise MergeRefused("a .kmp bundle needs --passphrase")
         from kompany.state.export_bundle import import_bundle
 
-        import_bundle(path, passphrase, other_dir, force=True)
+        import_bundle(path, passphrase, other_dir, force=True, check_keys=False)
         db_path = other_dir / "kompany.db"
     else:
         db_path = other_dir / "kompany.db"

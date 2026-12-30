@@ -93,9 +93,10 @@ def vault_opens_with(db, vault_key: str | None, recorded_fingerprint: str | None
     return check_vault(db, vault_key, recorded_fingerprint).opens
 
 
-def refusal_text(check: VaultCheck, *, what: str = "this backup") -> str:
+def refusal_text(check: VaultCheck, *, what: str = "this backup", audited: bool = True) -> str:
     """The true sentence for a check that does not pass."""
-    unchanged = "Your data was not changed. The refusal was noted in the audit log."
+    unchanged = ("Your data was not changed. The refusal was noted in the audit log." if audited
+                 else "Nothing was changed.")
     if check.status == NONE_OPEN:
         return (f"{what} was made under another vault key: the live key opens none of its "
                 f"{check.rows} stored credentials, so restoring it would make them unreadable. {unchanged} "

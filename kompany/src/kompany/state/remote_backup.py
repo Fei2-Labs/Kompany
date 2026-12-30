@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from kompany.state.export_bundle import (
+    BundleKeyMismatch,
     BundlePassphraseError,
     create_bundle,
     import_bundle,
@@ -262,6 +263,8 @@ def restore_from_remote(
     tmp_path.write_bytes(buf.getvalue())
     try:
         result = import_bundle(tmp_path, cfg.passphrase, data_dir, force=force)
+    except BundleKeyMismatch as exc:
+        raise RemoteBackupError(str(exc)) from exc
     except BundlePassphraseError as exc:
         raise RemoteBackupError(
             "Remote bundle passphrase mismatch — check remote_backup.passphrase"

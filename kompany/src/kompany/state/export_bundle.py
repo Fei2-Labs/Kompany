@@ -186,6 +186,7 @@ def import_bundle(
     passphrase: str,
     data_dir: Path,
     force: bool = False,
+    check_keys: bool = True,
 ) -> dict:
     """Reconstitute the company state from a bundle into ``data_dir``.
 
@@ -218,6 +219,11 @@ def import_bundle(
         ) from exc
 
     data_dir.mkdir(parents=True, exist_ok=True)
+    # Before anything is written: the key this folder will use afterwards
+    # must open every stored credential of the bundle, and the folder's own
+    # key must not get lost (state/vault_check.py).
+    if check_keys:  # off only for a merge, which reads the bundle into a scratch folder
+        check_bundle_keys(payload, data_dir)
     # Stale WAL/SHM from a previous db must not shadow the imported snapshot.
     for suffix in ("-wal", "-shm"):
         sidecar = db_path.with_name(db_path.name + suffix)
@@ -261,6 +267,95 @@ def import_bundle(
         "bundle_created_at": header.get("created_at"),
         "imported_at": datetime.now(UTC).isoformat(),
     }
+
+
+class BundleKeyMismatch(ValueError):
+    """The bundle's stored credentials would not open, or the folder's own key would be lost."""
+
+
+def _folder_key(data_dir: Path) -> str | None:
+    """The folder's own key, read without making a new one."""
+    from kompany.state.vault_keys import _read_vault_key_from_file, get_vault_key_from_keychain
+
+    return _read_vault_key_from_file(data_dir) or get_vault_key_from_keychain(
+        os.environ.get("KOMPANY_VAULT_KEYCHAIN_SERVICE", "kompany"),
+        os.environ.get("KOMPANY_VAULT_KEYCHAIN_ACCOUNT", "vault-master-key"),
+    )
+
+
+def _folder_has_vault_data(data_dir: Path) -> bool:
+    import sqlite3
+
+    if any((data_dir / "backups").glob("*.db")):
+        return True
+    db = data_dir / DB_FILENAME
+    if not db.exists():
+        return False
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT count(*) FROM credential_vault").fetchone()[0] > 0
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return True  # cannot tell: treat as data that must not be lost
+
+
+def check_bundle_keys(payload: bytes, data_dir: Path) -> None:
+    """Refuse an import that would leave stored credentials unreadable; writes nothing.
+
+    The key used afterwards: ``KOMPANY_VAULT_KEY``, else the key in the
+    bundle, else the folder's own. It must open every row of the bundle's
+    database. A bundle that brings another key than the folder's own is
+    refused when the folder has stored credentials or backups (they would
+    become unreadable); into an empty folder (a new computer whose engine
+    started once) the bundle's key is taken.
+    """
+    import shutil
+    import sqlite3
+    import tempfile
+
+    from kompany.state.vault_check import check_vault, refusal_text
+
+    data_dir = Path(data_dir).expanduser()
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tar:
+        members = {m.name: m for m in tar.getmembers() if m.isfile()}
+        key_member = members.get(".vault-master.key")
+        bundle_key = tar.extractfile(key_member).read().decode("utf-8").strip() if key_member else None
+        db_member = members.get(DB_FILENAME)
+        db_bytes = tar.extractfile(db_member).read() if db_member else None
+    own = _folder_key(data_dir)
+    if bundle_key and own and bundle_key != own and _folder_has_vault_data(data_dir):
+        raise BundleKeyMismatch(
+            "this bundle brings another vault key than this folder's own, and the folder has stored "
+            "credentials or backups under its own key, which would become unreadable. Nothing was changed. "
+            "Import into an empty data folder, or move this folder's data away first")
+    if db_bytes is None:
+        return
+    key_afterwards = os.environ.get("KOMPANY_VAULT_KEY", "").strip() or bundle_key or own
+    work = Path(tempfile.mkdtemp(prefix="kompany-import-check-", dir=str(data_dir)))
+    try:
+        os.chmod(work, 0o700)
+        db = work / DB_FILENAME
+        fd = os.open(str(db), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(db_bytes)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            check = check_vault(conn, key_afterwards)
+        except sqlite3.DatabaseError as exc:
+            raise BundleKeyMismatch(f"the database in this bundle cannot be read ({exc}). Nothing was changed") from exc
+        finally:
+            conn.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not check.opens:
+        raise BundleKeyMismatch(
+            refusal_text(check, what="this bundle", audited=False)
+            .replace("To restore it, stop Kompany, put the vault key that was live when it was made in place, "
+                     "start Kompany and try again",
+                     "Set KOMPANY_VAULT_KEY to the vault key the company used when the bundle was made, or "
+                     "export it again on a machine where its key is stored in the key file, then import again"))
 
 
 def exported_marker_path(data_dir: Path) -> Path:
