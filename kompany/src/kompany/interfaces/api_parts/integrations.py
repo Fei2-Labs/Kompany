@@ -207,8 +207,10 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
     encrypted vault. Empty ``bot_token`` means "keep the saved token"
     so the founder can edit the chat-id allowlist alone.
 
-    A changed chat-id allowlist is a protected setting: it needs the
-    dashboard login (or the terminal), like ``POST /credentials``."""
+    A changed chat-id allowlist and a changed bot token are protected
+    settings: they need the dashboard login (or the terminal), like
+    ``POST /credentials``. Connecting again with the same bot and the same
+    chat list writes no setting and needs no login."""
     import urllib.error
     import urllib.request
 
@@ -228,9 +230,16 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
     if chats_change:
         # Refuse before calling Telegram; the write below checks again.
         engine.check_protected_setting("telegram_allowed_chat_ids", actor)
+    try:
+        saved_token = engine.credentials.get("telegram_bot_token") or ""
+    except CredentialVaultError:
+        saved_token = None
     token = req.bot_token.strip()
     if not token:
-        token = engine.credentials.get("telegram_bot_token") or ""
+        token = saved_token or ""
+    bot_change = token != saved_token
+    if bot_change:
+        engine.check_protected_setting("telegram_bot_token", actor)
     if not token:
         return IntegrationActionResponse(ok=False, detail="bot token required")
     try:
@@ -253,9 +262,13 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
     username = payload["result"]["username"]
     if chats_change:
         engine.set_credential("telegram_allowed_chat_ids", chat_ids, actor=actor)
-    engine.credentials.set("telegram_bot_token", token)
+    if bot_change:
+        engine.set_credential("telegram_bot_token", token, actor=actor)
+    # The same bot and the same chat list write no setting; the audit row
+    # records the check.
     engine.audit.record("integration.connected", "Connected Telegram",
-                        detail={"integration": "telegram", "bot": username})
+                        detail={"integration": "telegram", "bot": username,
+                                "bot_changed": bot_change, "chats_changed": chats_change})
     return IntegrationActionResponse(ok=True, detail=f"connected @{username}")
 
 

@@ -272,10 +272,15 @@ def test_telegram_connect_with_the_login_changes_the_chat_list(engine, monkeypat
 
 
 def test_telegram_connect_without_a_login_keeps_an_unchanged_chat_list(engine, monkeypatch):
-    """Connecting the bot alone is not a protected change."""
+    """The bot token is protected too: a new bot needs the login, the same bot does not."""
     _patch_getme(monkeypatch)
     engine.credentials.set("telegram_allowed_chat_ids", "111")
     _put_in_state(engine, "no_login")
+    r = _send(_client(), "POST", "/integrations/telegram/connect", CALLERS["local_browser"],
+              {"bot_token": "123:example", "allowed_chat_ids": "111"})
+    assert r.status_code == 403, r.text
+    assert _vault_value(engine, "telegram_bot_token") is None
+    engine.credentials.set("telegram_bot_token", "123:example")
     r = _send(_client(), "POST", "/integrations/telegram/connect", CALLERS["local_browser"],
               {"bot_token": "123:example", "allowed_chat_ids": "111"})
     assert r.status_code == 200 and r.json()["ok"], r.text

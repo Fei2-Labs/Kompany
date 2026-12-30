@@ -316,6 +316,13 @@ class ApprovalsMixin:
                 f"local approval without login is off because {exposed}; "
                 f"an engine reachable from elsewhere needs a login. {LOGIN_STEPS}"
             )
+        from kompany.config.workspaces import needs_login
+
+        if needs_login(self.settings.data_dir):
+            return (
+                "this workspace was created or switched to on this machine, so nothing can be "
+                f"approved here without a login until one is set up in this workspace. {LOGIN_STEPS}"
+            )
         if self.dashboard_token_was_set():
             import logging
 

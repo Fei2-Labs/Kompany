@@ -4,6 +4,10 @@ All notable changes to Kompany are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **A new or switched workspace needs a login before anything is approved in it.** Creating or switching to a workspace writes a note into its data folder; until a dashboard login is set up there, a browser on this machine without a login can approve nothing in that workspace, and the card says how to set up the login. This also applies after switching back to the first workspace. A first installation that was never created or switched to keeps local approval without login as before.
+- **The Telegram bot token is a protected setting.** `telegram_bot_token` changes only through the dashboard login, the command line or the SDK, like the chat ids; `POST /integrations/telegram/connect` needs the dashboard login when it changes the bot. Connecting again with the same bot and the same chat list needs no login and writes no setting. Restores and key rotations follow the same rule as before.
+
 ### Fixed
 - **Rotating the vault key stores the new key.** `kompany credential-rotate-key`, the dashboard and the SDK now write the new key to the key file `.vault-master.key`, and to the system keychain entry when that entry holds the current key, together with the re-encrypted vault. A failure at any step leaves the old key working; if the engine stops in the middle, the next start finishes or undoes the rotation before it reads the key. The key before the rotation is kept in `.vault-master.key.previous` for older backups. Other programs on the same data folder must be restarted after a rotation; until then their writes to the vault are refused.
 - **A key from `KOMPANY_VAULT_KEY` is not rotated.** Kompany cannot change the environment, so the rotation is refused in plain words and nothing changes; the guide describes how to rotate such a key.

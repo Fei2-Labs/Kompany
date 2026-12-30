@@ -45,6 +45,7 @@ SESSIONS_END = "sessions_end"
 
 # Settings that decide who may log in or talk to the engine.
 PROTECTED_CREDENTIALS = frozenset({
+    "telegram_bot_token",
     "telegram_chat_id",
     "telegram_allowed_chat_ids",
     "web_dashboard_token",

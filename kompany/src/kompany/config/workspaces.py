@@ -153,12 +153,42 @@ def register(name: str, data_dir: str | Path, label: str = "") -> dict[str, Any]
     return _entry_payload(name, entry, data["active"])
 
 
+#: Written into a workspace's data folder when it is created or switched to.
+#: While no dashboard login is set up there, nothing can be approved in that
+#: workspace from this machine without a login (``_local_mode_refusal``).
+NEEDS_LOGIN_FILENAME = ".local-approval-needs-login"
+_NEEDS_LOGIN_TEXT = (
+    "This workspace was created or switched to on this machine. Local approval without a "
+    "dashboard login is off here until a login is set up in this workspace.\n"
+)
+
+
+def mark_needs_login(data_dir: str | Path) -> None:
+    """Turn local approval without login off for ``data_dir``; raises when it cannot."""
+    folder = Path(str(data_dir)).expanduser()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / NEEDS_LOGIN_FILENAME).write_text(_NEEDS_LOGIN_TEXT)
+    except OSError as exc:
+        raise WorkspaceError(
+            f"Could not prepare the workspace folder {folder}: {exc}. Nothing was switched."
+        ) from exc
+
+
+def needs_login(data_dir: str | Path) -> bool:
+    return (Path(str(data_dir)).expanduser() / NEEDS_LOGIN_FILENAME).exists()
+
+
 def set_active(name: str) -> dict[str, Any]:
-    """Mark ``name`` as the active workspace and persist the registry."""
+    """Mark ``name`` as the active workspace and persist the registry.
+
+    The workspace's folder is marked first (:func:`mark_needs_login`).
+    """
     data = load_registry()
     if name not in data["workspaces"]:
         known = ", ".join(sorted(data["workspaces"]))
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
+    mark_needs_login(data["workspaces"][name]["data_dir"])
     data["active"] = name
     _save_registry(data)
     return _entry_payload(name, data["workspaces"][name], name)
@@ -195,7 +225,7 @@ def create(name: str, label: str = "") -> dict[str, Any]:
     ).expanduser()
     target = root / name
     payload = register(name, str(target), label=label)  # validates name
-    target.mkdir(parents=True, exist_ok=True)
+    mark_needs_login(target)
     return payload
 
 
