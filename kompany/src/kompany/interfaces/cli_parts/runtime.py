@@ -523,10 +523,21 @@ def restore(
     from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
 
     # Nothing may open the database before the raw copy and the lock: no engine here.
+    import sys
+
     settings = KompanySettings.load(config)
+    confirm = None
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        # Only a person at a terminal can confirm a restore over a damaged database.
+        def confirm(sentence: str) -> str:
+            console.print("[yellow]The live database is damaged. To restore over it, type this sentence "
+                          "exactly:[/yellow]")
+            console.print(sentence)
+            return input("> ")
+
     try:
         result = restore_from_command_line(settings.data_dir, backup_id,
-                                           after_failed_restore=after_failed_restore)
+                                           after_failed_restore=after_failed_restore, confirm=confirm)
     except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
             RestoreRefused, RestoreUnverified, DescriptorCheckFailed, GuardedFileOpened) as exc:
         console.print(f"[red]{exc}[/red]")

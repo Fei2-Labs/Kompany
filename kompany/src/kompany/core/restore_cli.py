@@ -192,6 +192,14 @@ def _raw_copy(data_dir: Path, db_path: Path, backups_dir: Path) -> Path | None:
     return target
 
 
+def _mark_raw_unverified(raw: Path, damage: str) -> None:
+    manifest_path = raw / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["verified"] = False
+    manifest["note"] = f"did not pass the check before the restore: {damage}; never removed automatically"
+    _write_private(manifest_path, json.dumps(manifest, indent=2))
+
+
 def _space_needed(data_dir: Path, db_path: Path, snapshot: Path) -> None:
     live = sum(p.stat().st_size for p in _live_files(db_path))
     need = int((2 * live + 2 * snapshot.stat().st_size) * SPACE_MARGIN)
@@ -225,7 +233,13 @@ def _check_lock(db_path: Path, where: str) -> None:
         raise RestoreUnverified(f"the database lock may have been lost ({where}): {why}")
 
 
-def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_restore: bool = False) -> dict:
+def confirmation_sentence(backup_id: str, raw: Path | None) -> str:
+    return (f"I confirm overwriting the damaged database with backup {backup_id}; "
+            f"the files as they were are in {raw}")
+
+
+def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_restore: bool = False,
+                              confirm=None) -> dict:
     """Run the whole restore (see the module text). Returns the answer for the command line."""
     import sys
 
@@ -271,19 +285,27 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
             if mine:
                 raise RestoreRefused("this program has the database files open (" + ", ".join(mine) + "); "
                                      "nothing was changed")
-            hold = hold_exclusive(db_path, extra_paths=[data_dir / ".kompany.lock"],
-                                  in_use_text=OTHER_PROGRAM_TEXT, refuse_unknown=False)
+            try:
+                hold = hold_exclusive(db_path, extra_paths=[data_dir / ".kompany.lock"],
+                                      in_use_text=OTHER_PROGRAM_TEXT, refuse_unknown=False)
+            except sqlite3.DatabaseError as exc:
+                # A broken file header: SQLite cannot even lock it. Replacing the
+                # file is not done by this version; the raw copy stays.
+                raise RestoreRefused(
+                    f"the live database cannot be opened by SQLite ({exc}); restoring over it is not "
+                    f"available in this version. Its files as they were are kept in {raw}; nothing was changed"
+                ) from exc
             for path in db_guard.database_paths(db_path):
                 db_guard.add_identity(path)
             try:
                 return _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark,
-                                   after_failed_restore, vault_opens_with, OTHER_KEY_TEXT)
+                                   after_failed_restore, vault_opens_with, OTHER_KEY_TEXT, confirm)
             finally:
                 hold.release()
 
 
 def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, after_failed_restore,
-                vault_opens_with, other_key_text) -> dict:
+                vault_opens_with, other_key_text, confirm=None) -> dict:
     from kompany.state.audit import AuditLog
     from kompany.core.engine_parts.ops import _HeldConnection
 
@@ -300,23 +322,49 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, af
         if after_failed_restore:
             auto_id, auto_sha = mark["auto_backup_id"], mark["auto_backup_sha256"]
         else:
-            auto = manager.create_backup(label=f"pre-restore-{backup_id}", kind="auto", source=live)
-            auto_path = Path(auto["path"])
-            check = sqlite3.connect(str(auto_path))
+            auto, damage = None, None
             try:
-                sound = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and _rows_open(check, key)
-            except sqlite3.DatabaseError:
-                sound = False
-            finally:
-                check.close()
-            if not sound:
-                raise RestoreRefused(
-                    "the live database did not pass the check of its automatic backup (it may be damaged); "
-                    f"its files as they were are kept in {raw}. Restoring over a damaged database is done "
-                    "with a separate confirmation. Your data is unchanged; the failed automatic backup file stays for inspection")
-            auto_id, auto_sha = auto["id"], _sha256(auto_path)
-            audit.record("backup.auto_created", f"Auto-pre-restore backup: {auto_id}",
-                         detail={"id": auto_id, "for_restore": backup_id})
+                auto = manager.create_backup(label=f"pre-restore-{backup_id}", kind="auto", source=live)
+                check = sqlite3.connect(str(auto["path"]))
+                try:
+                    verdict = check.execute("PRAGMA integrity_check").fetchone()[0]
+                finally:
+                    check.close()
+                if verdict != "ok":
+                    damage = f"integrity_check: {verdict}"
+            except sqlite3.DatabaseError as exc:
+                damage = str(exc)
+            if damage is None:
+                check = sqlite3.connect(str(auto["path"]))
+                try:
+                    if not _rows_open(check, key):
+                        # Not damaged: a key or row problem is refused as such.
+                        raise RestoreRefused("a stored credential of the live database does not open with the "
+                                             "current key; fix that first. Your data is unchanged; an additional "
+                                             f"backup ({auto['id']}) was made")
+                finally:
+                    check.close()
+                auto_id, auto_sha = auto["id"], _sha256(Path(auto["path"]))
+                audit.record("backup.auto_created", f"Auto-pre-restore backup: {auto_id}",
+                             detail={"id": auto_id, "for_restore": backup_id})
+            else:
+                # The live database is damaged: only a person at a terminal may go on.
+                if raw is not None:
+                    _mark_raw_unverified(raw, damage)
+                sentence = confirmation_sentence(backup_id, raw)
+                if confirm is None:
+                    raise RestoreRefused(
+                        f"the live database is damaged ({damage}); its files as they were are kept in {raw}. "
+                        "Restoring over it needs a person at an interactive terminal who types a confirmation: "
+                        f"run `kompany restore {backup_id}` there. Your data is unchanged")
+                typed = confirm(sentence)
+                if typed != sentence:
+                    raise RestoreRefused("the confirmation was not typed exactly; nothing was changed, the files "
+                                         f"as they were stay in {raw}")
+                # No sound automatic backup exists; the rescue uses the confirmed backup.
+                auto_id, auto_sha = backup_id, _sha256(Path(meta["path"]))
+                log.warning("Restore over a damaged database confirmed at the terminal (backup %s, raw copy %s)",
+                            backup_id, raw)
         seen = live.execute("SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'").fetchone()
         copy = prepared.db
         detail = {"id": backup_id, "auto_pre_restore_id": auto_id, "restored_from": str(meta.get("path", "")),
