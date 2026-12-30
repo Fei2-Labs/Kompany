@@ -65,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
         from kompany.state.lock_probe import main as lock_probe_main
 
         return lock_probe_main(raw[1:])
+    if raw[:1] == ["keychain-probe"]:
+        # Internal: read the vault key from the keychain once, in a child.
+        from kompany.state.keychain_probe import main as keychain_probe_main
+
+        return keychain_probe_main()
     args = _parse_args(raw)
 
     from kompany.interfaces.server_boot import run_server
