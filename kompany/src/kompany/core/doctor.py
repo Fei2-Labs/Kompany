@@ -95,6 +95,25 @@ def check_restore_files(engine: Any) -> dict[str, Any]:
     return node("restore_files", "Restore files", "ok", space)
 
 
+def check_file_rights(engine: Any) -> dict[str, Any]:
+    """Data folder 0700 and database 0600; existing installs are not changed, only shown."""
+    import stat
+    from pathlib import Path
+
+    data_dir = Path(engine.settings.data_dir)
+    db = data_dir / "kompany.db"
+    loose = []
+    if data_dir.exists() and stat.S_IMODE(data_dir.stat().st_mode) & 0o077:
+        loose.append(f"chmod 700 {data_dir}")
+    if db.exists() and stat.S_IMODE(db.stat().st_mode) & 0o077:
+        loose.append(f"chmod 600 {db}")
+    if loose:
+        return node("file_rights", "File rights", "warn",
+                    "the data folder or the database can be read by other users of this computer",
+                    "Run: " + " && ".join(loose))
+    return node("file_rights", "File rights", "ok", "data folder 0700, database 0600")
+
+
 def check_runtime(engine: Any) -> dict[str, Any]:
     state = engine.get_runtime_state() or {}
     st = str(state.get("state") or "unknown")
@@ -296,6 +315,7 @@ CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("folder_lock", "Data folder lock", check_folder_lock),
     ("restart_needed", "Restart after restore", check_restart_needed),
     ("restore_files", "Restore files", check_restore_files),
+    ("file_rights", "File rights", check_file_rights),
     ("runtime", "Runtime", check_runtime),
     ("llm", "LLM provider", check_llm),
     ("health_events", "Watchdog events", check_health_events),

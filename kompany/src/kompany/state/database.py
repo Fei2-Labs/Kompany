@@ -66,8 +66,16 @@ class Database:
         such as a restore's temporary copy. Not usable in a child made by
         ``fork()`` (:class:`ForkedDatabaseError`).
         """
-        data_dir.mkdir(parents=True, exist_ok=True)
+        if not data_dir.exists():
+            data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # a new data folder: owner only
         self.db_path = data_dir / filename
+        if not self.db_path.exists():
+            # A new database is readable only by its owner; existing ones are
+            # left as they are (doctor shows the command to tighten them).
+            try:
+                os.close(os.open(str(self.db_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except FileExistsError:
+                pass
         self._conn: sqlite3.Connection | None = None
         self._folder = None
         # A connection must not be used in a child made by fork(): SQLite
