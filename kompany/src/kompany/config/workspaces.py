@@ -182,14 +182,13 @@ def needs_login(data_dir: str | Path) -> bool:
 
 
 def effective_data_dir(folder: str | Path) -> Path:
-    """The folder the engine really uses for a workspace folder.
+    """The folder the engine really uses for the registered folder ``folder``.
 
-    ``KOMPANY_DATA_DIR`` wins; otherwise a ``data_dir`` key in the folder's
-    ``config.yaml`` redirects it (as ``KompanySettings.load`` does).
+    A ``data_dir`` key in the folder's own ``config.yaml`` redirects it (as
+    ``KompanySettings.load`` does). ``KOMPANY_DATA_DIR`` is not looked at:
+    it pins only the process that has it, never another registered
+    workspace; :func:`current_data_dir` is the folder of this process.
     """
-    env = os.environ.get("KOMPANY_DATA_DIR", "").strip()
-    if env:
-        return Path(env).expanduser()
     base = Path(str(folder)).expanduser()
     config = base / "config.yaml"
     try:
@@ -201,6 +200,14 @@ def effective_data_dir(folder: str | Path) -> Path:
     if isinstance(data, dict) and data.get("data_dir"):
         return Path(str(data["data_dir"])).expanduser()
     return base
+
+
+def current_data_dir() -> Path:
+    """The folder this process uses: ``KOMPANY_DATA_DIR``, else the active workspace and its redirect."""
+    env = os.environ.get("KOMPANY_DATA_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return effective_data_dir(resolve_data_dir())
 
 
 def set_active(name: str) -> dict[str, Any]:
@@ -215,8 +222,8 @@ def set_active(name: str) -> dict[str, Any]:
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
     folder = data["workspaces"][name]["data_dir"]
     mark_needs_login(folder)
-    redirected = effective_data_dir(folder) if not os.environ.get("KOMPANY_DATA_DIR") else None
-    if redirected is not None and redirected != Path(str(folder)).expanduser():
+    redirected = effective_data_dir(folder)
+    if redirected != Path(str(folder)).expanduser():
         mark_needs_login(redirected)
     data["active"] = name
     _save_registry(data)
@@ -233,22 +240,35 @@ def login_seen_path() -> Path:
     return registry_path().parent / LOGIN_SEEN_FILENAME
 
 
+def _registry_snapshot() -> tuple[dict[str, Any] | None, str | None]:
+    """One read of the workspace list: ``(data, problem)``; ``(None, None)`` when there is none.
+
+    Every decision reads the list once and passes this on, so a list that
+    changes or breaks in between gives the plain refusal, never an exception.
+    """
+    path = registry_path()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"the workspace list {path} cannot be read ({type(exc).__name__})"
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return None, f"the workspace list {path} cannot be read ({type(exc).__name__})"
+    if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict) or not data["workspaces"]:
+        return None, f"the workspace list {path} has a wrong shape"
+    if not all(isinstance(v, dict) and v.get("data_dir") for v in data["workspaces"].values()):
+        return None, f"the workspace list {path} has an entry without a data folder"
+    if data.get("active") not in data["workspaces"]:
+        return None, f"the workspace list {path} names an active workspace ({data.get('active')!r}) that is not in it"
+    return data, None
+
+
 def registry_problem() -> str | None:
     """What is wrong with an existing workspace list; ``None`` when it is sound or absent."""
-    path = registry_path()
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        return f"the workspace list {path} cannot be read ({type(exc).__name__})"
-    if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict) or not data["workspaces"]:
-        return f"the workspace list {path} has a wrong shape"
-    if not all(isinstance(v, dict) and v.get("data_dir") for v in data["workspaces"].values()):
-        return f"the workspace list {path} has an entry without a data folder"
-    if data.get("active") not in data["workspaces"]:
-        return f"the workspace list {path} names an active workspace ({data.get('active')!r}) that is not in it"
-    return None
+    return _registry_snapshot()[1]
 
 
 def _folder_login(folder: Path) -> str:
@@ -287,23 +307,50 @@ def _folder_login(folder: Path) -> str:
     return "none"
 
 
-def machine_login_state() -> dict[str, Any]:
-    """Look at every registered workspace (both folders): where a login was seen, what cannot be read."""
-    state: dict[str, Any] = {"seen": [], "unknown": [], "problem": registry_problem()}
-    if os.environ.get("WEB_DASHBOARD_TOKEN", "").strip():
-        state["seen"].append("the start settings (WEB_DASHBOARD_TOKEN)")
-    if state["problem"] or not registry_path().exists():
-        return state
-    data = json.loads(registry_path().read_text())
+def _registered_folders(data: dict[str, Any]) -> list[tuple[str, Path]]:
+    """``(name, folder)`` for every registered folder and the folder its own ``config.yaml`` redirects to."""
+    out: list[tuple[str, Path]] = []
     for name, entry in sorted(data["workspaces"].items()):
         registered = Path(str(entry["data_dir"])).expanduser()
         for folder in dict.fromkeys([registered, effective_data_dir(registered)]):
-            verdict = _folder_login(folder)
-            if verdict == "seen":
-                state["seen"].append(name)
-            elif verdict.startswith("unknown"):
-                state["unknown"].append({"workspace": name, "folder": str(folder), "why": verdict[9:]})
+            out.append((name, folder))
+    return out
+
+
+def machine_login_state(current: str | Path | None = None,
+                        snapshot: tuple[dict[str, Any] | None, str | None] | None = None) -> dict[str, Any]:
+    """Look at every registered workspace (both folders) and the folder this engine uses.
+
+    ``seen``: where a login was seen; ``unknown``: what cannot be read;
+    ``marked``: workspaces whose folder carries the mark of a create or switch.
+    Each registered folder is worked out by its own ``config.yaml``, never by
+    the ``KOMPANY_DATA_DIR`` of this process.
+    """
+    data, problem = snapshot if snapshot is not None else _registry_snapshot()
+    state: dict[str, Any] = {"seen": [], "unknown": [], "marked": [], "problem": problem}
+    if os.environ.get("WEB_DASHBOARD_TOKEN", "").strip():
+        state["seen"].append("the start settings (WEB_DASHBOARD_TOKEN)")
+    if problem:
+        return state
+    if current is None:
+        try:
+            current = current_data_dir()
+        except Exception:  # noqa: BLE001 — the registered folders are still looked at
+            current = None
+    folders = _registered_folders(data) if data is not None else []
+    here = Path(str(current)).expanduser() if current is not None else None
+    if here is not None and here not in {f for _, f in folders}:
+        folders.append((f"the folder in use ({here})", here))
+    for name, folder in folders:
+        verdict = _folder_login(folder)
+        if verdict == "seen":
+            state["seen"].append(name)
+        elif verdict.startswith("unknown"):
+            state["unknown"].append({"workspace": name, "folder": str(folder), "why": verdict[9:]})
+        if data is not None and name in data["workspaces"] and needs_login(folder):
+            state["marked"].append(name)
     state["seen"] = list(dict.fromkeys(state["seen"]))
+    state["marked"] = list(dict.fromkeys(state["marked"]))
     return state
 
 
@@ -341,13 +388,13 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
     here = Path(str(effective_dir)).expanduser()
     set_here = (f"Set a login in this workspace: {login_steps} "
                 f"(for this data folder run the command with KOMPANY_DATA_DIR={here}).")
-    problem = registry_problem()
+    snapshot = _registry_snapshot()
+    data, problem = snapshot
     if problem:
         return (f"{problem}; until it is repaired, nothing can be approved here without a login. Log in, "
                 f"or repair or remove the workspace list. {set_here}")
     folders = {here}
-    if registry_path().exists():
-        data = json.loads(registry_path().read_text())
+    if data is not None:
         active = data["workspaces"][data["active"]]["data_dir"]
         folders |= {Path(str(active)).expanduser(), effective_data_dir(active)}
     if any(needs_login(f) for f in folders):
@@ -357,7 +404,7 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
     if record is not None:
         return (f"a login has been set on this computer (in workspace {record.get('workspace')}), so nothing "
                 f"can be approved without a login in any workspace here. {set_here}")
-    state = machine_login_state()
+    state = machine_login_state(here, snapshot)
     if state["seen"]:
         record_login_seen(state["seen"][0])
         return (f"a login has been set on this computer (in workspace {state['seen'][0]}), so nothing can be "
