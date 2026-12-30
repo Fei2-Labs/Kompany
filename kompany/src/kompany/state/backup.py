@@ -37,15 +37,26 @@ class BackupManager:
         # None), recorded in every sidecar so a restore can tell keys apart.
         self.key_fingerprint = None
 
-    def create_backup(self, label: str = "manual", kind: str = "manual") -> dict:
-        """Create a snapshot of the live database. Returns metadata dict."""
+    def create_backup(self, label: str = "manual", kind: str = "manual",
+                      source: sqlite3.Connection | None = None) -> dict:
+        """Create a snapshot of the live database. Returns metadata dict.
+
+        ``source``: an open connection to the live database to copy from (a
+        restore passes the connection that holds the database alone).
+        """
         ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
         slug = _slug(label)
         backup_id = f"{ts}-{slug}"
         target = self.backups_dir / f"{backup_id}.db"
         sidecar = self.backups_dir / f"{backup_id}.json"
 
-        if self.db_path.exists():
+        if source is not None:
+            dest = sqlite3.connect(str(target))
+            try:
+                source.backup(dest)
+            finally:
+                dest.close()
+        elif self.db_path.exists():
             src = sqlite3.connect(str(self.db_path))
             try:
                 dest = sqlite3.connect(str(target))
@@ -185,7 +196,7 @@ class BackupManager:
 
         def progress(_status, _remaining, _total):
             if time.monotonic() > deadline:
-                raise TimeoutError("the live database stayed busy; nothing was changed")
+                raise TimeoutError("the live database stayed busy")
 
         prepared.db.conn.backup(live, pages=-1, progress=progress, sleep=0.05)
 
@@ -209,7 +220,9 @@ class PreparedRestore:
 
 
 def _copy_synced(source: Path, target: Path) -> None:
-    with source.open("rb") as src, open(target, "xb") as dst:
+    """Copy into a new file that is 0600 from the moment it exists, then fsync."""
+    fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
         shutil.copyfileobj(src, dst, 1 << 20)
         dst.flush()
         os.fsync(dst.fileno())
