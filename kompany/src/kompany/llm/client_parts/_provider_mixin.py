@@ -229,6 +229,9 @@ class ProviderMixin:
         decide when to call it (only after a real failure, not after a
         soft timeout).
         """
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('a call to a model provider')
         if provider == Provider.CLAUDE_CODE:
             return self._call_claude_code(model, system, prompt, max_tokens)
         if provider in (Provider.CODEX_CLI, Provider.OPENCODE_CLI):
@@ -331,6 +334,9 @@ class ProviderMixin:
         tool_choice: str,
     ) -> LLMResponse:
         """Dispatch a native tool_use call. Per-provider, NOT uniform."""
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('a call to a model provider')
         if provider == Provider.ANTHROPIC:
             return self._call_anthropic_tools(
                 model, system, messages, tools, max_tokens, tool_choice

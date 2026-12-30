@@ -214,6 +214,9 @@ def _intake_compose_text(req: IntakeRequest) -> str:
 
 def _intake_file_github_issue(title: str, body: str) -> dict[str, Any]:
     """Best-effort ``gh issue create``. Never raises — absence/failure is data."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('GitHub issue from intake')
     import subprocess
 
     try:

@@ -72,6 +72,9 @@ def create_venv(release_dir: Path, *, run: Callable[..., Any] | None = None, pyt
 def pip_install(release_dir: Path, wheels: list[Path], *, extras: str = "api,mcp",
                 run: Callable[..., Any] | None = None) -> str:
     """Install the wheels (Core with extras) into the release venv. Returns the tail of pip's output."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('update installation (downloads)')
     runner = run or subprocess.run
     py = venv_python(release_dir)
     specs: list[str] = []

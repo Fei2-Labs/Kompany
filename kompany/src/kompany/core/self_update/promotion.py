@@ -119,6 +119,9 @@ def open_pull_request(clone: Path, slug: str, branch: str, title: str, body: str
     if cred.kind == "app_token" and cred.token:
         import httpx
 
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('self-update (GitHub)')
         poster = post or (lambda url, **kw: httpx.post(url, **kw))
         try:
             res = poster(

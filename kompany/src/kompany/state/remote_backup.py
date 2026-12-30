@@ -131,6 +131,9 @@ def upload_bundle(
     Returns metadata: ``{key, size_bytes, created_at, retained}``.
     Best-effort retention pruning runs after a successful upload.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     created_at = datetime.now(UTC)
@@ -165,6 +168,9 @@ def upload_bundle(
 
 def _prune_old(cfg: RemoteBackupConfig, client) -> int:
     """Delete bundles beyond ``retain`` count. Returns number deleted."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('remote backup')
     if cfg.retain <= 0:
         return 0
     try:
@@ -191,6 +197,9 @@ def _prune_old(cfg: RemoteBackupConfig, client) -> int:
 
 def list_remote_bundles(cfg: RemoteBackupConfig, *, client=None) -> list[dict]:
     """List remote bundles newest first."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     resp = client.list_objects_v2(
@@ -221,6 +230,9 @@ def download_bundle(
     client=None,
 ) -> dict:
     """Download a remote bundle to ``out_path``. Returns metadata."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     out_path = Path(out_path).expanduser()

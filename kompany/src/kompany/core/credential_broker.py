@@ -484,6 +484,9 @@ class HttpCredentialBroker:
         payload: dict[str, Any] | None,
         headers: dict[str, str],
     ) -> dict[str, Any]:
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('the credential broker')
         body = (
             json.dumps(payload).encode("utf-8")
             if payload is not None

@@ -114,6 +114,9 @@ def _web_search(args: dict[str, Any], ctx: ToolContext) -> str:
             "provider. (No action taken.)"
         )
     try:
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('web search (Tavily)')
         resp = httpx.post(
             TAVILY_ENDPOINT,
             timeout=HTTP_TIMEOUT_SECONDS,

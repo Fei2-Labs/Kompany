@@ -159,6 +159,9 @@ def push_branch(clone: Path, name: str) -> tuple[bool, str]:
     ``(ok, detail)``; auth/network failures surface in ``detail`` instead
     of raising (the effect records them on the proposal).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('self-update (git push)')
     if name in ("main", "master"):
         return False, "refusing to push a default branch"
     proc = _git(clone, "push", "origin", name)
@@ -174,6 +177,9 @@ def create_pr(clone: Path, name: str, title: str, body: str) -> tuple[str | None
     expected condition — recorded, never raised. ``--head`` pins the
     branch so gh never guesses.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('self-update (pull request)')
     try:
         proc = subprocess.run(
             [

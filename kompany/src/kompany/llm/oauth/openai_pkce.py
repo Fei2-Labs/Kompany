@@ -240,6 +240,9 @@ def _default_http_post(url: str, data: dict[str, str],
         },
         method="POST",
     )
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('OpenAI sign-in')
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         return json.loads(resp.read().decode("utf-8"))
 

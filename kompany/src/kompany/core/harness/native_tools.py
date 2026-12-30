@@ -128,6 +128,9 @@ def run_shell(
     workspace: Path, args: dict[str, Any], *, network: bool = False
 ) -> str:
     """Run one command. ``network=True`` is only for founder-approved calls."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('agent shell command')
     command = str(args.get("command", "")).strip()
     if not command:
         return "ERROR: run_shell requires a non-empty 'command'."

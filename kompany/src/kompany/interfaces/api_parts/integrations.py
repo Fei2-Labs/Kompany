@@ -182,6 +182,9 @@ def connect_resend(req: ConnectResendRequest) -> IntegrationActionResponse:
                 "User-Agent": "Kompany/0.1 (+https://kompany.dev)",
             },
         )
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('integration check (Resend)')
         urllib.request.urlopen(vr, timeout=30).read()
     except urllib.error.HTTPError as e:
         if e.code == 401:
@@ -247,6 +250,9 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
             f"https://api.telegram.org/bot{token}/getMe",
             headers={"User-Agent": "Kompany/0.1 (+https://kompany.dev)"},
         )
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('integration check (Telegram)')
         with urllib.request.urlopen(vr, timeout=30) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
