@@ -1,0 +1,370 @@
+"""Restore a backup from the command line, with Kompany stopped.
+
+The order is fixed, and nothing opens the live database before step 4:
+
+1. read the arguments; only one thread runs in this program;
+2. hold the folder's lock file alone and look at the list of processes;
+3. copy ``kompany.db``, ``-wal`` and ``-shm`` as they are into
+   ``backups/raw-<time>/`` (0700, files 0600) and compare SHA-256 of source
+   and copy (``manifest.json``); the database may be damaged, and SQLite
+   could change these files the first time it opens them;
+4. guard on, check this process's descriptors, take SQLite's exclusive lock
+   on the live database through one connection (``state/exclusive_check``):
+   three steps with nothing between them;
+5. prepare the snapshot in ``.kompany-restore/`` (digest, integrity, schema,
+   vault key, page size), check the free space, make the automatic backup
+   through the held connection and verify it, write the mark
+   ``.kompany-restore-pending.json``, check from another process that the
+   lock holds, write the copy into the live database with SQLite's online
+   backup (one transaction), check the lock again, checkpoint, verify
+   everything under the lock, check the lock again, remove the mark, and
+   only then close the connection: that releases the lock.
+
+A failure before the copy leaves the data as it was. Once the online backup
+is committed, the restore happened; a failed check after it keeps the mark
+and the next start checks again. ``--after-failed-restore`` writes the
+automatic backup named in the mark back, with the same steps.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import threading
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+log = logging.getLogger(__name__)
+
+MARK_FILENAME = ".kompany-restore-pending.json"
+RAW_PREFIX = "raw-"
+RESTORE_ID_KEY = "restore_id"
+SPACE_MARGIN = 1.10
+#: Platforms where the gap tests (lock held from another process's view) passed.
+#: macOS stays off until they have passed there.
+LOCK_TESTED_PLATFORMS = ("linux",)
+
+DASHBOARD_REFUSAL = (
+    "restoring a backup from here is not available in this version; stop Kompany and run "
+    "`kompany restore <backup id>` on the command line"
+)
+
+
+class RestoreRefused(RuntimeError):
+    """The restore did not start or stopped before anything changed (see the text)."""
+
+
+class RestoreUnverified(RuntimeError):
+    """The copy was written but a check after it failed; the mark stays."""
+
+
+def refusal_for_entrance(entrance: str) -> str | None:
+    """The one place that decides which entrances may restore (dashboard, API, SDK, MCP: not now)."""
+    if entrance == "cli":
+        return None
+    return DASHBOARD_REFUSAL
+
+
+# -- small helpers -------------------------------------------------------------------
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _fsync_folder(folder: Path) -> None:
+    try:
+        fd = os.open(str(folder), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_private(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    _fsync_folder(path.parent)
+
+
+def _live_files(db_path: Path) -> list[Path]:
+    return [p for p in (db_path, db_path.with_name(db_path.name + "-wal"),
+                        db_path.with_name(db_path.name + "-shm")) if p.exists()]
+
+
+def _vault_key(data_dir: Path) -> str | None:
+    """The key as the engine would read it, without making a new one."""
+    from kompany.state.vault_keys import get_vault_key_from_keychain, _read_vault_key_from_file
+
+    env = os.environ.get("KOMPANY_VAULT_KEY", "").strip()
+    if env:
+        return env
+    key = _read_vault_key_from_file(data_dir)
+    if key:
+        return key
+    return get_vault_key_from_keychain(
+        os.environ.get("KOMPANY_VAULT_KEYCHAIN_SERVICE", "kompany"),
+        os.environ.get("KOMPANY_VAULT_KEYCHAIN_ACCOUNT", "vault-master-key"),
+    )
+
+
+def _rows_open(conn, key: str | None) -> bool:
+    rows = conn.execute("SELECT ciphertext FROM credential_vault").fetchall()
+    if not rows:
+        return True
+    try:
+        fernet = Fernet(str(key).encode("utf-8"))
+        for (ciphertext,) in rows:
+            fernet.decrypt(str(ciphertext).encode("utf-8"))
+    except (InvalidToken, ValueError, TypeError):
+        return False
+    return True
+
+
+def _table_counts(conn) -> dict[str, int]:
+    names = [r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    # audit_log changes during the restore itself (its own rows); it is not compared.
+    return {n: conn.execute(f'SELECT count(*) FROM "{n}"').fetchone()[0] for n in names if n != "audit_log"}
+
+
+def read_mark(data_dir: Path) -> dict | None:
+    path = Path(data_dir) / MARK_FILENAME
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"unreadable": True}
+
+
+def rescue_command(mark: dict | None) -> str:
+    name = (mark or {}).get("auto_backup_id") or "<automatic backup>"
+    return f"kompany restore {name} --after-failed-restore"
+
+
+# -- the steps -----------------------------------------------------------------------
+
+def _raw_copy(data_dir: Path, db_path: Path, backups_dir: Path) -> Path | None:
+    """Step 3: the files as they are, before SQLite opens them."""
+    files = _live_files(db_path)
+    if not files:
+        return None
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    target = backups_dir / f"{RAW_PREFIX}{stamp}"
+    target.mkdir(mode=0o700, parents=True)
+    os.chmod(target, 0o700)
+    manifest = {"made_at": datetime.now(UTC).isoformat(), "reason": "copy before a command-line restore",
+                "verified": False, "files": []}
+    for src in files:
+        dst = target / src.name
+        fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with src.open("rb") as fin, os.fdopen(fd, "wb") as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+            fout.flush()
+            os.fsync(fout.fileno())
+        source_sha, copy_sha = _sha256(src), _sha256(dst)
+        if source_sha != copy_sha:
+            raise RestoreRefused(f"the copy of {src.name} does not match the file (SHA-256 differs); "
+                                 "nothing was changed")
+        manifest["files"].append({"name": src.name, "size": dst.stat().st_size, "sha256": copy_sha})
+    _write_private(target / "manifest.json", json.dumps(manifest, indent=2))
+    _fsync_folder(target)
+    return target
+
+
+def _space_needed(data_dir: Path, db_path: Path, snapshot: Path) -> None:
+    live = sum(p.stat().st_size for p in _live_files(db_path))
+    need = int((2 * live + 2 * snapshot.stat().st_size) * SPACE_MARGIN)
+    free = shutil.disk_usage(data_dir).free
+    if free < need:
+        raise RestoreRefused(f"not enough free space in the data folder ({free} bytes free, {need} needed for "
+                             "the copies of this restore); nothing was changed")
+
+
+def _match_page_size(prepared, live) -> None:
+    want = live.execute("PRAGMA page_size").fetchone()[0]
+    copy = prepared.db
+    have = copy.execute("PRAGMA page_size").fetchone()[0]
+    if want == have:
+        return
+    conn = copy.conn
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.execute(f"PRAGMA page_size={int(want)}")
+    conn.execute("VACUUM")
+    conn.execute("PRAGMA journal_mode=WAL")
+    if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise RestoreRefused("the backup did not pass its check after matching the page size; nothing was changed")
+
+
+def _check_lock(db_path: Path, where: str) -> None:
+    from kompany.state.lock_probe import lock_still_held
+
+    held, why = lock_still_held(db_path)
+    if not held:
+        raise RestoreUnverified(f"the database lock may have been lost ({where}): {why}")
+
+
+def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_restore: bool = False) -> dict:
+    """Run the whole restore (see the module text). Returns the answer for the command line."""
+    import sys
+
+    from kompany.core.data_folder import OTHER_PROGRAM_TEXT, data_folder
+    from kompany.state import db_guard
+    from kompany.state.backup import BackupManager, OTHER_KEY_TEXT
+    from kompany.state.exclusive_check import FolderInUse, hold_exclusive, processes_using
+    from kompany.state.vault_check import vault_opens_with
+
+    data_dir = Path(data_dir).expanduser()
+    db_path = data_dir / "kompany.db"
+    if not any(sys.platform.startswith(p) for p in LOCK_TESTED_PLATFORMS):
+        raise RestoreRefused(f"restoring is not verified on this system ({sys.platform}) yet; nothing was changed")
+    if threading.active_count() != 1:
+        raise RestoreRefused("other threads run in this program; run `kompany restore` on its own")
+
+    folder = data_folder(data_dir)
+    folder.hold()
+    with folder.exclusive():
+        report = processes_using(db_guard.database_paths(db_path) + [data_dir / ".kompany.lock"])
+        if report.status == "found":
+            raise FolderInUse(f"{OTHER_PROGRAM_TEXT} ({report.describe()})", report.names())
+        mark = read_mark(data_dir)
+        manager = BackupManager(data_dir)
+        meta = manager.get(backup_id)
+        if meta is None:
+            raise FileNotFoundError(f"Backup '{backup_id}' not found")
+        if after_failed_restore:
+            if not mark or mark.get("unreadable"):
+                raise RestoreRefused("there is no readable mark of a restore that was cut off; nothing was changed")
+            if backup_id != mark.get("auto_backup_id") or _sha256(Path(meta["path"])) != mark.get("auto_backup_sha256"):
+                raise RestoreRefused("this is not the automatic backup named in the mark, or its SHA-256 differs; "
+                                     "nothing was changed")
+        elif mark is not None:
+            raise RestoreRefused("a restore was cut off and is not checked yet; start Kompany once (it checks "
+                                 f"again) or run `{rescue_command(mark)}`; nothing was changed")
+        _space_needed(data_dir, db_path, Path(meta["path"]))
+        raw = _raw_copy(data_dir, db_path, manager.backups_dir)
+
+        # Step 4: guard, own descriptors, lock: nothing in between.
+        with db_guard.guarded(db_path):
+            mine = db_guard.own_descriptors_on(db_path)
+            if mine:
+                raise RestoreRefused("this program has the database files open (" + ", ".join(mine) + "); "
+                                     "nothing was changed")
+            hold = hold_exclusive(db_path, extra_paths=[data_dir / ".kompany.lock"],
+                                  in_use_text=OTHER_PROGRAM_TEXT, refuse_unknown=False)
+            for path in db_guard.database_paths(db_path):
+                db_guard.add_identity(path)
+            try:
+                return _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark,
+                                   after_failed_restore, vault_opens_with, OTHER_KEY_TEXT)
+            finally:
+                hold.release()
+
+
+def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, after_failed_restore,
+                vault_opens_with, other_key_text) -> dict:
+    from kompany.state.audit import AuditLog
+    from kompany.core.engine_parts.ops import _HeldConnection
+
+    live = hold.conn
+    live.execute("PRAGMA synchronous=FULL")
+    key = _vault_key(data_dir)
+    prepared = manager.prepare_restore(backup_id)
+    try:
+        if not vault_opens_with(prepared.db, key, prepared.meta.get("vault_key_fingerprint")):
+            raise RestoreRefused(other_key_text)
+        _match_page_size(prepared, live)
+        restore_id = uuid.uuid4().hex
+        audit = AuditLog(_HeldConnection(live))
+        if after_failed_restore:
+            auto_id, auto_sha = mark["auto_backup_id"], mark["auto_backup_sha256"]
+        else:
+            auto = manager.create_backup(label=f"pre-restore-{backup_id}", kind="auto", source=live)
+            auto_path = Path(auto["path"])
+            check = sqlite3.connect(str(auto_path))
+            try:
+                sound = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and _rows_open(check, key)
+            except sqlite3.DatabaseError:
+                sound = False
+            finally:
+                check.close()
+            if not sound:
+                raise RestoreRefused(
+                    "the live database did not pass the check of its automatic backup (it may be damaged); "
+                    f"its files as they were are kept in {raw}. Restoring over a damaged database is done "
+                    "with a separate confirmation. Your data is unchanged; the failed automatic backup file stays for inspection")
+            auto_id, auto_sha = auto["id"], _sha256(auto_path)
+            audit.record("backup.auto_created", f"Auto-pre-restore backup: {auto_id}",
+                         detail={"id": auto_id, "for_restore": backup_id})
+        seen = live.execute("SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'").fetchone()
+        copy = prepared.db
+        detail = {"id": backup_id, "auto_pre_restore_id": auto_id, "restored_from": str(meta.get("path", "")),
+                  "entrance": "cli", "restore_id": restore_id}
+        with copy.write_transaction():
+            if seen is not None:
+                copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES "
+                             "('dashboard_token_seen', '1', datetime('now')) ON CONFLICT(key) DO NOTHING")
+            copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (RESTORE_ID_KEY, restore_id))
+            copy.execute("INSERT INTO audit_log (event_type, action, detail) VALUES (?, ?, ?)",
+                         ("backup.restored", f"Backup restored: {backup_id}", json.dumps(detail)))
+        copy.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        counts = _table_counts(copy.conn)
+        new_mark = {"restore_id": restore_id, "backup_id": backup_id, "auto_backup_id": auto_id,
+                    "auto_backup_sha256": auto_sha, "started_at": datetime.now(UTC).isoformat(),
+                    "reason": "after a failed restore" if after_failed_restore else "restore",
+                    "raw_copy": str(raw) if raw else None, "table_counts": counts}
+        _write_private(data_dir / MARK_FILENAME, json.dumps(new_mark, indent=2))
+        _check_lock(db_path, "before the copy")
+        copy.conn.backup(live, pages=-1)  # the commit of this copy is the boundary
+    finally:
+        prepared.discard()
+    # The restore happened. From here a failed check keeps the mark.
+    _check_lock(db_path, "before the checkpoint")
+    busy, frames, done = live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    checkpoint = {"busy": busy, "log_frames": frames, "checkpointed": done,
+                  "complete": busy == 0 and frames == done}
+    problems = []
+    if live.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        problems.append("integrity_check failed")
+    if not _rows_open(live, key):
+        problems.append("a stored credential does not open with the current key")
+    if _table_counts(live) != new_mark["table_counts"]:
+        problems.append("the row counts differ from the prepared copy")
+    if live.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+        problems.append("the journal mode is not WAL")
+    row = live.execute("SELECT value FROM company_config WHERE key = ?", (RESTORE_ID_KEY,)).fetchone()
+    if not row or row[0] != restore_id:
+        problems.append("the restore number in the database is not this one")
+    if problems:
+        raise RestoreUnverified("the backup was written, but a check after it failed: " + "; ".join(problems)
+                                + f". The mark stays; Kompany will not start until it passes. Run `{rescue_command(new_mark)}`")
+    _check_lock(db_path, "before the release")
+    (data_dir / MARK_FILENAME).unlink()
+    _fsync_folder(data_dir)
+    return {"id": backup_id, "restored": True, "auto_pre_restore_id": auto_id, "raw_copy": str(raw) if raw else None,
+            "checkpoint": checkpoint, "restore_id": restore_id,
+            "other_programs": {"checked": hold.report.status, "unreadable": hold.report.unreadable,
+                               **({"note": "Other programs could not be checked; the database lock protected "
+                                           "the restore."} if hold.report.status == "unknown" else {})}}

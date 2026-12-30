@@ -503,36 +503,46 @@ def backups(
 def restore(
     backup_id: str = typer.Argument(..., help="Backup id"),
     config: str = typer.Option(None, "--config", "-c"),
+    after_failed_restore: bool = typer.Option(
+        False, "--after-failed-restore",
+        help="Write back the automatic backup named in the mark of a restore that was cut off"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Restore a SQLite snapshot. Auto-creates a pre-restore backup.
+    """Restore a SQLite snapshot, with Kompany stopped. Auto-creates a pre-restore backup.
 
-    Succeeds completely or changes nothing. Refused while another program
-    (the engine, the desktop app) has the data folder open: stop it first.
+    Copies the database files as they are first (backups/raw-<time>/), then
+    holds the database alone and writes the backup in one transaction. It
+    succeeds completely or leaves the data as it was; refused while another
+    program uses the data folder.
     """
+    from kompany.config.settings import KompanySettings
     from kompany.core.data_folder import FolderBusy, FolderInUse
-    from kompany.core.engine_parts.ops import RestoreNotDone
+    from kompany.core.engine_parts.ops import RESTORE_RESTART_NOTE
+    from kompany.core.restore_cli import RestoreRefused, RestoreUnverified, restore_from_command_line
     from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
 
-    engine = _get_engine(config)
+    # Nothing may open the database before the raw copy and the lock: no engine here.
+    settings = KompanySettings.load(config)
     try:
-        result = engine.restore_backup(backup_id, actor=_cli_actor())
+        result = restore_from_command_line(settings.data_dir, backup_id,
+                                           after_failed_restore=after_failed_restore)
     except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
-            RestoreNotDone) as exc:
+            RestoreRefused, RestoreUnverified, DescriptorCheckFailed, GuardedFileOpened) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
+    result["note"] = RESTORE_RESTART_NOTE
     if as_json:
         _emit_json(result)
         return
-    console.print(Panel(
-        f"Restored: {result['id']}\n"
-        f"Auto pre-restore: {result['auto_pre_restore_id']}\n"
-        f"Restored at: {result['restored_at']}\n"
-        f"{result.get('note', '')}"
-        + "".join(f"\n{result[k] if k != 'other_programs' else result[k].get('note', '')}"
-                  for k in ("after_restore_error", "protected_note", "folder_lock", "other_programs")
-                  if k in result and (k != "other_programs" or result[k].get("note"))),
-        title="Restore",
-    ))
+    lines = [f"Restored: {result['id']}", f"Auto pre-restore: {result['auto_pre_restore_id']}"]
+    if result.get("raw_copy"):
+        lines.append(f"Files as they were before: {result['raw_copy']}")
+    if not result["checkpoint"]["complete"]:
+        lines.append("The checkpoint did not finish; SQLite completes it the next time it opens the database.")
+    if result["other_programs"].get("note"):
+        lines.append(result["other_programs"]["note"])
+    lines.append(result["note"])
+    console.print(Panel("\n".join(lines), title="Restore"))
 
 
