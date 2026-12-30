@@ -187,6 +187,11 @@ class ApprovalsMixin:
     def authority_reason(self, actor, action: str, *, request: ApprovalRequest | None = None) -> str | None:
         """Why ``actor`` may not do ``action``; ``None`` when it may. Writes nothing."""
         from kompany.core.approval_identity import PROTECTED_SETTING, refusal
+        from kompany.core.restart_needed import pending_text
+
+        pending = pending_text()
+        if pending is not None:
+            return pending
 
         # Login, chat and vault settings: refusal() alone decides, so a local
         # browser always hears that the first login is set up in the terminal.

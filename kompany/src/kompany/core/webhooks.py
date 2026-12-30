@@ -96,6 +96,9 @@ def _send_webhook(url: str, payload: dict, secret: str) -> bool:
     if secret:
         headers["X-Kompany-Signature"] = _sign_payload(body, secret)
 
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("webhook")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=WEBHOOK_TIMEOUT_SECONDS) as resp:
@@ -162,6 +165,9 @@ def _send_webhook_kirocrew(
         headers["X-KiroCrew-Timestamp"] = ts
         headers["X-KiroCrew-Signature"] = f"sha256={mac.hexdigest()}"
 
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("webhook")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=WEBHOOK_TIMEOUT_SECONDS) as resp:

@@ -66,10 +66,16 @@ def _smtp_send(creds: dict[str, str], to: str, subject: str, body: str) -> str:
 
     ctx = ssl.create_default_context()
     if port == 465:
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound("e-mail (SMTP)")
         with smtplib.SMTP_SSL(host, port, context=ctx, timeout=30) as s:
             s.login(user, password)
             s.send_message(msg)
     else:
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound("e-mail (SMTP)")
         with smtplib.SMTP(host, port, timeout=30) as s:
             s.starttls(context=ctx)
             s.login(user, password)
@@ -99,6 +105,9 @@ def _resend_send(api_key: str, sender: str, to: str, subject: str, body: str) ->
         },
     )
     try:
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound("e-mail (Resend)")
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.loads(r.read().decode("utf-8"))
         return f"sent to {to} via Resend (id {data.get('id', '?')})"

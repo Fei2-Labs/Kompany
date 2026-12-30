@@ -46,6 +46,9 @@ _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 def check_url(url: str, *, resolver: Callable[[str], list[str]] | None = None) -> str:
     """Return the URL unchanged when safe; raise :class:`BlockedURL` otherwise."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound(f"outside request to {url}")
     parts = urlsplit((url or "").strip())
     if parts.scheme not in ("http", "https"):
         raise BlockedURL(f"scheme {parts.scheme or '(none)'!r} not allowed; use http(s)")
