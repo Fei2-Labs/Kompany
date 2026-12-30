@@ -3,10 +3,10 @@
 Every engine object in this process that uses the same data folder shares
 the lock that orders changes of login, chat and vault settings, backup
 restores, and the opening of an engine's database. The counter goes up when
-a restore starts to swap the database file; an engine remembers the value
-from when it opened its database, and one with an older value refuses
-protected changes and restores (it holds a connection to the file from
-before the restore).
+a restore has replaced the database content (only then); an engine remembers
+the value from when it opened its database, and one with an older value
+refuses protected changes and restores (its loaded settings are from before
+the restore).
 
 While a restore runs, the folder knows the thread that runs it. In that
 thread, opening an engine for the folder, a protected change and a second
