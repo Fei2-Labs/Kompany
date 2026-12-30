@@ -42,6 +42,36 @@ from kompany.interfaces.api_guard import ApiAccessGuard  # noqa: E402
 app.add_middleware(ApiAccessGuard)
 
 
+class _MaintenanceGate:
+    """While a restore runs (and until the restart): 503 for new requests; count running ones."""
+
+    _LONG_LIVED = ("/events",)  # streams are not waited for
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.inner(scope, receive, send)
+        from kompany.core import maintenance
+
+        path = scope.get("path", "")
+        if maintenance.active() and path != "/health":
+            from fastapi.responses import JSONResponse
+
+            return await JSONResponse({"detail": maintenance.TEXT}, status_code=503)(scope, receive, send)
+        if path.startswith(self._LONG_LIVED):
+            return await self.inner(scope, receive, send)
+        maintenance.request_started()
+        try:
+            return await self.inner(scope, receive, send)
+        finally:
+            maintenance.request_finished()
+
+
+app.add_middleware(_MaintenanceGate)
+
+
 from kompany.core.approval_identity import ApprovalRefused  # noqa: E402
 
 

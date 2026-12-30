@@ -90,7 +90,7 @@ class KompanySettingsOps:
         """Not available in this version: restore with ``kompany restore`` while Kompany is stopped."""
         from kompany.core.restore_cli import RestoreRefused, refusal_for_entrance
 
-        raise RestoreRefused(refusal_for_entrance("sdk"))
+        raise RestoreRefused(refusal_for_entrance("sdk"))  # SDK_REFUSAL; the one place is restore_cli
 
     def model_source(self) -> dict[str, Any] | None:
         """Active model source as a plain dict; ``None`` = legacy billing.

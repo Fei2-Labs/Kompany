@@ -65,10 +65,29 @@ class RestoreUnverified(RuntimeError):
     """The copy was written but a check after it failed; the mark stays."""
 
 
+#: Platforms where the dashboard restore (maintenance state, all threads) has passed its tests.
+DASHBOARD_TESTED_PLATFORMS = ("linux",)
+SDK_REFUSAL = (
+    "the Python SDK cannot restore a backup in this version; stop all Kompany programs first, then run "
+    "`kompany restore <backup id>` on the command line"
+)
+MAINTENANCE_WAIT = 30.0
+
+
 def refusal_for_entrance(entrance: str) -> str | None:
-    """The one place that decides which entrances may restore (dashboard, API, SDK, MCP: not now)."""
+    """The one place that decides which entrances may restore.
+
+    The command line always; the logged-in dashboard where its tests passed
+    (the entrance right is checked elsewhere); the SDK not in this version.
+    """
+    import sys
+
     if entrance == "cli":
         return None
+    if entrance == "dashboard" and any(sys.platform.startswith(p) for p in DASHBOARD_TESTED_PLATFORMS):
+        return None
+    if entrance == "sdk":
+        return SDK_REFUSAL
     return DASHBOARD_REFUSAL
 
 
@@ -477,3 +496,61 @@ def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
     if committed:
         return f"the restore of {mark.get('backup_id')} that was cut off had been written; it is checked now"
     return "the last restore did not happen; the data is unchanged"
+
+
+def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
+    """The dashboard restore, inside the running engine (design v10, "从面板恢复").
+
+    Call from a worker thread after the background loops were stopped and
+    the maintenance state is on. No raw copy (the online automatic backup is
+    the copy); a damaged database is a matter for the command line.
+    """
+    from kompany.core import maintenance
+    from kompany.core.data_folder import OTHER_PROGRAM_TEXT, FolderBusy
+    from kompany.state import db_guard
+    from kompany.state.backup import OTHER_KEY_TEXT
+    from kompany.state.exclusive_check import hold_exclusive
+    from kompany.state.sqlite_count import sqlite_copies
+    from kompany.state.vault_check import vault_opens_with
+
+    data_dir = Path(engine.settings.data_dir)
+    db_path = Path(engine.db.db_path)
+    if not maintenance.wait_for_requests(own=1, timeout=MAINTENANCE_WAIT):
+        raise FolderBusy("requests that were already running did not finish in time; the restore did not "
+                         "start. Nothing was changed")
+    mark = read_mark(data_dir)
+    if mark is not None:
+        raise RestoreRefused(f"a restore was cut off; run `{rescue_command(mark)}` on the command line; "
+                             "nothing was changed")
+    meta = engine.backups.get(backup_id)
+    if meta is None:
+        raise FileNotFoundError(f"Backup '{backup_id}' not found")
+    folder = engine._data_folder()
+    folder.begin_restore()
+    try:
+        with folder.exclusive(), folder.quiet():
+            _space_needed(data_dir, db_path, Path(meta["path"]))
+            with db_guard.guarded(db_path):
+                mine = db_guard.own_descriptors_on(db_path)
+                if mine:
+                    raise RestoreRefused("this program has the database files open (" + ", ".join(mine)
+                                         + "); restore on the command line instead. Nothing was changed")
+                copies = sqlite_copies(skip=db_guard.database_paths(db_path))
+                if copies is None or len(copies) != 1:
+                    raise RestoreRefused(
+                        f"this program has {0 if copies is None else len(copies)} copies of SQLite loaded "
+                        f"({', '.join(copies or []) or 'none found'}); exactly one is needed. Stop all Kompany "
+                        "programs and run `kompany restore <backup id>` on the command line. Nothing was changed")
+                hold = hold_exclusive(db_path, extra_paths=[data_dir / ".kompany.lock"],
+                                      in_use_text=OTHER_PROGRAM_TEXT, refuse_unknown=False)
+                for path in db_guard.database_paths(db_path):
+                    db_guard.add_identity(path)
+                try:
+                    result = _while_held(data_dir, db_path, hold, engine.backups, meta, backup_id, None, None,
+                                         False, vault_opens_with, OTHER_KEY_TEXT, None)
+                finally:
+                    hold.release()
+    finally:
+        folder.end_restore()
+    result["sqlite_copies"] = copies
+    return result
