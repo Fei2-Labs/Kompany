@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from kompany.core.restart_needed import refuse_outbound
 from kompany.state.export_bundle import (
     BundleKeyMismatch,
     BundlePassphraseError,
@@ -131,7 +132,6 @@ def upload_bundle(
     Returns metadata: ``{key, size_bytes, created_at, retained}``.
     Best-effort retention pruning runs after a successful upload.
     """
-    from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound('remote backup')
     if client is None:
@@ -168,7 +168,6 @@ def upload_bundle(
 
 def _prune_old(cfg: RemoteBackupConfig, client) -> int:
     """Delete bundles beyond ``retain`` count. Returns number deleted."""
-    from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound('remote backup')
     if cfg.retain <= 0:
@@ -197,7 +196,6 @@ def _prune_old(cfg: RemoteBackupConfig, client) -> int:
 
 def list_remote_bundles(cfg: RemoteBackupConfig, *, client=None) -> list[dict]:
     """List remote bundles newest first."""
-    from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound('remote backup')
     if client is None:
@@ -230,7 +228,6 @@ def download_bundle(
     client=None,
 ) -> dict:
     """Download a remote bundle to ``out_path``. Returns metadata."""
-    from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound('remote backup')
     if client is None:
