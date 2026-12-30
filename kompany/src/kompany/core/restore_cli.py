@@ -52,8 +52,8 @@ SPACE_MARGIN = 1.10
 LOCK_TESTED_PLATFORMS = ("linux",)
 
 DASHBOARD_REFUSAL = (
-    "restoring a backup from here is not available in this version; stop Kompany and run "
-    "`kompany restore <backup id>` on the command line"
+    "restoring a backup from here is not available in this version; stop all Kompany programs first, "
+    "then run `kompany restore <backup id>` on the command line"
 )
 
 
