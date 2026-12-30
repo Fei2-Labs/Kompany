@@ -40,6 +40,8 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
     # The workspace list and the computer-wide login note live next to each
     # other; each test gets its own, never the real ones.
     monkeypatch.setenv("KOMPANY_WORKSPACES_FILE", str(tmp_path / "workspaces" / "workspaces.json"))
+    # Tests never read a real keychain (tests that need one use a fake).
+    monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "off")
     # Never reach a running engine or pick up real secrets from the shell:
     # these would route MCP calls to another server or change who may log in.
     for name in (
