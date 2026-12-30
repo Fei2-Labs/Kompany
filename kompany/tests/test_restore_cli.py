@@ -319,13 +319,16 @@ def test_a_system_where_the_gap_tests_did_not_pass_is_refused(folder):
     assert _marker(data) == "live"
 
 
-def test_the_dashboard_and_the_sdk_name_the_command(folder):
-    from kompany.core.restore_cli import DASHBOARD_REFUSAL, refusal_for_entrance
+def test_which_entrance_may_restore_is_decided_in_one_place(folder, monkeypatch):
+    from kompany.core import restore_cli
 
-    assert refusal_for_entrance("cli") is None
-    for entrance in ("dashboard", "sdk", "api", "mcp"):
-        assert refusal_for_entrance(entrance) == DASHBOARD_REFUSAL
-    assert "kompany restore" in DASHBOARD_REFUSAL
+    assert restore_cli.refusal_for_entrance("cli") is None
+    assert restore_cli.refusal_for_entrance("dashboard") is None  # Linux, logged in
+    assert restore_cli.refusal_for_entrance("sdk") == restore_cli.SDK_REFUSAL
+    for entrance in ("api", "mcp", "telegram"):
+        assert "kompany restore" in restore_cli.refusal_for_entrance(entrance)
+    monkeypatch.setattr(restore_cli, "DASHBOARD_TESTED_PLATFORMS", ())
+    assert "kompany restore" in restore_cli.refusal_for_entrance("dashboard")
 
 
 # --- a live database that is already damaged (A4) ------------------------------------
