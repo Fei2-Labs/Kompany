@@ -394,10 +394,16 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         return engine.list_backups()
 
     if name == "kompany_backup_restore":
-        try:
-            return engine.restore_backup(arguments["backup_id"], actor=mcp_actor())
-        except FileNotFoundError as exc:
-            return {"error": str(exc)}
+        from kompany.core.approval_identity import PROTECTED_SETTING, ApprovalRefused
+        from kompany.core.restore_cli import refusal_for_entrance
+
+        try:  # the refusal is audited as every refusal of this entrance
+            engine.check_authority(mcp_actor(), PROTECTED_SETTING,
+                                   detail={"setting": "backup_restore", "change": "restore",
+                                           "backup_id": arguments.get("backup_id")})
+        except ApprovalRefused:
+            pass
+        return {"error": refusal_for_entrance("mcp")}
 
     if name == "kompany_retrospective":
         return engine.run_retrospective(arguments["project_id"])

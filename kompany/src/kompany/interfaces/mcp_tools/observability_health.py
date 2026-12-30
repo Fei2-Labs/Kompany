@@ -84,7 +84,8 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="kompany_backup_restore",
-        description="Restore a SQLite snapshot. Auto-creates a pre-restore backup.",
+        description=("Not available through MCP: restoring a backup is done with `kompany restore <backup id>` "
+                     "on the command line, with Kompany stopped. This tool only answers that."),
         inputSchema={
             "type": "object",
             "properties": {
