@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -54,10 +55,21 @@ class Result:
 class Database:
     """SQLite database wrapper."""
 
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, *, filename: str = "kompany.db", shared: bool = True):
+        """Open ``<data_dir>/<filename>``.
+
+        ``shared`` (the default, for the folder's live database) registers
+        this object with the folder's state (``core/data_folder.py``): it
+        waits while a restore runs in another thread of this process, holds
+        the folder's shared lock against other programs' restores while its
+        connection is open, and is held still by a restore. ``shared=False``
+        is for private files such as a restore's temporary copy.
+        """
         data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / "kompany.db"
+        self.db_path = data_dir / filename
         self._conn: sqlite3.Connection | None = None
+        self._folder = None
+        self._attached = [False]
         # check_same_thread=False lets FastAPI's threadpool reach the
         # connection, but sqlite3.Connection is NOT internally
         # thread-safe — concurrent execute/commit from two worker
@@ -70,6 +82,14 @@ class Database:
         # >0 while write_transaction() is open: store methods' own commit()
         # calls then do nothing, so their writes land in that transaction.
         self._tx_depth = 0
+        if shared:
+            from kompany.core.data_folder import data_folder
+
+            folder = data_folder(data_dir)
+            folder.wait_for_restore()
+            folder.register(self)
+            self._folder = folder
+            weakref.finalize(self, _detach, folder, self._attached)
         self._init_schema()
         self._migrate()
 
@@ -87,6 +107,9 @@ class Database:
             # busy_timeout lets concurrent writes wait instead of
             # immediately erroring with "database is locked"; WAL keeps
             # reads non-blocking against a writer.
+            if self._folder is not None and not self._attached[0]:
+                self._folder.attach()
+                self._attached[0] = True
             self._conn = sqlite3.connect(
                 str(self.db_path), check_same_thread=False
             )
@@ -173,3 +196,12 @@ class Database:
             if self._conn:
                 self._conn.close()
                 self._conn = None
+            if self._folder is not None:
+                _detach(self._folder, self._attached)
+
+
+def _detach(folder, attached: list) -> None:
+    """Give back the folder's shared lock once per opened connection."""
+    if attached[0]:
+        attached[0] = False
+        folder.detach()

@@ -261,14 +261,17 @@ def list_backups() -> list[dict[str, Any]]:
 
 @router.post("/backups/{backup_id}/restore")
 def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
-    """Restore a SQLite snapshot."""
+    """Restore a SQLite snapshot (all or nothing; 409 while another program uses the folder)."""
     from kompany.interfaces.api_guard import request_actor
+    from kompany.state.backup import BackupIntegrityError
 
     engine = get_engine()
     try:
         return engine.restore_backup(backup_id, actor=request_actor(request))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BackupIntegrityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/credentials")

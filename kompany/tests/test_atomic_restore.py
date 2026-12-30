@@ -1,0 +1,530 @@
+"""A restore succeeds completely or changes nothing.
+
+Also when it is cut off at any step, when another program uses the same data
+folder, and when other engine objects or threads of this process read and
+write meanwhile. Live content is compared logically (``iterdump``): in WAL
+mode the bytes of the main file change on every checkpoint.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import sqlite3
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from cryptography.fernet import Fernet
+
+from kompany.core.approval_identity import CLI, Actor
+from kompany.core.data_folder import FolderBusy, FolderInUse
+from kompany.core.engine import KompanyEngine
+from kompany.state import backup as backup_module
+from kompany.state.backup import BackupIntegrityError
+
+TOKEN = "example-dashboard-token-0123456789abcdef"
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", Fernet.generate_key().decode())
+    e = KompanyEngine()
+    e.initialize_company("Example Co", 50.0)
+    yield e
+    e.db.close()
+
+
+def _data_dir() -> Path:
+    return Path(os.environ["KOMPANY_DATA_DIR"])
+
+
+def _dump(path: Path | None = None) -> list[str]:
+    """Logical content of the live database, read through a fresh connection.
+
+    Audit rows are left out: the automatic backup before a restore writes
+    ``backup.auto_created`` into the live database on purpose.
+    """
+    conn = sqlite3.connect(str(path or _data_dir() / "kompany.db"))
+    try:
+        return [line for line in conn.iterdump()
+                if not line.startswith('INSERT INTO "audit_log"') and "'audit_log'" not in line]
+    finally:
+        conn.close()
+
+
+def _marker(engine, value: str) -> None:
+    engine.db.execute(
+        "INSERT INTO company_config (key, value, updated_at) VALUES ('example_marker', ?, datetime('now')) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (value,),
+    )
+    engine.db.commit()
+
+
+def _read_marker(path: Path | None = None) -> str | None:
+    conn = sqlite3.connect(str(path or _data_dir() / "kompany.db"))
+    try:
+        row = conn.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def _child_env() -> dict:
+    env = dict(os.environ)
+    assert "kompany-data" in env["KOMPANY_DATA_DIR"]  # the test's own folder only
+    return env
+
+
+def _copies() -> list[str]:
+    return sorted(p.name for p in _data_dir().glob(backup_module.RESTORE_COPY_PREFIX + "*"))
+
+
+# --- a failure at every step leaves the live content as it was ---------------
+
+def _break(monkeypatch, engine, step):
+    def boom(*_a, **_k):
+        raise OSError(f"injected failure: {step}")
+
+    if step == "auto_backup":
+        monkeypatch.setattr(engine.backups, "create_backup", boom)
+    elif step == "copy":
+        monkeypatch.setattr(backup_module, "_copy_synced", boom)
+    elif step == "verify":
+        monkeypatch.setattr(backup_module, "verify_backup", boom)
+    elif step == "migrate":
+        real = backup_module.BackupManager.prepare_restore
+
+        def prepare(self, backup_id):
+            from kompany.state import database
+
+            original = database.Database._migrate
+
+            def failing(db):
+                if db.db_path.name.startswith(backup_module.RESTORE_COPY_PREFIX):
+                    raise OSError("injected failure: migrate")
+                return original(db)
+
+            monkeypatch.setattr(database.Database, "_migrate", failing)
+            try:
+                return real(self, backup_id)
+            finally:
+                monkeypatch.setattr(database.Database, "_migrate", original)
+
+        monkeypatch.setattr(backup_module.BackupManager, "prepare_restore", prepare)
+    elif step == "write_copy":
+        monkeypatch.setattr(type(engine), "_write_into_restore_copy", boom)
+    elif step == "swap":
+        monkeypatch.setattr(engine.backups, "swap_in", boom)
+
+
+@pytest.mark.parametrize("step", ["auto_backup", "copy", "verify", "migrate", "write_copy", "swap"])
+def test_a_failure_at_any_step_changes_nothing(engine, step):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    before = _dump()
+
+    # A local patch: undoing the fixtures' patches would change the data folder.
+    with pytest.MonkeyPatch.context() as local:
+        _break(local, engine, step)
+        with pytest.raises(OSError, match="injected failure"):
+            engine.restore_backup(backup["id"], actor=Actor(CLI))
+
+    assert _dump() == before
+    assert _read_marker() == "live"
+    assert _copies() == []
+    assert engine._data_folder().restoring_thread is None
+    # The engine and the folder stay usable; a restart reads the same content.
+    _marker(engine, "still-live")
+    assert _read_marker() == "still-live"
+
+
+def test_the_swap_aborts_when_the_live_database_stays_locked(engine, monkeypatch):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    real = backup_module.BackupManager.swap_in
+    holder = sqlite3.connect(str(_data_dir() / "kompany.db"), isolation_level=None)
+
+    def swap(prepared, live):
+        holder.execute("BEGIN IMMEDIATE")  # an outside writer that does not let go
+        real(prepared, live, timeout=0.5)
+
+    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    try:
+        with pytest.raises(FolderBusy):
+            engine.restore_backup(backup["id"], actor=Actor(CLI))
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert _read_marker() == "live"
+    assert _copies() == []
+
+
+def test_a_snapshot_with_a_write_ahead_log_next_to_it_is_refused(engine):
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    before = _dump()
+    Path(backup["path"] + "-wal").write_bytes(b"x" * 64)
+    with pytest.raises(BackupIntegrityError, match="write-ahead log"):
+        engine.restore_backup(backup["id"], actor=Actor(CLI))
+    assert _dump() == before
+
+
+def test_a_changed_snapshot_is_refused_and_nothing_changes(engine):
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    with open(backup["path"], "ab") as fh:
+        fh.write(b"\0")
+    with pytest.raises(BackupIntegrityError):
+        engine.restore_backup(backup["id"], actor=Actor(CLI))
+    assert _read_marker() == "live"
+
+
+# --- a successful restore ------------------------------------------------------
+
+RESTART_READ = textwrap.dedent('''
+    import json, sqlite3
+    from kompany.core.engine import KompanyEngine
+    e = KompanyEngine()
+    row = e.db.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
+    restored = e.db.execute("SELECT count(*) AS n FROM audit_log WHERE event_type = 'backup.restored'").fetchone()
+    print(json.dumps({"marker": row["value"] if row else None, "restored_rows": restored["n"],
+                      "seen": e.dashboard_token_was_set(),
+                      "integrity": e.db.execute("PRAGMA integrity_check").fetchone()[0]}))
+''')
+
+
+def _restart() -> dict:
+    out = subprocess.run([sys.executable, "-c", RESTART_READ], env=_child_env(), capture_output=True,
+                         text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_restart(engine, monkeypatch):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="before-any-token")
+    engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
+    seen_at_swap: list = []
+    real = backup_module.BackupManager.swap_in
+
+    def swap(prepared, live):
+        real(prepared, live)
+        # Right after the swap, before anything else runs, from outside.
+        conn = sqlite3.connect(str(_data_dir() / "kompany.db"))
+        seen_at_swap.append((
+            conn.execute("SELECT value FROM company_config WHERE key = 'dashboard_token_seen'").fetchone(),
+            conn.execute("SELECT count(*) FROM audit_log WHERE event_type = 'backup.restored'").fetchone()[0],
+        ))
+        conn.close()
+
+    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    assert result["restart_required"] is True
+    assert seen_at_swap == [(("1",), 1)]
+    assert _copies() == []
+    engine.db.close()
+    after = _restart()
+    assert after == {"marker": "in-the-backup", "restored_rows": 1, "seen": True, "integrity": "ok"}
+
+
+def test_leftover_copies_of_a_cut_off_restore_are_removed_by_the_next_restore(engine):
+    stale = _data_dir() / (backup_module.RESTORE_COPY_PREFIX + "1-stale")
+    stale.write_bytes(b"left over")
+    backup = engine.create_backup(label="example")
+    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    assert _copies() == []
+
+
+# --- other engine objects and threads of this process ------------------------
+
+def test_another_engine_object_with_an_open_connection_does_not_break_the_restore(engine):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    other = KompanyEngine()
+    assert other.db.execute("SELECT 1").fetchone()  # connection open
+    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    # The other object reads the restored content through its old connection.
+    row = other.db.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
+    assert row["value"] == "in-the-backup"
+    assert other.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    other.db.close()
+
+
+def _pause_swap(engine, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    real = backup_module.BackupManager.swap_in
+
+    def swap(prepared, live):
+        entered.set()
+        assert release.wait(30)
+        return real(prepared, live)
+
+    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    return entered, release
+
+
+def _thread(target):
+    out: list = []
+
+    def go():
+        try:
+            out.append(("ok", target()))
+        except BaseException as exc:  # noqa: BLE001
+            out.append(("error", exc))
+
+    t = threading.Thread(target=go)
+    t.start()
+    return t, out
+
+
+@pytest.mark.parametrize("through", ["other_engine", "restoring_engine"])
+def test_an_ordinary_write_during_a_restore_waits_and_lands_after_it(engine, monkeypatch, through):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    writer = KompanyEngine() if through == "other_engine" else engine
+    entered, release = _pause_swap(engine, monkeypatch)
+    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    assert entered.wait(30)
+    t_write, written = _thread(lambda: _marker(writer, "written-during-the-restore"))
+    t_write.join(1.0)
+    assert t_write.is_alive(), "the write must wait for the restore"
+    release.set()
+    t_restore.join(60)
+    t_write.join(60)
+    assert restored and restored[0][0] == "ok", restored
+    assert written and written[0][0] == "ok", written
+    assert _read_marker() == "written-during-the-restore"  # not lost: it landed after the restore
+    if writer is not engine:
+        writer.db.close()
+
+
+def test_a_write_left_half_way_in_another_engine_object_makes_the_restore_refuse(engine):
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    other = KompanyEngine()
+    other.db.execute(
+        "INSERT INTO company_config (key, value, updated_at) VALUES ('example_marker', 'half', datetime('now')) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )  # no commit: a write half way
+    with pytest.raises(FolderBusy):
+        engine.restore_backup(backup["id"], actor=Actor(CLI))
+    other.db.conn.rollback()
+    assert _read_marker() == "live"
+    other.db.close()
+
+
+# --- other programs --------------------------------------------------------------
+
+HOLDER = textwrap.dedent('''
+    import sys
+    from kompany.core.engine import KompanyEngine
+    e = KompanyEngine()
+    e.db.execute("SELECT 1").fetchone()
+    print("open", flush=True)
+    sys.stdin.readline()
+''')
+
+
+def test_a_restore_is_refused_while_another_program_has_the_folder_open(engine):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER], env=_child_env(), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "open"
+        with pytest.raises(FolderInUse, match="another program uses this data folder"):
+            engine.restore_backup(backup["id"], actor=Actor(CLI))
+        assert _read_marker() == "live"
+        assert engine._data_folder().restoring_thread is None
+    finally:
+        holder.communicate("done\n", timeout=60)
+    # The other program has ended: now the restore goes through.
+    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    assert _read_marker() == "in-the-backup"
+
+
+OPENER = textwrap.dedent('''
+    import json, time
+    started = time.monotonic()
+    from kompany.core.engine import KompanyEngine
+    e = KompanyEngine()
+    row = e.db.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
+    e.db.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_other', 'x', "
+                 "datetime('now')) ON CONFLICT(key) DO NOTHING")
+    e.db.commit()
+    print(json.dumps({"marker": row["value"] if row else None}), flush=True)
+''')
+
+
+def test_a_program_that_opens_the_folder_during_a_restore_waits_and_sees_the_result(engine, monkeypatch):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    entered, release = _pause_swap(engine, monkeypatch)
+    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    assert entered.wait(30)
+    opener = subprocess.Popen([sys.executable, "-c", OPENER], env=_child_env(), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    time.sleep(3)
+    assert opener.poll() is None, "the other program must wait while the restore runs"
+    release.set()
+    t_restore.join(60)
+    out, err = opener.communicate(timeout=120)
+    assert opener.returncode == 0, err
+    assert restored and restored[0][0] == "ok", restored
+    assert json.loads(out.strip().splitlines()[-1]) == {"marker": "in-the-backup"}
+    row = engine.db.execute("SELECT value FROM company_config WHERE key = 'example_other'").fetchone()
+    assert row["value"] == "x"  # its write landed after the restore
+
+
+def test_two_programs_restoring_at_once_do_not_both_run(engine, tmp_path):
+    """Each holds the folder open; at most one restore may go through."""
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    engine.db.close()
+    script = textwrap.dedent('''
+        import json, os, sys, time
+        from kompany.core.approval_identity import Actor
+        from kompany.core.engine import KompanyEngine
+        e = KompanyEngine()
+        e.db.execute("SELECT 1").fetchone()
+        open(sys.argv[2] + "." + str(os.getpid()), "w").close()
+        while not os.path.exists(sys.argv[2]):
+            time.sleep(0.01)
+        try:
+            e.restore_backup(sys.argv[1], actor=Actor("cli"))
+            print(json.dumps({"ok": True}))
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": type(exc).__name__}))
+    ''')
+    go = tmp_path / "go"
+    kids = [subprocess.Popen([sys.executable, "-c", script, backup["id"], str(go)], env=_child_env(),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    deadline = time.time() + 120
+    while len(list(tmp_path.glob("go.*"))) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    go.touch()
+    results = []
+    for kid in kids:
+        out, err = kid.communicate(timeout=120)
+        assert kid.returncode == 0, err
+        results.append(json.loads(out.strip().splitlines()[-1]))
+    # Both see each other: both are refused (or, if one has already ended, one runs).
+    assert sum(r["ok"] for r in results) <= 1, results
+    assert all(r["ok"] or r["error"] == "FolderInUse" for r in results), results
+    assert _restart()["integrity"] == "ok"
+
+
+# --- a crash at any moment, then a restart -----------------------------------------
+
+CRASH_RESTORE = textwrap.dedent('''
+    import os, sys
+    from kompany.core.approval_identity import Actor
+    from kompany.core.engine import KompanyEngine
+    from kompany.state import backup as backup_module
+    point = sys.argv[2]
+    e = KompanyEngine()
+    real_swap = backup_module.BackupManager.swap_in
+    def swap(prepared, live, timeout=30.0):
+        if point == "before_swap":
+            os._exit(17)
+        real_swap(prepared, live, timeout)
+        if point == "after_swap":
+            os._exit(17)
+    e.backups.swap_in = swap
+    real_prepare = e.backups.prepare_restore
+    def prepare(backup_id):
+        prepared = real_prepare(backup_id)
+        if point == "after_copy":
+            os._exit(17)
+        return prepared
+    e.backups.prepare_restore = prepare
+    print("restoring", flush=True)
+    e.restore_backup(sys.argv[1], actor=Actor("cli"))
+    print("done", flush=True)
+''')
+
+
+@pytest.mark.parametrize("point", ["after_copy", "before_swap", "after_swap"])
+def test_a_crash_at_a_step_leaves_old_or_new_content_whole(engine, point):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
+    engine.db.close()
+    out = subprocess.run([sys.executable, "-c", CRASH_RESTORE, backup["id"], point], env=_child_env(),
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 17, out.stdout + out.stderr
+    after = _restart()
+    assert after["integrity"] == "ok"
+    assert after["marker"] == ("in-the-backup" if point == "after_swap" else "live")
+    # The leftover copy does not harm, and the next restore removes it.
+    e = KompanyEngine()
+    e.restore_backup(backup["id"], actor=Actor(CLI))
+    assert _copies() == []
+    e.db.close()
+
+
+def test_a_kill_at_a_random_moment_of_a_large_restore_leaves_old_or_new_content_whole(engine):
+    """SIGKILL during the copy and the swap of a ~20 MB snapshot, several times."""
+    engine.db.execute("CREATE TABLE IF NOT EXISTS example_bulk (id INTEGER PRIMARY KEY, blob TEXT)")
+    with engine.db.write_transaction():
+        for i in range(2000):
+            engine.db.execute("INSERT INTO example_bulk (blob) VALUES (?)", ("b" * 10_000,))
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="large")
+    _marker(engine, "live")
+    with engine.db.write_transaction():
+        engine.db.execute("DELETE FROM example_bulk")
+    engine.db.close()
+    # How long one full restore takes here, to spread the kills over it.
+    full = subprocess.Popen([sys.executable, "-c", CRASH_RESTORE, backup["id"], "none"], env=_child_env(),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert full.stdout.readline().strip() == "restoring"
+    started = time.monotonic()
+    _out, err = full.communicate(timeout=300)
+    assert full.returncode == 0, err
+    duration = time.monotonic() - started
+    e = KompanyEngine()
+    _marker(e, "live")
+    with e.db.write_transaction():
+        e.db.execute("DELETE FROM example_bulk")
+    e.db.close()
+    rng = random.Random(41)
+    outcomes = set()
+    for _ in range(10):
+        child = subprocess.Popen([sys.executable, "-c", CRASH_RESTORE, backup["id"], "none"], env=_child_env(),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert child.stdout.readline().strip() == "restoring"
+        time.sleep(rng.uniform(0.0, 1.1) * duration)
+        child.kill()
+        child.communicate(timeout=60)
+        after = _restart()
+        assert after["integrity"] == "ok"
+        assert after["marker"] in ("in-the-backup", "live")
+        conn = sqlite3.connect(str(_data_dir() / "kompany.db"))
+        rows = conn.execute("SELECT count(*) FROM example_bulk").fetchone()[0]
+        conn.close()
+        # Whole: either the old content (no rows, marker "live") or the backup (2000 rows).
+        assert (after["marker"], rows) in (("live", 0), ("in-the-backup", 2000)), (after, rows)
+        outcomes.add(after["marker"])
+        if after["marker"] == "in-the-backup":  # make the next round start from the old content again
+            e = KompanyEngine()
+            _marker(e, "live")
+            with e.db.write_transaction():
+                e.db.execute("DELETE FROM example_bulk")
+            e.db.close()
+    print("outcomes:", outcomes, "full restore took", round(duration, 2), "s")

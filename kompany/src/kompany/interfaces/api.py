@@ -52,6 +52,18 @@ async def _approval_refused(_request, exc: ApprovalRefused):  # noqa: ANN001
 
     return JSONResponse({"detail": f"refused: {exc}"}, status_code=403)
 
+
+from kompany.core.data_folder import FolderBusy, FolderInUse  # noqa: E402
+
+
+@app.exception_handler(FolderInUse)
+@app.exception_handler(FolderBusy)
+async def _folder_not_free(_request, exc: Exception):  # noqa: ANN001
+    """A restore could not hold the data folder: 409 with the reason; nothing changed."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
 # CORS (07-14 cloud-deploy): when the engine runs on a VPS, the
 # kompany-world UI and other browser clients need cross-origin access.
 # Opt-in via KOMPANY_CORS_ORIGINS (comma-separated). Default off —

@@ -397,13 +397,15 @@ def test_restore_keeps_the_note_when_only_the_running_settings_had_a_token(engin
 def test_a_restore_that_fails_after_the_swap_keeps_the_note(engine, monkeypatch):
     backup = engine.create_backup(label="before-any-token")
     engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
-    original = engine.backups.restore_backup
+    original = engine.backups.swap_in
 
-    def swap_then_fail(backup_id):
-        original(backup_id)
+    def swap_then_fail(prepared, live):
+        original(prepared, live)
         raise OSError("example failure after the copy")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", swap_then_fail)
+    # The swap is SQLite's online backup of the prepared copy into the live
+    # database (``BackupManager.swap_in``); it completes, then the step fails.
+    monkeypatch.setattr(engine.backups, "swap_in", swap_then_fail)
     with pytest.raises(OSError):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert KompanyEngine().dashboard_token_was_set()
@@ -412,14 +414,14 @@ def test_a_restore_that_fails_after_the_swap_keeps_the_note(engine, monkeypatch)
 def _pause_the_swap(engine, monkeypatch):
     """Make the file swap of a restore wait until the test lets it go."""
     entered, release = threading.Event(), threading.Event()
-    original = engine.backups.restore_backup
+    original = engine.backups.swap_in
 
-    def slow_swap(backup_id):
+    def slow_swap(prepared, live):
         entered.set()
         assert release.wait(10)
-        return original(backup_id)
+        return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "restore_backup", slow_swap)
+    monkeypatch.setattr(engine.backups, "swap_in", slow_swap)
     return entered, release
 
 
@@ -527,11 +529,17 @@ def test_a_first_token_through_an_engine_made_before_the_restore_is_refused_not_
     t_write, written = _run(lambda: second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI)))
     t_write.join(0.5)
     assert t_write.is_alive(), "the write through the other engine must wait for the restore"
+    t_close = None
     if close_second:
-        second.db.close()
+        # The restore holds every database object of the folder still, so the
+        # close waits for it too; it runs in its own thread.
+        t_close, _closed = _run(second.db.close)
     release.set()
     t_restore.join(20)
     t_write.join(20)
+    if t_close is not None:
+        t_close.join(20)
+        assert not t_close.is_alive()
     assert written and written[0][0] == "error", written
     from kompany.core.approval_identity import EngineOutdated
 
@@ -614,10 +622,10 @@ def test_a_restore_that_fails_after_the_swap_began_still_counts(engine, monkeypa
     backup = engine.create_backup(label="example")
     second = KompanyEngine()
 
-    def fail(_backup_id):
+    def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", fail)
+    monkeypatch.setattr(engine.backups, "swap_in", fail)
     with pytest.raises(OSError):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     from kompany.core.approval_identity import EngineOutdated
@@ -697,11 +705,11 @@ def test_the_lock_is_free_after_every_error(engine, monkeypatch):
         engine.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     monkeypatch.setattr(engine.audit, "record", original)
     assert _lock_is_free(engine)
-    real_swap = engine.backups.restore_backup
-    monkeypatch.setattr(engine.backups, "restore_backup", lambda _id: (_ for _ in ()).throw(OSError("example")))
+    real_swap = engine.backups.swap_in
+    monkeypatch.setattr(engine.backups, "swap_in", lambda _p, _l: (_ for _ in ()).throw(OSError("example")))
     with pytest.raises(OSError):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
-    monkeypatch.setattr(engine.backups, "restore_backup", real_swap)
+    monkeypatch.setattr(engine.backups, "swap_in", real_swap)
     assert _lock_is_free(engine)
     from kompany.core.approval_identity import EngineOutdated
 
@@ -751,16 +759,16 @@ def test_a_forked_child_does_not_inherit_a_held_lock(engine):
 def _inside_the_swap(engine, monkeypatch, action):
     """Run ``action()`` in the restoring thread, inside the file swap; return what it gave."""
     seen: list = []
-    original = engine.backups.restore_backup
+    original = engine.backups.swap_in
 
-    def swap(backup_id):
+    def swap(prepared, live):
         try:
             seen.append(("ok", action()))
         except BaseException as exc:  # noqa: BLE001
             seen.append(("error", exc))
-        return original(backup_id)
+        return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "restore_backup", swap)
+    monkeypatch.setattr(engine.backups, "swap_in", swap)
     return seen
 
 
@@ -829,10 +837,10 @@ def test_a_protected_change_and_a_second_restore_in_the_restoring_thread_are_ref
 def test_the_restoring_thread_is_forgotten_after_a_failed_restore(engine, monkeypatch):
     backup = engine.create_backup(label="example")
 
-    def fail(_backup_id):
+    def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", fail)
+    monkeypatch.setattr(engine.backups, "swap_in", fail)
     with pytest.raises(OSError):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert engine._data_folder().restoring_thread is None

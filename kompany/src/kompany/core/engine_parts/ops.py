@@ -5,7 +5,7 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 
 from __future__ import annotations
 
-import threading
+from datetime import UTC, datetime
 from typing import Any
 
 from kompany.core.event_hub import get_event_hub
@@ -380,9 +380,14 @@ class EngineOpsMixin:
         the right to change them (``core/approval_identity.py``): the dashboard
         login, the command line or the SDK. In this process, restores and
         changes of those settings for the same data folder run one after the
-        other, through any engine object (``core/data_folder.py``); ordinary
-        writes and other programs are not covered. The note that a
-        dashboard token was seen is read at the swap and written again after it.
+        other, through any engine object (``core/data_folder.py``). While the
+        restore runs, every other read and write of the folder's database in
+        this process waits; another program that has the database open makes
+        the restore refuse (stop it first), and one that opens it meanwhile
+        waits. The restore succeeds completely or changes nothing
+        (:meth:`_restore_backup_file`). The note that a dashboard token was
+        seen is read with every writer held and written into the restored
+        content before it becomes live.
         """
         from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
 
@@ -400,52 +405,88 @@ class EngineOpsMixin:
             return self._restore_backup_file(backup_id, meta, actor)
 
     def _restore_backup_file(self, backup_id: str, meta: dict, actor) -> dict:
-        """The swap itself; the caller holds the settings lock and checked the actor."""
-        # 1. Auto pre-restore snapshot (recorded in current live audit).
-        auto_meta = self.backups.create_backup(
-            label=f"pre-restore-{backup_id}", kind="auto"
-        )
-        self.audit.record(
-            "backup.auto_created",
-            f"Auto-pre-restore backup: {auto_meta['id']}",
-            detail={"id": auto_meta["id"], "for_restore": backup_id},
-        )
+        """The restore itself; the caller holds the settings lock and checked the actor.
 
-        # 2. Close live DB and swap file. Whether a login was ever there is
-        # read now, at the swap: from the live database or the running settings.
-        token_seen = self.dashboard_token_was_set() or bool(
-            str(getattr(self.settings, "web_dashboard_token", "") or "")
-        )
-        # From here on the file can change: every other engine object of this
-        # folder in this process holds an outdated connection. This engine
-        # rebinds its stores and stays usable.
-        # In this thread, opening an engine for the folder, a protected change
-        # and a second restore are refused until the restore has finished.
+        Succeeds completely or changes nothing, also when it is cut off:
+
+        1. the folder is held against other programs (refused when one has
+           the database open) and every database object of the folder in
+           this process is held still, so no write lands in between;
+        2. an automatic backup of the live database;
+        3. the snapshot is copied next to the live file, checked (digest,
+           ``integrity_check``) and brought to the current schema; the note
+           that a login was seen and the ``backup.restored`` audit row are
+           written into the copy;
+        4. SQLite's online backup writes the copy into the live database in
+           one transaction.
+
+        A failure before step 4 ends leaves the live database as it was.
+        """
+        from kompany.core.data_folder import FolderBusy
+
         folder = self._data_folder()
-        folder.restoring_thread = threading.get_ident()
-        folder.restores += 1
-        self._restore_generation = folder.restores
+        # From the start, nothing in this thread is let in: opening an engine
+        # for the folder, a protected change or a second restore.
+        folder.begin_restore()
         try:
-            return self._swap_and_rebind(backup_id, meta, actor, auto_meta)
-        finally:
-            # A restore never takes away the note that a login was there,
-            # also when it fails half way.
-            self._token_seen_cached = False
-            if token_seen:
+            with folder.exclusive(), folder.quiet(self.db):
+                auto_meta = self.backups.create_backup(label=f"pre-restore-{backup_id}", kind="auto")
+                self.audit.record(
+                    "backup.auto_created",
+                    f"Auto-pre-restore backup: {auto_meta['id']}",
+                    detail={"id": auto_meta["id"], "for_restore": backup_id},
+                )
+                # Whether a login was ever there is read now, with every
+                # writer held: from the live database or the running settings.
+                token_seen = self.dashboard_token_was_set() or bool(
+                    str(getattr(self.settings, "web_dashboard_token", "") or "")
+                )
+                prepared = self.backups.prepare_restore(backup_id)
                 try:
-                    self.remember_dashboard_token()
-                except Exception:  # noqa: BLE001 — never hide the restore's own error
-                    import logging
+                    restored_at = datetime.now(UTC).isoformat()
+                    self._write_into_restore_copy(prepared, backup_id, auto_meta, actor, token_seen)
+                    # From here on the live content can change: every other
+                    # engine object of this folder in this process is outdated
+                    # for protected changes; this engine stays usable.
+                    folder.restores += 1
+                    self._restore_generation = folder.restores
+                    try:
+                        self.backups.swap_in(prepared, self.db.conn)
+                    except TimeoutError as exc:
+                        raise FolderBusy(str(exc)) from exc
+                finally:
+                    prepared.discard()
+                self._token_seen_cached = False
+                return self._rebind_after_restore(meta, auto_meta, restored_at)
+        finally:
+            folder.end_restore()
 
-                    logging.getLogger(__name__).exception("Could not write the dashboard_token_seen note")
-            folder.restoring_thread = None
+    def _write_into_restore_copy(self, prepared, backup_id: str, auto_meta: dict, actor, token_seen: bool) -> None:
+        """The seen note and the audit row go into the copy, so they are live with it."""
+        copy = prepared.db
+        with copy.write_transaction():
+            if token_seen:
+                copy.execute(
+                    """INSERT INTO company_config (key, value, updated_at)
+                       VALUES (?, '1', datetime('now'))
+                       ON CONFLICT(key) DO NOTHING""",
+                    (self._TOKEN_SEEN_KEY,),
+                )
+            AuditLog(copy).record(
+                "backup.restored",
+                f"Backup restored: {backup_id}",
+                detail={
+                    "id": backup_id,
+                    "auto_pre_restore_id": auto_meta["id"],
+                    "restored_from": str(prepared.meta.get("path", "")),
+                    **(actor.record() if actor is not None else {}),
+                },
+            )
+        copy.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
-    def _swap_and_rebind(self, backup_id: str, meta: dict, actor, auto_meta: dict) -> dict:
-        self.db.close()
-        result = self.backups.restore_backup(backup_id)
-
-        # 3. Rebind all dependent stores to the new connection.
-        self.db = Database(self.settings.data_dir)
+    def _rebind_after_restore(self, meta: dict, auto_meta: dict, restored_at: str) -> dict:
+        # The connection stays: it reads the restored content. The stores are
+        # made again so nothing cached from before stays.
         self.ledger = Ledger(self.db)
         self.journal = Journal(self.db)
         self.projects = Projects(self.db)
@@ -489,20 +530,9 @@ class EngineOpsMixin:
         self.daemon_ticks.db = self.db
         self.self_update_proposals.db = self.db
 
-        # 4. Audit restore in the (now restored) live DB.
-        self.audit.record(
-            "backup.restored",
-            f"Backup restored: {backup_id}",
-            detail={
-                "id": backup_id,
-                "auto_pre_restore_id": auto_meta["id"],
-                "restored_from": result["restored_from"],
-                **(actor.record() if actor is not None else {}),
-            },
-        )
         return {
             **meta,
-            "restored_at": result["restored_at"],
+            "restored_at": restored_at,
             "auto_pre_restore_id": auto_meta["id"],
             "restart_required": True,
             "note": RESTORE_RESTART_NOTE,

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
+import time
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+
+RESTORE_COPY_PREFIX = "kompany.db.restore-"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -115,6 +121,92 @@ class BackupManager:
             "restored_at": datetime.now(UTC).isoformat(),
             "verified": verified,
         }
+
+
+    # -- the atomic restore (core/engine_parts/ops.py) -------------------------
+
+    def prepare_restore(self, backup_id: str) -> "PreparedRestore":
+        """Copy a snapshot next to the live database and make it ready.
+
+        The copy is checked (digest of the bytes, ``PRAGMA integrity_check``)
+        and brought to the current schema; the caller may write into it.
+        Nothing in the live database changes. Call with the folder held
+        against other programs: leftover copies of earlier, cut-off restores
+        are removed here.
+        """
+        from kompany.state.database import Database
+
+        meta = self.get(backup_id)
+        if meta is None:
+            raise FileNotFoundError(f"Backup '{backup_id}' not found")
+        source = Path(meta["path"])
+        if not source.exists():
+            raise FileNotFoundError(f"Backup file missing: {source}")
+        log = source.with_name(source.name + "-wal")
+        if log.exists() and log.stat().st_size > 0:
+            raise BackupIntegrityError(
+                f"backup {source.name} has a write-ahead log next to it, so the file alone is not the "
+                "snapshot that was recorded; refusing to restore it. Nothing was changed"
+            )
+        for stale in self.data_dir.glob(RESTORE_COPY_PREFIX + "*"):
+            with contextlib.suppress(OSError):
+                stale.unlink()
+        name = f"{RESTORE_COPY_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        copy = self.data_dir / name
+        prepared = PreparedRestore(copy)
+        try:
+            _copy_synced(source, copy)
+            prepared.verified = verify_backup(copy, meta.get("sha256"))
+            prepared.db = Database(self.data_dir, filename=name, shared=False)
+        except BaseException:
+            prepared.discard()
+            raise
+        prepared.meta = meta
+        return prepared
+
+    @staticmethod
+    def swap_in(prepared: "PreparedRestore", live: sqlite3.Connection, timeout: float = 30.0) -> None:
+        """Replace the live database's content with the prepared copy, atomically.
+
+        SQLite's online backup writes every page in one transaction of the
+        live database: other connections (also other programs) wait for it
+        and then see either all of the old or all of the new content; a
+        crash in the middle leaves the old content. When the live database
+        stays locked by another writer for ``timeout`` seconds, the backup is
+        abandoned and nothing changes.
+        """
+        deadline = time.monotonic() + timeout
+
+        def progress(_status, _remaining, _total):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the live database stayed busy; nothing was changed")
+
+        prepared.db.conn.backup(live, pages=-1, progress=progress, sleep=0.05)
+
+
+class PreparedRestore:
+    """A checked, migrated copy of a snapshot, waiting to become live."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.db = None
+        self.meta: dict = {}
+        self.verified: dict = {}
+
+    def discard(self) -> None:
+        if self.db is not None:
+            with contextlib.suppress(Exception):
+                self.db.close()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            with contextlib.suppress(OSError):
+                Path(str(self.path) + suffix).unlink()
+
+
+def _copy_synced(source: Path, target: Path) -> None:
+    with source.open("rb") as src, open(target, "xb") as dst:
+        shutil.copyfileobj(src, dst, 1 << 20)
+        dst.flush()
+        os.fsync(dst.fileno())
 
 
 class BackupIntegrityError(RuntimeError):

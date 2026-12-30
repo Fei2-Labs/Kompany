@@ -505,11 +505,18 @@ def restore(
     config: str = typer.Option(None, "--config", "-c"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Restore a SQLite snapshot. Auto-creates a pre-restore backup."""
+    """Restore a SQLite snapshot. Auto-creates a pre-restore backup.
+
+    Succeeds completely or changes nothing. Refused while another program
+    (the engine, the desktop app) has the data folder open: stop it first.
+    """
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.state.backup import BackupIntegrityError
+
     engine = _get_engine(config)
     try:
         result = engine.restore_backup(backup_id, actor=_cli_actor())
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:
