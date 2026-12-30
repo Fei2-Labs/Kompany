@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import sqlite3
-import time
+
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -186,25 +186,6 @@ class BackupManager:
             raise
         prepared.meta = meta
         return prepared
-
-    @staticmethod
-    def swap_in(prepared: "PreparedRestore", live: sqlite3.Connection, timeout: float = 30.0) -> None:
-        """Replace the live database's content with the prepared copy, atomically.
-
-        SQLite's online backup writes every page in one transaction of the
-        live database: other connections (also other programs) wait for it
-        and then see either all of the old or all of the new content; a
-        crash in the middle leaves the old content. When the live database
-        stays locked by another writer for ``timeout`` seconds, the backup is
-        abandoned and nothing changes.
-        """
-        deadline = time.monotonic() + timeout
-
-        def progress(_status, _remaining, _total):
-            if time.monotonic() > deadline:
-                raise TimeoutError("the live database stayed busy")
-
-        prepared.db.conn.backup(live, pages=-1, progress=progress, sleep=0.05)
 
 
 class PreparedRestore:

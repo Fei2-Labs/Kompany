@@ -508,7 +508,18 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
         chain["attempts"] = list(chain["attempts"]) + [attempt]
         _write_mark(data_dir, chain)  # earlier attempts stay until this one is verified
         _check_lock(db_path, "before the copy")
-        copy.conn.backup(live, pages=-1)  # the commit of this copy is the boundary
+        _swap(copy.conn, live)  # the commit of this copy is the boundary
+    except (RestoreRefused, RestoreUnverified, BackupUnderOtherKey):
+        raise
+    except Exception as exc:
+        current = locals().get("attempt") or {}
+        made = current.get("safety_backup_id") or current.get("auto_backup_id")
+        if made is None:
+            raise
+        from kompany.core.engine_parts.ops import RestoreNotDone
+
+        raise RestoreNotDone(f"the restore did not happen ({type(exc).__name__}: {exc}). Your data is unchanged; "
+                             f"an additional backup ({made}) was made before the attempt", exc, made) from exc
     finally:
         prepared.discard()
     result = {"id": backup_id, "restored": True, "auto_pre_restore_id": attempt.get("auto_backup_id")
@@ -528,6 +539,11 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
         result["after_restore_error"] = (f"restored; restart Kompany; this step after the restore failed: "
                                          f"{type(exc).__name__}: {exc}. The mark stays; the next start checks again")
     return result
+
+
+def _swap(copy_conn, live) -> None:
+    """SQLite's online backup of the prepared copy into the live database: one transaction, one step."""
+    copy_conn.backup(live, pages=-1)
 
 
 def _after_the_copy(data_dir: Path, db_path: Path, live, key, attempt: dict, result: dict) -> None:
