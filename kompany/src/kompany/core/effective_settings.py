@@ -70,6 +70,10 @@ def load_effective_settings(config_path: str | None = None) -> Any:
     from kompany.core.data_folder import data_folder
 
     data_folder(settings.data_dir).hold()
+    # A restore that is not checked yet is settled (or refuses) before the vault is read.
+    from kompany.core.restore_cli import check_mark_at_start
+
+    check_mark_at_start(settings.data_dir)
     env_token = getattr(settings, "web_dashboard_token", "") or ""
     file_token = getattr(settings, "_file_dashboard_token", "") or ""
     vault_token = None if env_token else _vault_token(settings)
