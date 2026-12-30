@@ -252,6 +252,7 @@ class KompanyEngine(
         # prefix (gpt-5.5 → openai.com) and the custom-provider key
         # 401s. Keychain lookup carries the key across sidecar restarts.
         self._open_vault_key()
+        self._note_login_on_this_computer()
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         broker_backend = (
             HttpCredentialBroker(
@@ -546,6 +547,23 @@ class KompanyEngine(
             },
         )
         return delegation
+
+    def _note_login_on_this_computer(self) -> None:
+        """At every start: if any workspace here had a login, every workspace needs one (cheap)."""
+        try:
+            from kompany.config.workspaces import machine_login_state, record_login_seen
+
+            state = machine_login_state()
+            if state["seen"] and record_login_seen(state["seen"][0]):
+                self.audit.record(
+                    "workspaces.login_required_everywhere",
+                    "A login was set on this computer: local approval without login is off in every workspace",
+                    detail={"seen_in": state["seen"], "could_not_check": [u["workspace"] for u in state["unknown"]]},
+                )
+        except Exception:  # noqa: BLE001 — the approval check itself looks again and fails closed
+            import logging
+
+            logging.getLogger(__name__).exception("Could not look at the workspaces of this computer")
 
     def _vault_key_fingerprint(self) -> str | None:
         """Fingerprint of the live vault key for backup sidecars; never the key."""

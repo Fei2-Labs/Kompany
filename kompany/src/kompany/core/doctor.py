@@ -114,6 +114,28 @@ def check_file_rights(engine: Any) -> dict[str, Any]:
     return node("file_rights", "File rights", "ok", "data folder 0700, database 0600")
 
 
+def check_workspace_logins(engine: Any) -> dict[str, Any]:
+    """Which workspaces need a login for local approvals, and which could not be checked."""
+    from kompany.config.workspaces import login_seen_record, machine_login_state
+
+    state = machine_login_state()
+    record = login_seen_record()
+    if state["problem"]:
+        return node("workspace_logins", "Workspace logins", "warn", state["problem"],
+                    "Repair or remove the workspace list; until then local approval without login is off.")
+    parts = []
+    if record or state["seen"]:
+        parts.append("a login was set on this computer"
+                     + (f" (in {', '.join(state['seen'])})" if state["seen"] else "")
+                     + ": every workspace needs a login for approvals")
+    if state["unknown"]:
+        parts.append("could not be checked: " + ", ".join(f"{u['workspace']} ({u['why']})" for u in state["unknown"]))
+    if not parts:
+        return node("workspace_logins", "Workspace logins", "ok",
+                    "no login was ever set on this computer; set one before you approve anything important")
+    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] else "ok", "; ".join(parts))
+
+
 def check_runtime(engine: Any) -> dict[str, Any]:
     state = engine.get_runtime_state() or {}
     st = str(state.get("state") or "unknown")
@@ -316,6 +338,7 @@ CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("restart_needed", "Restart after restore", check_restart_needed),
     ("restore_files", "Restore files", check_restore_files),
     ("file_rights", "File rights", check_file_rights),
+    ("workspace_logins", "Workspace logins", check_workspace_logins),
     ("runtime", "Runtime", check_runtime),
     ("llm", "LLM provider", check_llm),
     ("health_events", "Watchdog events", check_health_events),

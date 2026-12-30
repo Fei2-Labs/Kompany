@@ -223,7 +223,7 @@ def set_active(name: str) -> dict[str, Any]:
 
 # -- the whole computer: was a login ever set here? (part B) --------------------------
 
-LOGIN_SEEN_FILENAME = "login-seen.json"
+LOGIN_SEEN_FILENAME = ".kompany-login-seen.json"
 
 
 def login_seen_path() -> Path:

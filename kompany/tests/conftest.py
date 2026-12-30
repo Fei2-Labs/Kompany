@@ -37,6 +37,9 @@ _loopback_test_client()
 @pytest.fixture(autouse=True)
 def _isolated_kompany_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path / "kompany-data"))
+    # The workspace list and the computer-wide login note live next to each
+    # other; each test gets its own, never the real ones.
+    monkeypatch.setenv("KOMPANY_WORKSPACES_FILE", str(tmp_path / "workspaces" / "workspaces.json"))
     # Never reach a running engine or pick up real secrets from the shell:
     # these would route MCP calls to another server or change who may log in.
     for name in (
