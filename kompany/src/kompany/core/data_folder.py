@@ -68,6 +68,8 @@ LOCK_FILENAME = ".kompany.lock"
 RESTORE_COPY_PREFIX = "kompany.db.restore-"
 #: Seconds a starting program waits while another program holds the folder alone.
 HOLD_WAIT = 60.0
+#: Seconds a restore waits for writes of this process that are half way.
+QUIET_WAIT = 30.0
 
 OTHER_PROGRAM_TEXT = (
     "another program uses this data folder (for example the engine, the desktop app, the remote "
@@ -236,7 +238,7 @@ class DataFolder:
             self.databases.add(database)
 
     @contextlib.contextmanager
-    def quiet(self, timeout: float = 30.0) -> Iterator[None]:
+    def quiet(self, timeout: float | None = None) -> Iterator[None]:
         """Hold every registered database of the folder, with no transaction open.
 
         While any of them has an open transaction (another thread is half way
@@ -245,7 +247,7 @@ class DataFolder:
         never committed or cut here. Once all are held, their connections are
         closed (they reopen on next use, after the restore).
         """
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + (QUIET_WAIT if timeout is None else timeout)
         while True:
             with self._state:
                 databases = list(self.databases)
