@@ -368,3 +368,58 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, af
             "other_programs": {"checked": hold.report.status, "unreadable": hold.report.unreadable,
                                **({"note": "Other programs could not be checked; the database lock protected "
                                            "the restore."} if hold.report.status == "unknown" else {})}}
+
+
+def check_mark_at_start(data_dir: Path) -> str | None:
+    """At every start, before the database is opened: settle a restore that was cut off.
+
+    Returns a warning for the log, ``None`` when there was no mark; raises
+    :class:`RestoreUnverified` (Kompany must not start) when the check fails
+    or the folder cannot be held alone.
+    """
+    from kompany.core.data_folder import data_folder
+    from kompany.state.exclusive_check import FolderInUse
+
+    data_dir = Path(data_dir).expanduser()
+    mark = read_mark(data_dir)
+    if mark is None:
+        return None
+    folder = data_folder(data_dir)
+    folder.hold()
+    try:
+        with folder.exclusive():
+            return _settle_mark(data_dir, read_mark(data_dir))
+    except FolderInUse as exc:
+        raise RestoreUnverified(f"a restore was cut off and another program holds the data folder ({exc}); "
+                                f"stop it and start again, or run `{rescue_command(mark)}`") from exc
+
+
+def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
+    if mark is None:
+        return None
+    if mark.get("unreadable") or "restore_id" not in mark:
+        raise RestoreUnverified(f"the mark {MARK_FILENAME} of a cut-off restore cannot be read; Kompany does not "
+                                f"start. Run `{rescue_command(None)}` with the automatic backup made before it")
+    db_path = data_dir / "kompany.db"
+    key = _vault_key(data_dir)
+    conn = sqlite3.connect(str(db_path), timeout=5)
+    try:
+        problems = []
+        if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            problems.append("integrity_check failed")
+        if not _rows_open(conn, key):
+            problems.append("a stored credential does not open with the current key")
+        row = conn.execute("SELECT value FROM company_config WHERE key = ?", (RESTORE_ID_KEY,)).fetchone()
+        committed = bool(row and row[0] == mark["restore_id"])
+        if committed and _table_counts(conn) != mark.get("table_counts"):
+            problems.append("the row counts differ from the restored backup")
+    finally:
+        conn.close()
+    if problems:
+        raise RestoreUnverified("a restore was cut off and the database does not pass the check ("
+                                + "; ".join(problems) + f"); Kompany does not start. Run `{rescue_command(mark)}`")
+    (data_dir / MARK_FILENAME).unlink()
+    _fsync_folder(data_dir)
+    if committed:
+        return f"the restore of {mark.get('backup_id')} that was cut off had been written; it is checked now"
+    return "the last restore did not happen; the data is unchanged"

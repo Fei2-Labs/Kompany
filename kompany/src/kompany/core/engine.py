@@ -197,8 +197,15 @@ class KompanyEngine(
         if folder.restore_running_here():
             raise RestoreRunning(RESTORE_RUNNING_TEXT)
         from kompany.core.restart_needed import clear_stale
+        from kompany.core.restore_cli import check_mark_at_start
 
         clear_stale(self.settings.data_dir)  # a mark of a process that is gone means nothing
+        # A restore that was cut off is settled before the database is opened.
+        settled = check_mark_at_start(self.settings.data_dir)
+        if settled:
+            import logging
+
+            logging.getLogger(__name__).warning("Restore check at start: %s", settled)
         with folder.lock:
             self.db = Database(self.settings.data_dir)
             self._restore_generation = folder.restores
