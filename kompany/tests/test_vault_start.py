@@ -313,14 +313,14 @@ def test_an_environment_key_that_differs_is_not_used(data, monkeypatch):
 
 def test_an_empty_vault_with_several_keys_never_picks_a_retired_one(data):
     k0, k1 = _key(), _key()
+    from kompany.state.database import Database
+
+    Database(data).close()
     ring = kr.new_ring(k1, "test")
     ring["keys"].append({"fingerprint": key_fingerprint(k0), "status": "retired", "key": None,
                          "created_at": "x", "source": "x"})
     _ring_with(data, ring)
     kr.write_key_file(data, k0)  # the retired key in the file
-    from kompany.state.database import Database
-
-    Database(data).close()
     e = _open()
     assert e.settings.vault_key == k1
 
@@ -333,10 +333,12 @@ def test_rows_under_an_older_ring_key_are_reencrypted_at_start(data):
     ring = kr.load_keyring(data)
     ring["keys"].append(kr.entry(k_old, "test", "previous"))
     _ring_with(data, ring)
+    e.credentials.set("openai_api_key", "example-current")  # one row under the current key: mixed, not G
     e.db.execute("INSERT INTO credential_vault (name, ciphertext, updated_at) VALUES ('smtp_password', ?, 'x')",
                  (Fernet(k_old.encode()).encrypt(b"example-old").decode(),))
     e.db.commit()
     _close(e)
+    e._data_folder().release()  # this test process stands for a stopped program
     again = _open()
     assert again.credentials.get("smtp_password") == "example-old"
     assert not again._vault_start.waiting and not again._vault_start.unopened

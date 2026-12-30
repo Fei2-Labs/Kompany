@@ -316,15 +316,51 @@ def _first_start(data_dir: Path, db, rows, audit) -> StartChoice:
     return StartChoice(key, "I", notes=[f"the vault key from the {source} moved to the key ring"])
 
 
-def _new_installation(data_dir: Path, db, audit) -> StartChoice:
+def _set_up_by_another() -> None:
+    """Hook for tests; nothing in normal use."""
+
+
+def _alone_or_another_set_up(data_dir: Path, done, wait: float = 60.0):
+    """The folder alone, or ``None`` once ``done()`` shows another program has set it up meanwhile.
+
+    Two programs that start a new folder at once both hold the shared lock;
+    the one that does not get the folder alone lets its shared lock go for a
+    moment, so the other can finish, then looks again (up to ``wait`` seconds).
+    """
+    import random
+    import time
+
+    from kompany.core.data_folder import data_folder
     from kompany.state.exclusive_check import FolderInUse
 
-    held = _held_alone(data_dir)
-    if held is None:
+    folder = data_folder(data_dir)
+    folder.hold()
+    if folder.lock_problem:
         raise VaultStartRefused("a new vault key can only be made with the folder locked, and the lock is not "
-                                "available here")
+                                f"available here ({folder.lock_problem})")
+    deadline = time.monotonic() + wait
+    while True:
+        held = folder.exclusive()
+        try:
+            held.__enter__()
+            return held
+        except FolderInUse as exc:
+            if done():
+                return None
+            if time.monotonic() > deadline:
+                raise VaultStartRefused(f"another program is setting up this new folder ({exc}); it did not "
+                                        f"finish within {wait:.0f} seconds") from exc
+            folder.release()
+            time.sleep(random.uniform(0.05, 0.3))
+            folder.hold(wait=wait)
+
+
+def _new_installation(data_dir: Path, db, audit) -> StartChoice:
+    held = _alone_or_another_set_up(data_dir, lambda: kr.keyring_path(data_dir).exists())
+    if held is None:
+        return choose_key(data_dir, db, audit)
     try:
-        with held:
+        with _entered(held):
             # Look again with the folder held: another program may have set it up meanwhile.
             if kr.load_keyring(data_dir) is not None or kr.read_key_file(data_dir) is not None \
                     or kr.db_fingerprint(db) or _rows(db):
@@ -334,12 +370,24 @@ def _new_installation(data_dir: Path, db, audit) -> StartChoice:
             kr.write_key_file(data_dir, key)
             kr.write_db_fingerprint(db, key)
             db.commit()
-    except FolderInUse as exc:
-        raise VaultStartRefused(f"another program is setting up this new folder ({exc}); start again when it "
-                                "has finished") from exc
+    finally:
+        pass
     _audit(audit, "credential_vault.key_created", "A new vault key was made for a new installation",
            {"current": kr.key_id(key_fingerprint(key))})
     return StartChoice(key, "I", notes=["a new vault key was made (new installation)"])
+
+
+class _entered:
+    """Leave an already entered context manager at the end of a ``with`` block."""
+
+    def __init__(self, cm):
+        self.cm = cm
+
+    def __enter__(self):
+        return self.cm
+
+    def __exit__(self, *exc):
+        return self.cm.__exit__(*exc)
 
 
 def _mixed_rows(data_dir: Path, db, ring: dict, rows, choice: StartChoice, audit) -> None:
