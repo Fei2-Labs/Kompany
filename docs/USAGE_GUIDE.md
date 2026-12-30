@@ -1257,7 +1257,7 @@ On Telegram, send `/report` (or `报告`) to the bot for a fresh 24h report with
 
 Channels connect outside transports to the same CEO conversation engine the app and CLI use — adapters translate; the engine reasons.
 
-**Telegram (chat with the CEO).** Set `TELEGRAM_BOT_TOKEN` (BotFather) and `TELEGRAM_ALLOWED_CHAT_IDS` (comma-separated; anything else is ignored). Any server boot (app, daemon) starts the long-poll worker automatically. Each chat keeps its own conversation session: clarify questions come back as replies, spend gates ask for `GO`, duplicate updates are replay-protected.
+**Telegram (chat with the CEO).** Give the bot token (from BotFather) and the allowed chat ids (comma-separated; anything else is ignored) either in the start environment of the engine (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS`, set by whoever starts the engine, as for every environment value) or in the vault, where they are protected settings: the dashboard login (Settings → Telegram), `kompany credential-set` or the SDK; other entrances cannot change them. Any server boot (app, daemon) starts the long-poll worker automatically. Each chat keeps its own conversation session: clarify questions come back as replies, spend gates ask for `GO`, duplicate updates are replay-protected.
 
 **Outbox (drafts-only publishing).** When `anima_outbox_enabled` is on, the daily diary also files an outbox draft. Every draft becomes a `channel_post` approval card — approving marks it ready and you copy/post manually. Nothing auto-posts in this release; auto-posting to X/Weibo lands later behind its own integration and the same approval gate.
 

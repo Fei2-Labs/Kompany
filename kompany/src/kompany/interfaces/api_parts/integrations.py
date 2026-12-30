@@ -254,8 +254,10 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
             ok=False, detail=f"getMe failed: HTTP {e.code} — invalid token"
         )
     except Exception as exc:  # noqa: BLE001
+        # Never the exception text: it can contain the request address, and
+        # with it the token.
         return IntegrationActionResponse(
-            ok=False, detail=f"getMe failed: {type(exc).__name__}: {exc}"
+            ok=False, detail=f"getMe failed: {type(exc).__name__} (check the bot token and the network)"
         )
     if not payload.get("ok") or not payload.get("result", {}).get("username"):
         return IntegrationActionResponse(ok=False, detail="getMe returned no bot username")
