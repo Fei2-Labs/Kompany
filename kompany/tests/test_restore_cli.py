@@ -350,10 +350,10 @@ def _damage(db: Path, header: bool = False) -> None:
     size = db.stat().st_size
     with open(db, "r+b") as fh:
         if header:
-            fh.write(b"\\0" * 16)
+            fh.write(b"\0" * 16)
         else:  # garbage in the middle: SQLite opens it, integrity_check fails
             fh.seek(size // 2 // 4096 * 4096)
-            fh.write(b"\\xff" * 4096)
+            fh.write(b"\xff" * 4096)
 
 
 def _run_damaged(plan):
