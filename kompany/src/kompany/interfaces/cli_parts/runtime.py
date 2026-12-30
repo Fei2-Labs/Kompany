@@ -489,11 +489,14 @@ def backups(
 
 @app.command("restore")
 def restore(
-    backup_id: str = typer.Argument(..., help="Backup id"),
+    backup_id: str = typer.Argument(None, help="Backup id"),
     config: str = typer.Option(None, "--config", "-c"),
     after_failed_restore: bool = typer.Option(
         False, "--after-failed-restore",
         help="Write back the automatic backup named in the mark of a restore that was cut off"),
+    keep_current: bool = typer.Option(
+        False, "--keep-current",
+        help="Keep the database as it is after a restore that was written but not checked (typed confirmation)"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
     """Restore a SQLite snapshot, with Kompany stopped. Auto-creates a pre-restore backup.
@@ -514,8 +517,9 @@ def restore(
     import sys
 
     settings = KompanySettings.load(config)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     confirm = None
-    if sys.stdin.isatty() and sys.stdout.isatty():
+    if interactive:
         # Only a person at a terminal can confirm a restore over a damaged database.
         def confirm(sentence: str) -> str:
             console.print("[yellow]The live database is damaged. To restore over it, type this sentence "
@@ -523,8 +527,26 @@ def restore(
             console.print(sentence)
             return input("> ")
 
+    if keep_current:
+        from kompany.core.restore_cli import keep_current as keep
+
+        try:
+            kept = keep(settings.data_dir, confirm=confirm, interactive=interactive)
+        except (FolderInUse, FolderBusy, RestoreRefused, DescriptorCheckFailed, GuardedFileOpened) as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from exc
+        if as_json:
+            _emit_json(kept)
+            return
+        console.print(Panel(f"Kept the database after restore {kept['restore_id']}.\n"
+                            f"Its state is also in backup {kept['safety_backup_id']} (never removed automatically).",
+                            title="Restore"))
+        return
+    if not backup_id:
+        console.print("[red]Name the backup to restore (see `kompany backups`).[/red]")
+        raise typer.Exit(1)
     try:
-        result = restore_from_command_line(settings.data_dir, backup_id,
+        result = restore_from_command_line(settings.data_dir, backup_id, interactive=interactive,
                                            after_failed_restore=after_failed_restore, confirm=confirm)
     except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
             RestoreRefused, RestoreUnverified, DescriptorCheckFailed, GuardedFileOpened) as exc:
