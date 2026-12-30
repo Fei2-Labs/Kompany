@@ -58,7 +58,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(list(sys.argv[1:] if argv is None else argv))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["lock-probe"]:
+        # Internal: the restore asks from another process whether its
+        # database lock still holds (the packaged app has no python).
+        from kompany.state.lock_probe import main as lock_probe_main
+
+        return lock_probe_main(raw[1:])
+    args = _parse_args(raw)
 
     from kompany.interfaces.server_boot import run_server
 
