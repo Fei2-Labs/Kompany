@@ -2283,3 +2283,12 @@ body {
   color: var(--text-dim);
   margin: 0;
 }
+
+.restart-banner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #7a1f1f;
+  color: #fff;
+  font-weight: 600;
+}

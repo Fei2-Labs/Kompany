@@ -64,7 +64,11 @@ def build_status(engine: Any) -> dict[str, Any]:
         revenue_target = float(get_targets(engine.db).revenue_target or 0.0)
     except Exception:  # noqa: BLE001 — engine fakes without a db
         revenue_target = 0.0
+    from kompany.core.restart_needed import pending_text
+
     return {
+        # A backup was restored in this process: restart before anything else.
+        "restart_required": pending_text() is not None,
         "company": engine.settings.company_name,
         "goal": engine.settings.company_goal,
         "time_horizon": engine.settings.company_time_horizon,

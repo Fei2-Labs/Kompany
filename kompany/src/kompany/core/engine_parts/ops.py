@@ -498,7 +498,11 @@ class EngineOpsMixin:
                     hold.release()
         finally:
             folder.end_restore()
-        # The swap is committed: the restore happened.
+        # The swap is committed: the restore happened. Until the restart this
+        # process approves nothing, changes no protected setting, sends nothing.
+        from kompany.core.restart_needed import mark_restored
+
+        mark_restored(self.settings.data_dir, backup_id)
         folder.restores += 1
         self._restore_generation = folder.restores
         self._token_seen_cached = False

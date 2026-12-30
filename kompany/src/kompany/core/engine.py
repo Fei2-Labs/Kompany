@@ -196,6 +196,9 @@ class KompanyEngine(
         folder = data_folder(self.settings.data_dir)
         if folder.restore_running_here():
             raise RestoreRunning(RESTORE_RUNNING_TEXT)
+        from kompany.core.restart_needed import clear_stale
+
+        clear_stale(self.settings.data_dir)  # a mark of a process that is gone means nothing
         with folder.lock:
             self.db = Database(self.settings.data_dir)
             self._restore_generation = folder.restores

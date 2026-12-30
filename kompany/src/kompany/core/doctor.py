@@ -66,6 +66,18 @@ def check_folder_lock(engine: Any) -> dict[str, Any]:
     return node("folder_lock", "Data folder lock", "ok", f"{folder.lock_path} held by this process")
 
 
+def check_restart_needed(engine: Any) -> dict[str, Any]:
+    """A process that restored a backup and was not restarted since."""
+    from kompany.core.restart_needed import RESTART_TEXT, pending_here, status_on_disk
+
+    record = pending_here() or status_on_disk(engine.settings.data_dir)
+    if record:
+        return node("restart_needed", "Restart after restore", "fail",
+                    f"backup {record.get('backup_id')} was restored by process {record.get('pid')}: "
+                    f"{RESTART_TEXT}", "Restart Kompany (the engine or the app).")
+    return node("restart_needed", "Restart after restore", "ok", "no restore waits for a restart")
+
+
 def check_runtime(engine: Any) -> dict[str, Any]:
     state = engine.get_runtime_state() or {}
     st = str(state.get("state") or "unknown")
@@ -265,6 +277,7 @@ def check_update(engine: Any) -> dict[str, Any]:
 CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("database", "SQLite database", check_database),
     ("folder_lock", "Data folder lock", check_folder_lock),
+    ("restart_needed", "Restart after restore", check_restart_needed),
     ("runtime", "Runtime", check_runtime),
     ("llm", "LLM provider", check_llm),
     ("health_events", "Watchdog events", check_health_events),

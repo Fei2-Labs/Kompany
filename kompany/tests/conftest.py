@@ -54,3 +54,12 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
         "KOMPANY_CORS_ORIGINS",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_restart_mark_between_tests():
+    """A restore marks the whole process until restart; each test is its own 'process'."""
+    yield
+    from kompany.core.restart_needed import _reset_for_tests
+
+    _reset_for_tests()
