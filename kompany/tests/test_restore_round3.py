@@ -223,7 +223,8 @@ def test_equal_row_counts_start_but_are_not_called_fully_checked(folder):
     _restored_but_not_checked(data, backup)
     started = _start()
     assert started.returncode == 0, started.stderr
-    assert "something may have been changed since" in started.stderr
+    assert ("the database passed its check and the key opens it; it cannot be ruled out that content was "
+            "changed after the restore") in " ".join(started.stderr.split())
     rows = _q(data, "SELECT detail FROM audit_log WHERE event_type = 'backup.restore_checked_at_start'")
     assert rows and _mark(data) is None
 
@@ -255,7 +256,10 @@ def test_a_rescue_over_a_database_that_fails_its_check_keeps_the_raw_copy(folder
     answer = _run({"data": str(data), "backup": auto, "after": True})
     assert answer["ok"], answer
     raw = answer["result"]["safety_raw_copy"]
-    assert raw and Path(raw, "kompany.db").exists()
+    assert raw and Path(raw).name.startswith("corrupt-") and Path(raw, "kompany.db").exists()
+    manifest = json.loads(Path(raw, "manifest.json").read_text())
+    assert manifest["verified"] is False and "state before the rescue" in manifest["note"]
+    assert stat.S_IMODE(Path(raw).stat().st_mode) == 0o700
     assert _marker(data) == "live"
 
 
@@ -452,3 +456,170 @@ def test_a_mark_that_does_not_pass_stops_effective_settings_and_changes_nothing(
                           "load_effective_settings()"], capture_output=True, text=True, timeout=120)
     assert out.returncode != 0 and "RestoreUnverified" in out.stderr
     assert (data / "kompany.db").read_bytes() == before
+
+
+# --- CISO 6.6 supplement 7: keep the current data, reuse of the safety backup -------------
+
+KEEP = textwrap.dedent('''
+    import json, sys
+    plan = json.loads(sys.argv[1])
+    from kompany.core import restore_cli
+    from kompany.state import backup as backup_module
+    if plan.get("backup_fails"):
+        def failing(self, *a, **k):
+            raise OSError(28, "No space left on device")
+        backup_module.BackupManager.create_backup = failing
+    def confirm(sentence):
+        return sentence if plan.get("answer") == "exact" else "something else"
+    try:
+        r = restore_cli.keep_current(plan["data"], confirm=confirm if plan.get("answer") else None,
+                                     interactive=plan.get("interactive", True))
+        print(json.dumps({"ok": True, "result": r}))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "text": str(exc)}))
+''')
+
+
+def _keep(plan):
+    out = subprocess.run([sys.executable, "-c", KEEP, json.dumps(plan)], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def _written_after(data):
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.close()
+
+
+def _hashes(data: Path) -> dict:
+    import hashlib
+
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(data.glob("kompany.db*"))}
+
+
+def _unverified_backups(data: Path) -> list[str]:
+    return sorted(p.name for p in (data / "backups").glob("*unverified-state-after-restore*.db"))
+
+
+def test_keep_current_keeps_the_data_removes_the_mark_and_audits(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    _written_after(data)
+    answer = _keep({"data": str(data), "answer": "exact"})
+    assert answer["ok"], answer
+    assert _mark(data) is None
+    assert _q(data, "SELECT value FROM company_config WHERE key = 'written_after'") == [("x",)]
+    rows = _q(data, "SELECT detail FROM audit_log WHERE event_type = 'backup.unchecked_restore_kept'")
+    assert rows and json.loads(rows[0][0])["decision"] == "kept by the operator"
+    safety = answer["result"]["safety_backup_id"]
+    import hashlib
+
+    meta = json.loads((data / "backups" / f"{safety}.json").read_text())
+    assert hashlib.sha256(Path(meta["path"]).read_bytes()).hexdigest() == answer["result"]["safety_backup_sha256"]
+    assert "unverified-state-after-restore" in safety
+    assert _start().returncode == 0
+
+
+@pytest.mark.parametrize("case", ["wrong-sentence", "not-a-terminal", "wrong-state", "backup-fails"])
+def test_keep_current_is_refused_and_leaves_the_files(folder, case):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    if case != "wrong-state":
+        _written_after(data)  # the state where it is allowed
+    before = _hashes(data)
+    plan = {"data": str(data), "answer": "exact"}
+    if case == "wrong-sentence":
+        plan["answer"] = "wrong"
+    elif case == "not-a-terminal":
+        plan["interactive"] = False
+    elif case == "backup-fails":
+        plan["backup_fails"] = True
+    answer = _keep(plan)
+    assert not answer["ok"] and answer["error"] == "RestoreRefused", answer
+    assert _mark(data) is not None
+    if case != "wrong-sentence":  # a wrong sentence keeps the one new safety backup, nothing else
+        assert _hashes(data) == before
+
+
+def test_keep_current_from_the_dashboard_or_the_sdk_does_not_exist_and_restore_refuses(folder):
+    from kompany.core.restore_cli import refusal_for_entrance
+
+    assert "kompany restore" in refusal_for_entrance("sdk") and "kompany restore" in refusal_for_entrance("mcp")
+
+
+def test_wrong_twice_then_right_makes_one_safety_backup(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    _written_after(data)
+    for _ in range(2):
+        assert not _keep({"data": str(data), "answer": "wrong"})["ok"]
+    assert _keep({"data": str(data), "answer": "exact"})["ok"]
+    assert len(_unverified_backups(data)) == 1
+
+
+def test_a_database_changed_between_tries_makes_a_second_safety_backup_and_keeps_both(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    _written_after(data)
+    assert not _keep({"data": str(data), "answer": "wrong"})["ok"]
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_later', 'y', datetime('now'))")
+    conn.commit()
+    conn.close()
+    assert _keep({"data": str(data), "answer": "exact"})["ok"]
+    assert len(_unverified_backups(data)) == 2
+
+
+def test_a_changed_safety_backup_file_is_not_used_again(folder):
+    data, backup = folder
+    _restored_but_not_checked(data, backup)
+    _written_after(data)
+    assert not _keep({"data": str(data), "answer": "wrong"})["ok"]
+    first = _unverified_backups(data)[0]
+    with open(data / "backups" / first, "ab") as fh:
+        fh.write(b"changed")
+    answer = _keep({"data": str(data), "answer": "exact"})
+    assert answer["ok"] and answer["result"]["safety_backup_id"] + ".db" != first
+    assert len(_unverified_backups(data)) == 2
+
+
+def test_a_rescue_with_an_unreadable_mark_keeps_the_present_state_and_checks_the_backup(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    (data / ".kompany-restore-pending.json").write_text("{broken")
+    answer = _run({"data": str(data), "backup": auto, "after": True})
+    assert answer["ok"], answer
+    assert answer["asked"] and auto in answer["asked"][0] and "raw-" in answer["asked"][0]
+    assert answer["result"]["safety_backup_id"] and _marker(data) == "live"
+
+
+def test_a_rescue_with_an_unreadable_mark_and_a_backup_that_does_not_match_its_checksum_is_refused(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    (data / ".kompany-restore-pending.json").write_text("{broken")
+    sidecar = data / "backups" / f"{auto}.json"
+    meta = json.loads(sidecar.read_text())
+    meta["sha256"] = "0" * 64
+    sidecar.write_text(json.dumps(meta))
+    answer = _run({"data": str(data), "backup": auto, "after": True})
+    assert not answer["ok"] and "checksum" in answer["text"]
+    assert _marker(data) == "in-backup"
+
+
+def test_a_rescue_is_refused_without_an_interactive_terminal(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    out = subprocess.run([sys.executable, "-c", textwrap.dedent('''
+        import json, sys
+        from kompany.core import restore_cli
+        try:
+            restore_cli.restore_from_command_line(sys.argv[1], sys.argv[2], after_failed_restore=True,
+                                                  confirm=lambda s: s, interactive=False)
+            print("restored")
+        except Exception as exc:
+            print(type(exc).__name__)
+    '''), str(data), auto], capture_output=True, text=True, timeout=120)
+    assert out.stdout.strip() == "RestoreRefused"
+    assert _mark(data) is not None
