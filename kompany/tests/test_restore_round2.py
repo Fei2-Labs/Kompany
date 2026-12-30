@@ -82,14 +82,15 @@ def _thread(target):
 
 def _pause_swap(engine, monkeypatch):
     entered, release = threading.Event(), threading.Event()
-    real = engine.backups.swap_in
+    from kompany.core import restore_cli as _rc
+    real = _rc._swap
 
     def swap(prepared, live, *args, **kwargs):
         entered.set()
         assert release.wait(60)
         return real(prepared, live, *args, **kwargs)
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     return entered, release
 
 
@@ -380,7 +381,7 @@ def test_a_swap_that_did_not_happen_does_not_make_other_engine_objects_outdated(
     def failing(*_a, **_k):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "swap_in", failing)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", failing)
     with pytest.raises(Exception):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     # No restore happened: the other engine object may still change protected settings.
@@ -413,7 +414,7 @@ def test_backup_restored_is_not_announced_when_the_swap_does_not_happen(engine, 
     def failing(*_a, **_k):
         raise OSError("example failure before the swap")
 
-    monkeypatch.setattr(engine.backups, "swap_in", failing)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", failing)
     with pytest.raises(Exception):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert "audit.backup.restored" not in seen
@@ -423,13 +424,14 @@ def test_backup_restored_is_announced_once_after_the_swap(engine, monkeypatch):
     backup = engine.create_backup(label="example")
     seen = _recorded_events(monkeypatch)
     order: list[str] = []
-    real = engine.backups.swap_in
+    from kompany.core import restore_cli as _rc
+    real = _rc._swap
 
     def swap(prepared, live, *args, **kwargs):
         real(prepared, live, *args, **kwargs)
         order.append("swapped:" + str(seen.count("audit.backup.restored")))
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert order == ["swapped:0"] and seen.count("audit.backup.restored") == 1
 
@@ -508,7 +510,8 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
 
     backup = engine.create_backup(label="example")
     modes: list[int] = []
-    real = engine.backups.swap_in
+    from kompany.core import restore_cli as _rc
+    real = _rc._swap
 
     def swap(prepared, live, *args, **kwargs):
         modes.append(stat.S_IMODE(os.stat(prepared.path).st_mode))
@@ -516,7 +519,7 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
         assert stat.S_IMODE(os.stat(prepared.path.parent).st_mode) == 0o700
         return real(prepared, live, *args, **kwargs)
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert modes == [0o600]
 

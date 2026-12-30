@@ -407,14 +407,15 @@ def test_a_restore_that_fails_after_the_swap_keeps_the_note(engine, monkeypatch)
 def _pause_the_swap(engine, monkeypatch):
     """Make the file swap of a restore wait until the test lets it go."""
     entered, release = threading.Event(), threading.Event()
-    original = engine.backups.swap_in
+    from kompany.core import restore_cli as _rc
+    original = _rc._swap
 
     def slow_swap(prepared, live):
         entered.set()
         assert release.wait(10)
         return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "swap_in", slow_swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", slow_swap)
     return entered, release
 
 
@@ -647,7 +648,7 @@ def test_a_restore_whose_swap_failed_does_not_count(engine, monkeypatch):
     def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "swap_in", fail)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", fail)
     with pytest.raises(RestoreNotDone):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
     second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
@@ -724,13 +725,14 @@ def test_the_lock_is_free_after_every_error(engine, monkeypatch):
         engine.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     monkeypatch.setattr(engine.audit, "record", original)
     assert _lock_is_free(engine)
-    real_swap = engine.backups.swap_in
-    monkeypatch.setattr(engine.backups, "swap_in", lambda _p, _l: (_ for _ in ()).throw(OSError("example")))
+    from kompany.core import restore_cli as _rc
+    real_swap = _rc._swap
+    monkeypatch.setattr("kompany.core.restore_cli._swap", lambda _p, _l: (_ for _ in ()).throw(OSError("example")))
     from kompany.core.engine_parts.ops import RestoreNotDone
 
     with pytest.raises(RestoreNotDone):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
-    monkeypatch.setattr(engine.backups, "swap_in", real_swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", real_swap)
     assert _lock_is_free(engine)
     # The swap did not happen, so the other engine object is not outdated.
     second.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
@@ -778,7 +780,8 @@ def test_a_forked_child_does_not_inherit_a_held_lock(engine):
 def _inside_the_swap(engine, monkeypatch, action):
     """Run ``action()`` in the restoring thread, inside the file swap; return what it gave."""
     seen: list = []
-    original = engine.backups.swap_in
+    from kompany.core import restore_cli as _rc
+    original = _rc._swap
 
     def swap(prepared, live):
         try:
@@ -787,7 +790,7 @@ def _inside_the_swap(engine, monkeypatch, action):
             seen.append(("error", exc))
         return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     return seen
 
 
@@ -862,7 +865,7 @@ def test_the_restoring_thread_is_forgotten_after_a_failed_restore(engine, monkey
     def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "swap_in", fail)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", fail)
     from kompany.core.engine_parts.ops import RestoreNotDone
 
     with pytest.raises(RestoreNotDone):

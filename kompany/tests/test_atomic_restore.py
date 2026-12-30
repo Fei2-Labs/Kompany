@@ -128,7 +128,7 @@ def _break(monkeypatch, engine, step):
     elif step == "write_copy":
         monkeypatch.setattr(type(engine), "_write_into_restore_copy", boom)
     elif step == "swap":
-        monkeypatch.setattr(engine.backups, "swap_in", boom)
+        monkeypatch.setattr("kompany.core.restore_cli._swap", boom)
 
 
 def _audit_events() -> list[str]:
@@ -250,7 +250,8 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
     backup = engine.create_backup(label="before-any-token")
     engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     seen_at_swap: list = []
-    real = backup_module.BackupManager.swap_in
+    from kompany.core import restore_cli as _rc
+    real = _rc._swap
 
     def swap(prepared, live):
         real(prepared, live)
@@ -261,7 +262,7 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
             live.execute("SELECT count(*) FROM audit_log WHERE event_type = 'backup.restored'").fetchone()[0],
         ))
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     result = engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert seen_at_swap == [(("1",), 1)]
@@ -304,14 +305,15 @@ def test_another_engine_object_with_an_open_connection_does_not_break_the_restor
 
 def _pause_swap(engine, monkeypatch):
     entered, release = threading.Event(), threading.Event()
-    real = backup_module.BackupManager.swap_in
+    from kompany.core import restore_cli as _rc
+    real = _rc._swap
 
     def swap(prepared, live):
         entered.set()
         assert release.wait(30)
         return real(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     return entered, release
 
 
@@ -459,28 +461,27 @@ def test_two_programs_restoring_at_once_do_not_both_run(engine, tmp_path):
 
 CRASH_RESTORE = textwrap.dedent('''
     import os, sys
-    from kompany.core.approval_identity import Actor
-    from kompany.core.engine import KompanyEngine
+    from kompany.config.settings import KompanySettings
+    from kompany.core import restore_cli
     from kompany.state import backup as backup_module
     point = sys.argv[2]
-    e = KompanyEngine()
-    real_swap = backup_module.BackupManager.swap_in
-    def swap(prepared, live, timeout=30.0):
+    real_swap = restore_cli._swap
+    def swap(copy_conn, live):
         if point == "before_swap":
             os._exit(17)
-        real_swap(prepared, live, timeout)
+        real_swap(copy_conn, live)
         if point == "after_swap":
             os._exit(17)
-    e.backups.swap_in = swap
-    real_prepare = e.backups.prepare_restore
-    def prepare(backup_id):
-        prepared = real_prepare(backup_id)
+    restore_cli._swap = swap
+    real_prepare = backup_module.BackupManager.prepare_restore
+    def prepare(self, backup_id):
+        prepared = real_prepare(self, backup_id)
         if point == "after_copy":
             os._exit(17)
         return prepared
-    e.backups.prepare_restore = prepare
+    backup_module.BackupManager.prepare_restore = prepare
     print("restoring", flush=True)
-    e.restore_backup(sys.argv[1], actor=Actor("cli"))
+    restore_cli.restore_from_command_line(KompanySettings.load(None).data_dir, sys.argv[1])
     print("done", flush=True)
 ''')
 
