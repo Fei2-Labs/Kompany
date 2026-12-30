@@ -36,7 +36,8 @@ from kompany.state.templates import TemplateAlreadyApplied, TemplateNotFound
 from kompany.state.tool_authorization import ToolAuthorizationStore
 
 RESTORE_RESTART_NOTE = (
-    "Restart Kompany (the engine or the app) now. Until then the running engine keeps every "
+    "Restart Kompany (the engine or the app) now. Until then this running Kompany approves "
+    "nothing, changes no protected setting and sends nothing. It also keeps every "
     "setting it had before the restore: the dashboard token, the Telegram bot and chat ids, the "
     "mobile token and also the provider keys (for example an API key that was empty before the "
     "restore stays empty). The restored settings count after the restart; a missing key before "
@@ -514,6 +515,15 @@ class EngineOpsMixin:
             "restart_required": True,
             "note": RESTORE_RESTART_NOTE,
             "other_programs": outcome["other_programs"],
+            "changed_protected_settings": outcome["changed"],
+            "protected_note": (
+                "Log out everywhere (Settings, or kompany dashboard-logout-everywhere): an old backup "
+                "brings back old login sessions. "
+                + ("These protected settings differ from before the restore: "
+                   + ", ".join(outcome["changed"]) + ". If one of them had been changed because it "
+                   "leaked, change it again now." if outcome["changed"] else
+                   "No protected setting differs from before the restore.")
+            ),
         }
         if folder.lock_problem:
             result["folder_lock"] = folder.lock_problem
@@ -545,9 +555,8 @@ class EngineOpsMixin:
         other_programs = {"checked": report.status, "unreadable": report.unreadable}
         if report.status == "unknown":
             other_programs["note"] = (
-                f"other programs could not be checked ({report.error}); stop every program that "
-                "uses this data folder. A program that started meanwhile writes into the restored "
-                "content or gets an error"
+                f"Other programs could not be checked ({report.error}); the database lock protected "
+                "the restore. Stop every program that uses this data folder before you restart"
             )
             logging.getLogger(__name__).warning("Restore: %s", other_programs["note"])
         live_audit = AuditLog(_HeldConnection(hold.conn))
@@ -576,6 +585,7 @@ class EngineOpsMixin:
                 token_seen = seen_row is not None or bool(
                     str(getattr(self.settings, "web_dashboard_token", "") or "")
                 )
+                changed = self._protected_settings_that_differ(hold.conn, prepared.db)
                 restored_at = datetime.now(UTC).isoformat()
                 event = self._write_into_restore_copy(prepared, backup_id, auto_meta, actor, token_seen)
                 self.backups.swap_in(prepared, hold.conn)
@@ -584,7 +594,33 @@ class EngineOpsMixin:
         finally:
             prepared.discard()
         return {"restored_at": restored_at, "auto_meta": auto_meta, "event": event,
-                "other_programs": other_programs}
+                "other_programs": other_programs, "changed": changed}
+
+    def _protected_settings_that_differ(self, live_conn, copy_db) -> list[str]:
+        """Names (never values) of protected settings whose restored value differs from the live one."""
+        from cryptography.fernet import Fernet, InvalidToken
+
+        from kompany.core.approval_identity import PROTECTED_CREDENTIALS
+
+        try:
+            fernet = Fernet(str(self.settings.vault_key).encode("utf-8"))
+        except (ValueError, TypeError):
+            return sorted(PROTECTED_CREDENTIALS)  # cannot compare: name them all
+
+        def values(rows) -> dict[str, bytes | None]:
+            out = {}
+            for name, ciphertext in rows:
+                if name in PROTECTED_CREDENTIALS:
+                    try:
+                        out[name] = fernet.decrypt(str(ciphertext).encode("utf-8"))
+                    except InvalidToken:
+                        out[name] = None
+            return out
+
+        sql = "SELECT name, ciphertext FROM credential_vault"
+        live = values(live_conn.execute(sql).fetchall())
+        restored = values([(r["name"], r["ciphertext"]) for r in copy_db.execute(sql).fetchall()])
+        return sorted(n for n in PROTECTED_CREDENTIALS if live.get(n) != restored.get(n))
 
     def _refuse_snapshot_under_other_key(self, prepared, backup_id: str, actor, live_audit) -> None:
         from kompany.state.backup import OTHER_KEY_TEXT, BackupUnderOtherKey

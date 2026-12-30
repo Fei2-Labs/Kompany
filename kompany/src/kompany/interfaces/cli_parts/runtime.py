@@ -530,7 +530,7 @@ def restore(
         f"Restored at: {result['restored_at']}\n"
         f"{result.get('note', '')}"
         + "".join(f"\n{result[k] if k != 'other_programs' else result[k].get('note', '')}"
-                  for k in ("after_restore_error", "folder_lock", "other_programs")
+                  for k in ("after_restore_error", "protected_note", "folder_lock", "other_programs")
                   if k in result and (k != "other_programs" or result[k].get("note"))),
         title="Restore",
     ))
