@@ -458,9 +458,12 @@ def test_a_first_token_set_during_a_restore_waits_and_is_kept(engine, monkeypatc
     release.set()
     t_restore.join(10)
     t_token.join(10)
-    assert errors == []
-    assert engine.credentials.get("web_dashboard_token") == TOKEN
-    assert engine.dashboard_token_was_set()
+    # The token write waited; after the restore this process refuses it
+    # plainly until the restart. Nothing vanished without an error.
+    from kompany.core.restart_needed import RestartRequired
+
+    assert len(errors) == 1 and isinstance(errors[0], RestartRequired), errors
+    assert engine.credentials.get("web_dashboard_token") is None
 
 
 def test_two_restores_at_once_run_one_after_the_other(engine, monkeypatch):
@@ -487,11 +490,21 @@ def test_two_restores_at_once_run_one_after_the_other(engine, monkeypatch):
     release.set()
     t1.join(10)
     t2.join(10)
-    assert errors == []
-    assert results == [first["id"], second["id"]]
+    # The second restore waited, then is refused until the restart.
+    from kompany.core.restart_needed import RestartRequired
+
+    assert results == [first["id"]]
+    assert len(errors) == 1 and isinstance(errors[0], RestartRequired), errors
 
 
 # --- other engine objects for the same data folder in this process ----------------
+
+
+def _simulated_restart() -> None:
+    """After a restore the process refuses until it is restarted; a new process starts clean."""
+    from kompany.core.restart_needed import _reset_for_tests
+
+    _reset_for_tests()
 
 
 def _run(target, *args):
@@ -596,6 +609,11 @@ def test_an_engine_made_during_a_restore_waits_and_its_first_token_is_kept(engin
     assert restored and restored[0][0] == "ok", restored
     assert opened and opened[0][0] == "ok", opened
     second = opened[0][1]
+    from kompany.core.restart_needed import RestartRequired
+
+    with pytest.raises(RestartRequired):  # refused plainly until the restart, not lost
+        second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
+    _simulated_restart()
     second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     if close_second:
         second.db.close()
@@ -614,7 +632,12 @@ def test_a_restore_through_an_outdated_engine_is_refused(engine):
         second.restore_backup(first_backup["id"], actor=Actor(CLI))
     with pytest.raises(EngineOutdated):
         second.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
-    # The engine that restored stays usable.
+    # The engine that restored refuses until the restart, then works.
+    from kompany.core.restart_needed import RestartRequired
+
+    with pytest.raises(RestartRequired):
+        engine.set_credential("telegram_allowed_chat_ids", "333", actor=Actor(CLI))
+    _simulated_restart()
     engine.set_credential("telegram_allowed_chat_ids", "333", actor=Actor(CLI))
     assert engine.credentials.get("telegram_allowed_chat_ids") == "333"
     # An engine opened again is current.
@@ -811,7 +834,8 @@ def test_an_engine_opened_inside_the_swap_is_refused_at_once(engine, monkeypatch
     assert result["restart_required"] is True
     engine.db.close()
     assert _token_rows_from_a_fresh_process(engine) == 0
-    after = KompanyEngine()  # after the restore, opening works again
+    _simulated_restart()
+    after = KompanyEngine()  # after the restore and a restart, opening works again
     after.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     assert after.dashboard_token_was_set()
 
@@ -825,6 +849,7 @@ def test_a_protected_change_and_a_second_restore_in_the_restoring_thread_are_ref
     assert seen_change and seen_change[0][0] == "error", seen_change
     assert "running in this same thread" in str(seen_change[0][1])
     monkeypatch.undo()
+    _simulated_restart()
     seen_restore = _inside_the_swap(
         engine, monkeypatch, lambda: engine.restore_backup(backup["id"], actor=Actor(CLI))
     )
@@ -833,7 +858,8 @@ def test_a_protected_change_and_a_second_restore_in_the_restoring_thread_are_ref
     from kompany.core.approval_identity import RestoreRunning
 
     assert isinstance(seen_change[0][1], RestoreRunning) and isinstance(seen_restore[0][1], RestoreRunning)
-    # The restore's own work went on, and afterwards everything works again.
+    # The restore's own work went on, and after a restart everything works again.
+    _simulated_restart()
     engine.set_credential("telegram_chat_id", "2", actor=Actor(CLI))
     assert engine.credentials.get("telegram_chat_id") == "2"
 
