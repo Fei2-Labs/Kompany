@@ -271,6 +271,82 @@ def registry_problem() -> str | None:
     return _registry_snapshot()[1]
 
 
+_LOGIN_QUERIES = (
+    ("company_config", "SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'"),
+    ("credential_vault", "SELECT 1 FROM credential_vault WHERE name = 'web_dashboard_token'"),
+)
+
+
+def _login_rows(uri: str) -> bool:
+    import sqlite3
+
+    conn = sqlite3.connect(uri, uri=True, timeout=2)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        return any(t in tables and conn.execute(q).fetchone() for t, q in _LOGIN_QUERIES)
+    finally:
+        conn.close()
+
+
+def _stat_key(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+class _Unknown(Exception):
+    """The database cannot be read without changing something: counts as unknown."""
+
+
+def _login_in_private_copy(db: Path, wal: Path) -> bool:
+    """Read a database whose WAL file has content from a private copy (0700, removed at once).
+
+    Opening the original would write its ``-shm`` file (or make one); the
+    copy is taken only when neither file changed while it was copied.
+    """
+    import shutil
+    import tempfile
+
+    for _attempt in range(2):
+        before = (_stat_key(db), _stat_key(wal))
+        scratch = Path(tempfile.mkdtemp(prefix="kompany-login-scan-"))  # 0700
+        try:
+            shutil.copyfile(db, scratch / "kompany.db")
+            if before[1] is not None:
+                shutil.copyfile(wal, scratch / "kompany.db-wal")
+            if (_stat_key(db), _stat_key(wal)) != before:
+                continue
+            return _login_rows((scratch / "kompany.db").as_uri())
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    raise _Unknown("its database changed while it was read")
+
+
+def _db_login(db: Path) -> bool:
+    """Whether the database ``db`` notes a login; changes nothing beside it, not even a time.
+
+    * WAL mode, no WAL file or an empty one: ``immutable=1`` (no lock, no ``-shm``, no ``-wal``).
+    * A WAL file with content (a program has it open, or one stopped): a private copy,
+      never the main file alone.
+    * Rollback mode: ``mode=ro`` (a shared lock only; a hot journal is an error, so unknown).
+    """
+    wal = db.with_name(db.name + "-wal")
+    with db.open("rb") as fh:
+        header = fh.read(100)
+    wal_mode = len(header) >= 20 and header[18] == 2 and header[19] == 2
+    wal_key = _stat_key(wal)
+    if wal_key is not None and wal_key[0] > 0:
+        return _login_in_private_copy(db, wal)
+    uri = db.absolute().as_uri() + ("?immutable=1" if wal_mode else "?mode=ro")
+    found = _login_rows(uri)
+    after = _stat_key(wal)
+    if after is not None and after[0] > 0 and wal_mode:  # a writer began meanwhile: read what it wrote
+        return found or _login_in_private_copy(db, wal)
+    return found
+
+
 def _folder_login(folder: Path) -> str:
     """``seen``, ``none`` or ``unknown: <why>`` for one data folder; reads only, never migrates."""
     import sqlite3
@@ -291,20 +367,11 @@ def _folder_login(folder: Path) -> str:
     if not db.exists():
         return "none"
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-        try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if "company_config" in tables and conn.execute(
-                    "SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'").fetchone():
-                return "seen"
-            if "credential_vault" in tables and conn.execute(
-                    "SELECT 1 FROM credential_vault WHERE name = 'web_dashboard_token'").fetchone():
-                return "seen"
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return f"unknown: its database cannot be read ({exc})"
-    return "none"
+        return "seen" if _db_login(db) else "none"
+    except _Unknown as exc:
+        return f"unknown: {exc}"
+    except (sqlite3.Error, OSError) as exc:
+        return f"unknown: its database cannot be read ({type(exc).__name__}: {exc})"
 
 
 def _registered_folders(data: dict[str, Any]) -> list[tuple[str, Path]]:

@@ -128,3 +128,128 @@ def test_the_state_names_the_marked_workspaces(registry, monkeypatch):
     workspaces.set_active("a")
     assert workspaces.machine_login_state()["marked"] == ["a"]
 
+
+
+# --- I4R2-2: looking into another workspace changes nothing there ----------------------
+
+_HOLDER = r"""
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("PRAGMA journal_mode=WAL")
+c.execute("PRAGMA wal_autocheckpoint=0")
+if sys.argv[2] == "write":  # the login note only in the WAL file
+    c.execute("INSERT OR REPLACE INTO company_config VALUES ('dashboard_token_seen', '1', 'y')")
+else:
+    c.execute("SELECT count(*) FROM company_config").fetchall()
+print("open", flush=True)
+sys.stdin.readline()
+"""
+
+
+def _listing(folder: Path) -> dict:
+    """Every entry of the folder with its size, time of change and content; the folder's own time too."""
+    import hashlib
+
+    out = {".": folder.stat().st_mtime_ns}
+    for p in sorted(folder.rglob("*")):
+        st = p.stat()
+        out[str(p.relative_to(folder))] = (st.st_size, st.st_mtime_ns, st.st_mode,
+                                           hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
+    return out
+
+
+def _empty_config_db(folder: Path, *, wal: bool) -> None:
+    import sqlite3
+
+    folder.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(folder / "kompany.db"))
+    if wal:
+        conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.commit()
+    conn.close()
+
+
+def _hold(db: Path, mode: str):
+    import subprocess
+    import sys
+
+    p = subprocess.Popen([sys.executable, "-c", _HOLDER, str(db), mode],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "open"
+    return p
+
+
+@pytest.mark.parametrize("case", ["wal-closed-cleanly", "wal-empty-and-shm-open", "wal-with-content-and-shm",
+                                  "wal-with-content-no-shm", "rollback-mode"])
+def test_the_scan_changes_nothing_in_another_workspace(registry, monkeypatch, case):
+    import shutil
+    import time
+
+    a, b = registry / "a", registry / "b"
+    b.mkdir()
+    holder = None
+    if case == "rollback-mode":
+        _seen_folder(a)
+    elif case == "wal-closed-cleanly":
+        _seen_folder(a)
+        import sqlite3
+
+        c = sqlite3.connect(str(a / "kompany.db"))
+        c.execute("PRAGMA journal_mode=WAL")
+        c.close()
+        assert not (a / "kompany.db-wal").exists()
+    elif case == "wal-empty-and-shm-open":
+        _seen_folder(a)
+        holder = _hold(a / "kompany.db", "read")
+    else:
+        _empty_config_db(a, wal=True)
+        holder = _hold(a / "kompany.db", "write")
+        assert (a / "kompany.db-wal").stat().st_size > 0
+        if case == "wal-with-content-no-shm":  # a program that stopped: its WAL file stays, no -shm
+            stopped = registry / "a-stopped"
+            stopped.mkdir()
+            shutil.copyfile(a / "kompany.db", stopped / "kompany.db")
+            shutil.copyfile(a / "kompany.db-wal", stopped / "kompany.db-wal")
+            holder.communicate("done\n", timeout=60)
+            holder = None
+            shutil.rmtree(a)
+            stopped.rename(a)
+            assert not (a / "kompany.db-shm").exists()
+    try:
+        _write_registry(registry, {"a": a, "b": b}, "b")
+        monkeypatch.setenv("KOMPANY_DATA_DIR", str(b))
+        before = _listing(a)
+        time.sleep(0.05)  # a change of time would show
+        state = workspaces.machine_login_state()
+        assert _listing(a) == before, case
+        assert state["seen"] == ["a"], state  # never the main file alone: the note in the WAL is seen
+        assert not state["unknown"], state
+    finally:
+        if holder is not None:
+            holder.communicate("done\n", timeout=60)
+
+
+def test_a_database_that_keeps_changing_is_unknown_not_no_login(registry, monkeypatch):
+    a, b = registry / "a", registry / "b"
+    b.mkdir()
+    _empty_config_db(a, wal=True)
+    holder = _hold(a / "kompany.db", "write")
+    try:
+        _write_registry(registry, {"a": a, "b": b}, "b")
+        monkeypatch.setenv("KOMPANY_DATA_DIR", str(b))
+        import shutil
+
+        real_copy = shutil.copyfile
+
+        def copy_and_touch(src, dst, *args, **kwargs):
+            out = real_copy(src, dst, *args, **kwargs)
+            os.utime(src, ns=(time_ns := os.stat(src).st_mtime_ns + 1_000_000, time_ns))  # a writer meanwhile
+            return out
+
+        monkeypatch.setattr(shutil, "copyfile", copy_and_touch)
+        state = workspaces.machine_login_state()
+        assert state["seen"] == [] and state["unknown"][0]["workspace"] == "a", state
+        assert "changed while it was read" in state["unknown"][0]["why"]
+    finally:
+        holder.communicate("done\n", timeout=60)
