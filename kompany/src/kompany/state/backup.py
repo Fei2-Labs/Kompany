@@ -33,6 +33,9 @@ class BackupManager:
         self.db_path = data_dir / "kompany.db"
         self.backups_dir = data_dir / "backups"
         self.backups_dir.mkdir(parents=True, exist_ok=True)
+        # Set by the engine: gives the fingerprint of the live vault key (or
+        # None), recorded in every sidecar so a restore can tell keys apart.
+        self.key_fingerprint = None
 
     def create_backup(self, label: str = "manual", kind: str = "manual") -> dict:
         """Create a snapshot of the live database. Returns metadata dict."""
@@ -65,6 +68,9 @@ class BackupManager:
             "sha256": _sha256(target),
             "created_at": datetime.now(UTC).isoformat(),
         }
+        fingerprint = self.key_fingerprint() if callable(self.key_fingerprint) else None
+        if fingerprint:
+            meta["vault_key_fingerprint"] = fingerprint
         sidecar.write_text(json.dumps(meta, indent=2))
         return meta
 
@@ -207,6 +213,18 @@ def _copy_synced(source: Path, target: Path) -> None:
         shutil.copyfileobj(src, dst, 1 << 20)
         dst.flush()
         os.fsync(dst.fileno())
+
+
+class BackupUnderOtherKey(RuntimeError):
+    """The snapshot's vault does not open with the live vault key."""
+
+
+OTHER_KEY_TEXT = (
+    "this backup was made under another vault key: the live key does not open its stored "
+    "credentials, so restoring it would make them unreadable. Nothing was changed. To restore it, "
+    "stop the engine, put the vault key that was live when the backup was made in place, start "
+    "the engine and restore again"
+)
 
 
 class BackupIntegrityError(RuntimeError):

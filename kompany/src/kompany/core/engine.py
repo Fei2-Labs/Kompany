@@ -272,6 +272,7 @@ class KompanyEngine(
         )
         self.glossary = GlossaryService(self.db)
         self.backups = BackupManager(self.settings.data_dir)
+        self.backups.key_fingerprint = self._vault_key_fingerprint
         # STREAM layer of the cost visibility discipline: every LLM
         # cost recording fans out a ``llm.spend`` SSE event so the web
         # UI's dashboard chip / live cost meter stays in sync without
@@ -535,6 +536,13 @@ class KompanyEngine(
             },
         )
         return delegation
+
+    def _vault_key_fingerprint(self) -> str | None:
+        """Fingerprint of the live vault key for backup sidecars; never the key."""
+        from kompany.state.vault_check import key_fingerprint
+
+        key = getattr(self.settings, "vault_key", "") or ""
+        return key_fingerprint(key) if key else None
 
     def _open_vault_key(self) -> None:
         """Find the vault key and remember where it came from.

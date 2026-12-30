@@ -511,12 +511,12 @@ def restore(
     (the engine, the desktop app) has the data folder open: stop it first.
     """
     from kompany.core.data_folder import FolderBusy, FolderInUse
-    from kompany.state.backup import BackupIntegrityError
+    from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
 
     engine = _get_engine(config)
     try:
         result = engine.restore_backup(backup_id, actor=_cli_actor())
-    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError) as exc:
+    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:

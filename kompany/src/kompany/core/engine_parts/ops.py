@@ -412,11 +412,13 @@ class EngineOpsMixin:
         1. the folder is held against other programs (refused when one has
            the database open) and every database object of the folder in
            this process is held still, so no write lands in between;
-        2. an automatic backup of the live database;
-        3. the snapshot is copied next to the live file, checked (digest,
-           ``integrity_check``) and brought to the current schema; the note
-           that a login was seen and the ``backup.restored`` audit row are
-           written into the copy;
+        2. the snapshot is copied next to the live file, checked (digest,
+           ``integrity_check``) and brought to the current schema; a snapshot
+           whose vault the live key does not open is refused here, before
+           anything in the live database changes;
+        3. an automatic backup of the live database; the note that a login
+           was seen and the ``backup.restored`` audit row are written into
+           the copy;
         4. SQLite's online backup writes the copy into the live database in
            one transaction.
 
@@ -430,19 +432,22 @@ class EngineOpsMixin:
         folder.begin_restore()
         try:
             with folder.exclusive(), folder.quiet(self.db):
-                auto_meta = self.backups.create_backup(label=f"pre-restore-{backup_id}", kind="auto")
-                self.audit.record(
-                    "backup.auto_created",
-                    f"Auto-pre-restore backup: {auto_meta['id']}",
-                    detail={"id": auto_meta["id"], "for_restore": backup_id},
-                )
-                # Whether a login was ever there is read now, with every
-                # writer held: from the live database or the running settings.
-                token_seen = self.dashboard_token_was_set() or bool(
-                    str(getattr(self.settings, "web_dashboard_token", "") or "")
-                )
                 prepared = self.backups.prepare_restore(backup_id)
                 try:
+                    # A snapshot under another vault key is refused before
+                    # anything in the live database changes.
+                    self._refuse_snapshot_under_other_key(prepared, backup_id, actor)
+                    auto_meta = self.backups.create_backup(label=f"pre-restore-{backup_id}", kind="auto")
+                    self.audit.record(
+                        "backup.auto_created",
+                        f"Auto-pre-restore backup: {auto_meta['id']}",
+                        detail={"id": auto_meta["id"], "for_restore": backup_id},
+                    )
+                    # Whether a login was ever there is read now, with every
+                    # writer held: from the live database or the running settings.
+                    token_seen = self.dashboard_token_was_set() or bool(
+                        str(getattr(self.settings, "web_dashboard_token", "") or "")
+                    )
                     restored_at = datetime.now(UTC).isoformat()
                     self._write_into_restore_copy(prepared, backup_id, auto_meta, actor, token_seen)
                     # From here on the live content can change: every other
@@ -460,6 +465,26 @@ class EngineOpsMixin:
                 return self._rebind_after_restore(meta, auto_meta, restored_at)
         finally:
             folder.end_restore()
+
+    def _refuse_snapshot_under_other_key(self, prepared, backup_id: str, actor) -> None:
+        from kompany.state.backup import OTHER_KEY_TEXT, BackupUnderOtherKey
+        from kompany.state.vault_check import vault_opens_with
+
+        recorded = prepared.meta.get("vault_key_fingerprint")
+        if vault_opens_with(prepared.db, getattr(self.settings, "vault_key", ""), recorded):
+            return
+        try:
+            self.audit.record(
+                "backup.restore_refused",
+                f"Restore refused: {backup_id}",
+                detail={"id": backup_id, "reason": "made under another vault key",
+                        **(actor.record() if actor is not None else {})},
+            )
+        except Exception:  # noqa: BLE001 — the refusal stands; only the log says so
+            import logging
+
+            logging.getLogger(__name__).exception("Could not write the audit row for a refused restore")
+        raise BackupUnderOtherKey(OTHER_KEY_TEXT)
 
     def _write_into_restore_copy(self, prepared, backup_id: str, auto_meta: dict, actor, token_seen: bool) -> None:
         """The seen note and the audit row go into the copy, so they are live with it."""

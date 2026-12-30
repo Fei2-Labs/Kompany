@@ -263,7 +263,7 @@ def list_backups() -> list[dict[str, Any]]:
 def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
     """Restore a SQLite snapshot (all or nothing; 409 while another program uses the folder)."""
     from kompany.interfaces.api_guard import request_actor
-    from kompany.state.backup import BackupIntegrityError
+    from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
 
     engine = get_engine()
     try:
@@ -272,6 +272,8 @@ def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BackupIntegrityError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BackupUnderOtherKey as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/credentials")
