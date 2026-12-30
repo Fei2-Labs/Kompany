@@ -173,6 +173,9 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     if ring is None:
         raise RotationRefused("this folder has no key ring yet; start Kompany once (it sets the ring up), then "
                               "rotate. Nothing was changed")
+    if any(e["status"] == "retiring" for e in ring["keys"]):
+        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
+                              "--compromised --resume` first. Nothing was changed")
     fp1 = key_fingerprint(key1)
     if kr.find(ring, fp1) is not None:
         raise RotationRefused("the new key was used before in this folder; use a new one. Nothing was changed")

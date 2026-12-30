@@ -146,6 +146,11 @@ def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
     _key_file_matches(data_dir, ring, choice, audit)
     _mixed_rows(data_dir, db, ring, rows, choice, audit)
     choice.notes = settled + choice.notes + _saved_file_reminders(data_dir, choice.key)
+    from kompany.core.vault_compromised import unfinished_note
+
+    unfinished = unfinished_note(kr.load_keyring(data_dir))
+    if unfinished:
+        choice.notes.append(unfinished)
     env = _env_key()
     if env and env != choice.key:
         choice.env_differs = True
@@ -167,8 +172,13 @@ def _settle_unfinished(data_dir: Path, db) -> list[str]:
     if progress.get("flow") == "unreadable":
         raise VaultStartRefused(f"the progress file {vault_rotate.PROGRESS_FILENAME} cannot be read; run "
                                 "`kompany vault status` and `kompany vault repair`")
-    if progress and progress.get("flow") != "rotate":
-        return []  # the compromised flow and imports are settled by their own steps
+    flow = progress.get("flow")
+    if progress and flow not in ("rotate", "compromised"):
+        return []  # imports are settled by their own steps
+    leftovers = (any(data_dir.glob(kr.KEYRING_FILENAME + ".tmp-*"))
+                 or any(data_dir.glob(kr.KEY_FILENAME + ".tmp-*")))
+    if flow == "compromised" and not leftovers and not _compromised_not_begun(data_dir, progress):
+        return []  # it began: the ring tells the state (table C, or a note), the file stays for --resume
     held = _held_alone(data_dir)
     if held is None:
         raise VaultStartRefused("a vault key rotation was cut off and the folder cannot be locked to settle it; "
@@ -177,10 +187,25 @@ def _settle_unfinished(data_dir: Path, db) -> list[str]:
 
     try:
         with held:
-            return vault_rotate.settle_at_start(data_dir, db)
+            notes = vault_rotate.settle_at_start(data_dir, db)
+            if flow == "compromised":
+                from kompany.core import vault_compromised
+
+                notes += vault_compromised.settle_at_start(data_dir, progress)
+            return notes
     except FolderInUse as exc:
         raise VaultStartRefused(f"a vault key rotation was cut off; settling it needs the folder alone, but "
                                 f"{exc}. Stop the other programs and start again") from exc
+
+
+def _compromised_not_begun(data_dir: Path, progress: dict) -> bool:
+    """Row L1 (the ring still has the compromised key as current) or L9 (it is already retired)."""
+    try:
+        ring = kr.load_keyring(data_dir)
+    except kr.KeyringError:
+        return False
+    entry = kr.find(ring, progress.get("from", "")) if ring else None
+    return entry is not None and entry["status"] in ("current", "retired")
 
 
 def _saved_file_reminders(data_dir: Path, current_key: str) -> list[str]:
