@@ -123,7 +123,9 @@ def _ensure_data_dir(data_dir: Path) -> tuple[bool, str]:
     impossible.
     """
     try:
-        data_dir.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        create_data_folder(data_dir)
     except OSError as exc:
         return False, f"cannot create {data_dir}: {exc}"
     # ``chmod`` is best-effort: on Windows / WSL the bits are ignored,

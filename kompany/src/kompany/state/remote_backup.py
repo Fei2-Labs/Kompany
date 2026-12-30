@@ -258,7 +258,9 @@ def restore_from_remote(
     client.download_fileobj(cfg.bucket, key, buf)
     buf.seek(0)
     data_dir = Path(data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
+    from kompany.core.data_folder import create_data_folder
+
+    create_data_folder(data_dir)
     tmp_path = data_dir / "_remote_restore.kmp"
     tmp_path.write_bytes(buf.getvalue())
     try:

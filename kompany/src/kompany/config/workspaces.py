@@ -167,7 +167,9 @@ def mark_needs_login(data_dir: str | Path, *, doing: str = "switched") -> None:
     """Turn local approval without login off for ``data_dir``; raises when it cannot."""
     folder = Path(str(data_dir)).expanduser()
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        create_data_folder(folder)
         (folder / NEEDS_LOGIN_FILENAME).write_text(_NEEDS_LOGIN_TEXT)
     except OSError as exc:
         raise WorkspaceError(

@@ -184,7 +184,9 @@ class KompanyEngine(
         # same YAML this engine was loaded from (model_source_ops).
         self._config_path = config_path
         self.settings = KompanySettings.load(config_path)
-        self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        create_data_folder(self.settings.data_dir)  # a new folder: owner only
         # Open the database only while no restore of this data folder runs in
         # this process, and remember which restore count it was opened at
         # (core/data_folder.py). In the thread that runs a restore, opening is

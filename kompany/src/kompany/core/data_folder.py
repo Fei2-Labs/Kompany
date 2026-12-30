@@ -85,6 +85,22 @@ HELD_ELSEWHERE_TEXT = (
 )
 
 
+def create_data_folder(path) -> Path:
+    """Create a data folder that does not exist yet, readable only by its owner (0700).
+
+    An existing folder is left as it is (``kompany doctor`` shows the command to tighten it).
+    """
+    folder = Path(path).expanduser()
+    if not folder.exists():
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            return folder
+        os.chmod(folder, 0o700)
+    return folder
+
+
 class FolderBusy(RuntimeError):
     """A write did not finish in time, or the database stayed locked."""
 
@@ -147,7 +163,7 @@ class DataFolder:
                 self._note_problem("this system has no file locks (flock)")
                 return
             try:
-                self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                create_data_folder(self.lock_path.parent)
                 fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
             except OSError as exc:
                 self._note_problem(f"the lock file {self.lock_path} cannot be opened ({exc.strerror})")

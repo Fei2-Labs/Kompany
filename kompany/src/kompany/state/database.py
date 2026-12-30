@@ -67,7 +67,9 @@ class Database:
         ``fork()`` (:class:`ForkedDatabaseError`).
         """
         if not data_dir.exists():
-            data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)  # a new data folder: owner only
+            from kompany.core.data_folder import create_data_folder
+
+            create_data_folder(data_dir)  # a new data folder: owner only
         self.db_path = data_dir / filename
         if not self.db_path.exists():
             # A new database is readable only by its owner; existing ones are

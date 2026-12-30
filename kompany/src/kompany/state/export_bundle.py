@@ -218,7 +218,9 @@ def import_bundle(
             "Could not decrypt bundle: wrong passphrase or corrupted file"
         ) from exc
 
-    data_dir.mkdir(parents=True, exist_ok=True)
+    from kompany.core.data_folder import create_data_folder
+
+    create_data_folder(data_dir)
     # Before anything is written: the key this folder will use afterwards
     # must open every stored credential of the bundle, and the folder's own
     # key must not get lost (state/vault_check.py).
