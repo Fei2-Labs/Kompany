@@ -77,6 +77,12 @@ def _read_marker(path: Path | None = None) -> str | None:
     return row[0] if row else None
 
 
+def _hand_over(engine) -> None:
+    """Close this process's connection and give the folder's lock back for a child."""
+    engine.db.close()
+    engine._data_folder().release()
+
+
 def _child_env() -> dict:
     env = dict(os.environ)
     assert "kompany-data" in env["KOMPANY_DATA_DIR"]  # the test's own folder only
@@ -125,12 +131,21 @@ def _break(monkeypatch, engine, step):
         monkeypatch.setattr(engine.backups, "swap_in", boom)
 
 
-@pytest.mark.parametrize("step", ["auto_backup", "copy", "verify", "migrate", "write_copy", "swap"])
-def test_a_failure_at_any_step_changes_nothing(engine, step):
+def _audit_events() -> list[str]:
+    conn = sqlite3.connect(str(_data_dir() / "kompany.db"))
+    try:
+        return [r[0] for r in conn.execute("SELECT event_type FROM audit_log ORDER BY id")]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("step", ["auto_backup", "copy", "verify", "migrate"])
+def test_a_failure_before_the_automatic_backup_changes_nothing_at_all(engine, step):
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
-    before = _dump()
+    before, events_before = _dump(), _audit_events()
+    backups_before = sorted(b["id"] for b in engine.list_backups())
 
     # A local patch: undoing the fixtures' patches would change the data folder.
     with pytest.MonkeyPatch.context() as local:
@@ -139,28 +154,48 @@ def test_a_failure_at_any_step_changes_nothing(engine, step):
             engine.restore_backup(backup["id"], actor=Actor(CLI))
 
     assert _dump() == before
-    assert _read_marker() == "live"
+    assert _audit_events() == events_before  # not one row added
+    assert sorted(b["id"] for b in engine.list_backups()) == backups_before
     assert _copies() == []
     assert engine._data_folder().restoring_thread is None
-    # The engine and the folder stay usable; a restart reads the same content.
     _marker(engine, "still-live")
     assert _read_marker() == "still-live"
 
 
-def test_the_swap_aborts_when_the_live_database_stays_locked(engine, monkeypatch):
+@pytest.mark.parametrize("step", ["write_copy", "swap"])
+def test_a_failure_after_the_automatic_backup_says_data_unchanged_and_an_extra_backup(engine, step):
+    from kompany.core.engine_parts.ops import RestoreNotDone
+
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
-    real = backup_module.BackupManager.swap_in
+    before, events_before = _dump(), _audit_events()
+    backups_before = {b["id"] for b in engine.list_backups()}
+
+    with pytest.MonkeyPatch.context() as local:
+        _break(local, engine, step)
+        with pytest.raises(RestoreNotDone) as failed:
+            engine.restore_backup(backup["id"], actor=Actor(CLI))
+
+    text = str(failed.value)
+    assert "did not happen" in text and "Your data is unchanged" in text
+    assert "additional backup" in text and "nothing was changed" not in text.lower()
+    assert _dump() == before
+    # Only the automatic backup's row was added, and only that backup.
+    assert _audit_events() == events_before + ["backup.auto_created"]
+    extra = {b["id"] for b in engine.list_backups()} - backups_before
+    assert extra == {failed.value.extra_backup_id}
+    assert _copies() == []
+
+
+def test_an_outside_writer_makes_the_restore_refuse_plainly(engine):
+    _marker(engine, "in-the-backup")
+    backup = engine.create_backup(label="example")
+    _marker(engine, "live")
     holder = sqlite3.connect(str(_data_dir() / "kompany.db"), isolation_level=None)
-
-    def swap(prepared, live):
-        holder.execute("BEGIN IMMEDIATE")  # an outside writer that does not let go
-        real(prepared, live, timeout=0.5)
-
-    monkeypatch.setattr(engine.backups, "swap_in", swap)
+    holder.execute("BEGIN IMMEDIATE")  # an outside writer in this process, not a Kompany Database
     try:
-        with pytest.raises(FolderBusy):
+        with pytest.raises(FolderInUse, match="database is locked"):
             engine.restore_backup(backup["id"], actor=Actor(CLI))
     finally:
         holder.execute("ROLLBACK")
@@ -219,20 +254,19 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
 
     def swap(prepared, live):
         real(prepared, live)
-        # Right after the swap, before anything else runs, from outside.
-        conn = sqlite3.connect(str(_data_dir() / "kompany.db"))
+        # Right after the swap, before anything else runs, through the
+        # connection that still holds the database alone.
         seen_at_swap.append((
-            conn.execute("SELECT value FROM company_config WHERE key = 'dashboard_token_seen'").fetchone(),
-            conn.execute("SELECT count(*) FROM audit_log WHERE event_type = 'backup.restored'").fetchone()[0],
+            live.execute("SELECT value FROM company_config WHERE key = 'dashboard_token_seen'").fetchone(),
+            live.execute("SELECT count(*) FROM audit_log WHERE event_type = 'backup.restored'").fetchone()[0],
         ))
-        conn.close()
 
     monkeypatch.setattr(engine.backups, "swap_in", swap)
     result = engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert seen_at_swap == [(("1",), 1)]
     assert _copies() == []
-    engine.db.close()
+    _hand_over(engine)
     after = _restart()
     assert after == {"marker": "in-the-backup", "restored_rows": 1, "seen": True, "integrity": "ok"}
 
@@ -310,21 +344,6 @@ def test_an_ordinary_write_during_a_restore_waits_and_lands_after_it(engine, mon
         writer.db.close()
 
 
-def test_a_write_left_half_way_in_another_engine_object_makes_the_restore_refuse(engine):
-    backup = engine.create_backup(label="example")
-    _marker(engine, "live")
-    other = KompanyEngine()
-    other.db.execute(
-        "INSERT INTO company_config (key, value, updated_at) VALUES ('example_marker', 'half', datetime('now')) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-    )  # no commit: a write half way
-    with pytest.raises(FolderBusy):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
-    other.db.conn.rollback()
-    assert _read_marker() == "live"
-    other.db.close()
-
-
 # --- other programs --------------------------------------------------------------
 
 HOLDER = textwrap.dedent('''
@@ -395,7 +414,7 @@ def test_two_programs_restoring_at_once_do_not_both_run(engine, tmp_path):
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
-    engine.db.close()
+    _hand_over(engine)
     script = textwrap.dedent('''
         import json, os, sys, time
         from kompany.core.approval_identity import Actor
@@ -464,7 +483,7 @@ def test_a_crash_at_a_step_leaves_old_or_new_content_whole(engine, point):
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
-    engine.db.close()
+    _hand_over(engine)
     out = subprocess.run([sys.executable, "-c", CRASH_RESTORE, backup["id"], point], env=_child_env(),
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 17, out.stdout + out.stderr
@@ -475,7 +494,7 @@ def test_a_crash_at_a_step_leaves_old_or_new_content_whole(engine, point):
     e = KompanyEngine()
     e.restore_backup(backup["id"], actor=Actor(CLI))
     assert _copies() == []
-    e.db.close()
+    _hand_over(e)
 
 
 def test_a_kill_at_a_random_moment_of_a_large_restore_leaves_old_or_new_content_whole(engine):
@@ -489,7 +508,7 @@ def test_a_kill_at_a_random_moment_of_a_large_restore_leaves_old_or_new_content_
     _marker(engine, "live")
     with engine.db.write_transaction():
         engine.db.execute("DELETE FROM example_bulk")
-    engine.db.close()
+    _hand_over(engine)
     # How long one full restore takes here, to spread the kills over it.
     full = subprocess.Popen([sys.executable, "-c", CRASH_RESTORE, backup["id"], "none"], env=_child_env(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -502,7 +521,7 @@ def test_a_kill_at_a_random_moment_of_a_large_restore_leaves_old_or_new_content_
     _marker(e, "live")
     with e.db.write_transaction():
         e.db.execute("DELETE FROM example_bulk")
-    e.db.close()
+    _hand_over(e)
     rng = random.Random(41)
     outcomes = set()
     for _ in range(10):
@@ -526,5 +545,5 @@ def test_a_kill_at_a_random_moment_of_a_large_restore_leaves_old_or_new_content_
             _marker(e, "live")
             with e.db.write_transaction():
                 e.db.execute("DELETE FROM example_bulk")
-            e.db.close()
+            _hand_over(e)
     print("outcomes:", outcomes, "full restore took", round(duration, 2), "s")

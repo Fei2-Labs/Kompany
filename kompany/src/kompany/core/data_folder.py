@@ -173,6 +173,18 @@ class DataFolder:
                     time.sleep(0.05)
             self._lock_fd = fd
 
+    def release(self) -> None:
+        """Give the shared lock back before the process ends.
+
+        Kompany itself never does this (the lock is held until the process
+        ends); it exists for tests that hand a folder to a child process.
+        """
+        with self._state:
+            if self._lock_fd is not None:
+                os.close(self._lock_fd)
+            self._lock_fd = None
+            self._held = False
+
     def _note_problem(self, text: str) -> None:
         self.lock_problem = (
             f"{text}: other programs that use this data folder are not seen through the lock file; "
