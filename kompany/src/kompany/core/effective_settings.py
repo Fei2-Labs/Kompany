@@ -65,6 +65,11 @@ def load_effective_settings(config_path: str | None = None) -> Any:
     from kompany.config.settings import KompanySettings
 
     settings = KompanySettings.load(config_path)
+    # Hold the data folder for the life of this process before reading the
+    # vault: a restore elsewhere is refused meanwhile, or waited for here.
+    from kompany.core.data_folder import data_folder
+
+    data_folder(settings.data_dir).hold()
     env_token = getattr(settings, "web_dashboard_token", "") or ""
     file_token = getattr(settings, "_file_dashboard_token", "") or ""
     vault_token = None if env_token else _vault_token(settings)

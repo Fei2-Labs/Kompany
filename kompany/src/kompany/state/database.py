@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import os
 import threading
-import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -12,7 +12,7 @@ from typing import Any, Iterator
 from .database_parts.schema import _SCHEMA, _RUN_ID_TABLES
 from .database_parts.migrations import run_migrations
 
-__all__ = ["Database", "_SCHEMA", "_RUN_ID_TABLES"]
+__all__ = ["Database", "ForkedDatabaseError", "_SCHEMA", "_RUN_ID_TABLES"]
 
 
 class Result:
@@ -59,17 +59,20 @@ class Database:
         """Open ``<data_dir>/<filename>``.
 
         ``shared`` (the default, for the folder's live database) registers
-        this object with the folder's state (``core/data_folder.py``): it
-        waits while a restore runs in another thread of this process, holds
-        the folder's shared lock against other programs' restores while its
-        connection is open, and is held still by a restore. ``shared=False``
-        is for private files such as a restore's temporary copy.
+        this object with the folder's state (``core/data_folder.py``): the
+        process holds the folder's shared lock from now until it ends, the
+        object waits while a restore runs in another thread of this process,
+        and a restore holds it still. ``shared=False`` is for private files
+        such as a restore's temporary copy. Not usable in a child made by
+        ``fork()`` (:class:`ForkedDatabaseError`).
         """
         data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = data_dir / filename
         self._conn: sqlite3.Connection | None = None
         self._folder = None
-        self._attached = [False]
+        # A connection must not be used in a child made by fork(): SQLite
+        # locks belong to the process that opened it.
+        self._pid = os.getpid()
         # check_same_thread=False lets FastAPI's threadpool reach the
         # connection, but sqlite3.Connection is NOT internally
         # thread-safe — concurrent execute/commit from two worker
@@ -86,15 +89,20 @@ class Database:
             from kompany.core.data_folder import data_folder
 
             folder = data_folder(data_dir)
+            folder.hold()
             folder.wait_for_restore()
             folder.register(self)
             self._folder = folder
-            weakref.finalize(self, _detach, folder, self._attached)
         self._init_schema()
         self._migrate()
 
     @property
     def conn(self) -> sqlite3.Connection:
+        if self._pid != os.getpid():
+            raise ForkedDatabaseError(
+                "this Database was opened in another process before a fork; open the engine "
+                "(or the Database) again in this process"
+            )
         if self._conn is None:
             # check_same_thread=False: FastAPI runs sync endpoints AND
             # BackgroundTasks in a worker threadpool, so the connection
@@ -107,9 +115,6 @@ class Database:
             # busy_timeout lets concurrent writes wait instead of
             # immediately erroring with "database is locked"; WAL keeps
             # reads non-blocking against a writer.
-            if self._folder is not None and not self._attached[0]:
-                self._folder.attach()
-                self._attached[0] = True
             self._conn = sqlite3.connect(
                 str(self.db_path), check_same_thread=False
             )
@@ -193,15 +198,14 @@ class Database:
 
     def close(self) -> None:
         with self._lock:
-            if self._conn:
-                self._conn.close()
-                self._conn = None
-            if self._folder is not None:
-                _detach(self._folder, self._attached)
+            self._close_connection()
+
+    def _close_connection(self) -> None:
+        """Close the connection; the next use opens a fresh one. Call with ``_lock`` held."""
+        if self._conn:
+            self._conn.close()
+            self._conn = None
 
 
-def _detach(folder, attached: list) -> None:
-    """Give back the folder's shared lock once per opened connection."""
-    if attached[0]:
-        attached[0] = False
-        folder.detach()
+class ForkedDatabaseError(RuntimeError):
+    """A Database made before a fork() was used in the child process."""

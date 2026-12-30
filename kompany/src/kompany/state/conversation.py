@@ -293,7 +293,7 @@ class ConversationStore:
 
         handoff_id = uuid4().hex[:12]
         next_epoch = existing.session_epoch + 1
-        with self.db.conn:
+        with self.db.write_transaction():
             self.db.execute(
                 """INSERT INTO channel_handoffs
                    (id, session_id, from_agent_id, to_agent_id, reason,
@@ -351,7 +351,7 @@ class ConversationStore:
                 f"handoff {handoff_id!r} is not active for session {session_id!r}"
             )
 
-        with self.db.conn:
+        with self.db.write_transaction():
             self.db.execute(
                 """UPDATE channel_handoffs
                    SET status = 'failed'

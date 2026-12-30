@@ -156,8 +156,8 @@ def merge_company(
     try:
         other_path = prepare_source(source, passphrase, workdir)
         report = MergeReport(source=str(source), company="", dry_run=dry_run)
-        conn = local_db.conn
         with local_db.locked():
+            conn = local_db.conn  # taken under the lock: a restore may have closed the last one
             conn.execute("ATTACH DATABASE ? AS other", (str(other_path),))
             try:
                 _preflight(conn, report, force)
