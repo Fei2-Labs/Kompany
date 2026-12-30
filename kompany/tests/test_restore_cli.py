@@ -259,9 +259,11 @@ def test_a_lost_lock_before_the_copy_stops_keeps_the_mark_and_the_next_start_cle
 def test_a_lost_lock_after_the_copy_keeps_the_mark_and_the_next_start_checks_the_restored_data(folder):
     data, backup = folder
     answer = _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
-    assert not answer["ok"] and answer["error"] == "RestoreUnverified", answer
+    # The copy was committed: the answer is "restored", with the failed step, and the mark stays.
+    assert answer["ok"] and answer["result"]["restored"] is True, answer
+    assert "the database lock may have been lost" in answer["result"]["after_restore_error"]
     assert (data / ".kompany-restore-pending.json").exists()
-    assert _marker(data) == "in-backup"  # the copy was committed
+    assert _marker(data) == "in-backup"
     started = _start_engine()
     assert started.returncode == 0, started.stderr
     assert not (data / ".kompany-restore-pending.json").exists()
@@ -272,15 +274,18 @@ def test_a_mark_that_does_not_pass_stops_the_start_and_names_the_command(folder)
     _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
     mark_path = data / ".kompany-restore-pending.json"
     mark = json.loads(mark_path.read_text())
-    mark["table_counts"]["company_config"] += 1  # does not match the data any more
+    auto = mark["attempts"][0]["auto_backup_id"]
+    mark["attempts"][0]["table_counts"]["company_config"] += 1  # does not match the data any more
     mark_path.write_text(json.dumps(mark))
     started = _start_engine()
     assert started.returncode != 0
-    assert f"kompany restore {mark['auto_backup_id']} --after-failed-restore" in started.stderr
+    assert f"kompany restore {auto} --after-failed-restore" in started.stderr
+    assert "not checked" in started.stderr and "damage" in started.stderr  # "this is not damage"
     assert mark_path.exists()
-    # The command named there writes the automatic backup back and clears the mark.
-    again = _run({"data": str(data), "backup": mark["auto_backup_id"], "after": True})
+    # The command named there keeps the database as it is now, then writes the automatic backup back.
+    again = _run({"data": str(data), "backup": auto, "after": True})
     assert again["ok"], again
+    assert again["result"]["safety_backup_id"]
     assert not mark_path.exists()
     assert _marker(data) == "live"
 
@@ -289,7 +294,7 @@ def test_after_failed_restore_refuses_another_backup_than_the_one_in_the_mark(fo
     data, backup = folder
     _run({"data": str(data), "backup": backup["id"], "lose_at": 2})
     answer = _run({"data": str(data), "backup": backup["id"], "after": True})
-    assert not answer["ok"] and "not the automatic backup named in the mark" in answer["text"]
+    assert not answer["ok"] and "not the backup named in the mark" in answer["text"]
 
 
 def test_opening_a_database_file_while_the_lock_is_held_is_stopped(folder):

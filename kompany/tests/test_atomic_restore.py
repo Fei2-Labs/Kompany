@@ -125,8 +125,8 @@ def _break(monkeypatch, engine, step):
                 monkeypatch.setattr(database.Database, "_migrate", original)
 
         monkeypatch.setattr(backup_module.BackupManager, "prepare_restore", prepare)
-    elif step == "write_copy":
-        monkeypatch.setattr(type(engine), "_write_into_restore_copy", boom)
+    elif step == "write_copy":  # a step after the automatic backup, before the copy
+        monkeypatch.setattr("kompany.core.restore_cli._protected_differences", boom)
     elif step == "swap":
         monkeypatch.setattr("kompany.core.restore_cli._swap", boom)
 
@@ -147,10 +147,13 @@ def test_a_failure_before_the_automatic_backup_changes_nothing_at_all(engine, st
     before, events_before = _dump(), _audit_events()
     backups_before = sorted(b["id"] for b in engine.list_backups())
 
+    from kompany.core.restore_cli import RestoreRefused
+
     # A local patch: undoing the fixtures' patches would change the data folder.
     with pytest.MonkeyPatch.context() as local:
         _break(local, engine, step)
-        with pytest.raises(OSError, match="injected failure"):
+        # A failed automatic backup is a plain refusal (not damage); the others pass the error on.
+        with pytest.raises((OSError, RestoreRefused), match="injected failure"):
             engine.restore_backup(backup["id"], actor=Actor(CLI))
 
     assert _dump() == before
@@ -192,14 +195,17 @@ def test_an_outside_writer_makes_the_restore_refuse_plainly(engine):
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
-    holder = sqlite3.connect(str(_data_dir() / "kompany.db"), isolation_level=None)
-    holder.execute("BEGIN IMMEDIATE")  # an outside writer in this process, not a Kompany Database
+    holder = subprocess.Popen([sys.executable, "-c", textwrap.dedent('''
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("BEGIN IMMEDIATE")
+        print("holding", flush=True); sys.stdin.readline(); c.execute("ROLLBACK")
+    '''), str(_data_dir() / "kompany.db")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == "holding"  # an outside writer, not Kompany
     try:
         with pytest.raises(FolderInUse, match="database is locked"):
             engine.restore_backup(backup["id"], actor=Actor(CLI))
     finally:
-        holder.execute("ROLLBACK")
-        holder.close()
+        holder.communicate("done\n", timeout=60)
     assert _read_marker() == "live"
     assert _copies() == []
 

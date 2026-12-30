@@ -356,6 +356,8 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
             finally:
                 hold.release()
             result["sqlite_copies"] = copies
+            if folder.lock_problem:
+                result["folder_lock"] = folder.lock_problem
             return result
 
 
@@ -716,6 +718,8 @@ def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
     engine._restore_generation = folder.restores
     engine._token_seen_cached = False
     result["sqlite_copies"] = copies
+    if folder.lock_problem:
+        result["folder_lock"] = folder.lock_problem
     from kompany.core.engine_parts.ops import RESTORE_RESTART_NOTE
 
     result.update({"restart_required": True, "note": RESTORE_RESTART_NOTE})

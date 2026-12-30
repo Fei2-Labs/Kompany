@@ -94,6 +94,17 @@ def _pause_swap(engine, monkeypatch):
     return entered, release
 
 
+def _outside_writer_holding_the_lock():
+    """Another program (not Kompany) in the middle of a write transaction."""
+    child = subprocess.Popen([sys.executable, "-c", textwrap.dedent('''
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute("BEGIN IMMEDIATE")
+        print("holding", flush=True); sys.stdin.readline(); c.execute("ROLLBACK")
+    '''), str(_db())], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert child.stdout.readline().strip() == "holding"
+    return child
+
+
 def _hand_over(engine) -> None:
     engine.db.close()
     release = getattr(engine._data_folder(), "release", None)
@@ -366,7 +377,8 @@ def test_a_failure_after_the_swap_is_reported_as_restored_with_the_failed_step(e
     def broken(*_a, **_k):
         raise OSError("example failure after the swap")
 
-    monkeypatch.setattr(type(engine), "_rebind_after_restore", broken)
+    # The step right after the committed copy (checkpoint and checks).
+    monkeypatch.setattr("kompany.core.restore_cli._after_the_copy", broken)
     result = engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert result["restored"] is True
     assert result["after_restore_error"].startswith("restored; restart Kompany; this step after the restore failed")
@@ -483,14 +495,12 @@ def test_a_locked_database_is_a_plain_refusal_not_a_crash(engine):
     from kompany.state.exclusive_check import FolderInUse
 
     backup = engine.create_backup(label="example")
-    holder = sqlite3.connect(str(_db()), isolation_level=None)
-    holder.execute("BEGIN IMMEDIATE")
+    holder = _outside_writer_holding_the_lock()
     try:
         with pytest.raises(FolderInUse, match="database is locked"):
             engine.restore_backup(backup["id"], actor=Actor(CLI))
     finally:
-        holder.execute("ROLLBACK")
-        holder.close()
+        holder.communicate("done\n", timeout=60)
 
 
 def test_the_api_maps_a_busy_folder_to_409():
@@ -513,11 +523,12 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
     from kompany.core import restore_cli as _rc
     real = _rc._swap
 
-    def swap(prepared, live, *args, **kwargs):
-        modes.append(stat.S_IMODE(os.stat(prepared.path).st_mode))
-        assert prepared.path.parent.name == ".kompany-restore"
-        assert stat.S_IMODE(os.stat(prepared.path.parent).st_mode) == 0o700
-        return real(prepared, live, *args, **kwargs)
+    def swap(copy_conn, live):
+        path = Path(copy_conn.execute("PRAGMA database_list").fetchone()[2])
+        modes.append(stat.S_IMODE(os.stat(path).st_mode))
+        assert path.parent.name == ".kompany-restore"
+        assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
+        return real(copy_conn, live)
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     engine.restore_backup(backup["id"], actor=Actor(CLI))
