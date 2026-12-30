@@ -90,7 +90,7 @@ def _child_env() -> dict:
 
 
 def _copies() -> list[str]:
-    return sorted(p.name for p in _data_dir().glob(backup_module.RESTORE_COPY_PREFIX + "*"))
+    return sorted(p.name for p in (_data_dir() / ".kompany-restore").glob(backup_module.RESTORE_COPY_PREFIX + "*"))
 
 
 # --- a failure at every step leaves the live content as it was ---------------
@@ -272,7 +272,8 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
 
 
 def test_leftover_copies_of_a_cut_off_restore_are_removed_by_the_next_restore(engine):
-    stale = _data_dir() / (backup_module.RESTORE_COPY_PREFIX + "1-stale")
+    (_data_dir() / ".kompany-restore").mkdir(mode=0o700, exist_ok=True)
+    stale = _data_dir() / ".kompany-restore" / (backup_module.RESTORE_COPY_PREFIX + "1-stale")
     stale.write_bytes(b"left over")
     backup = engine.create_backup(label="example")
     engine.restore_backup(backup["id"], actor=Actor(CLI))

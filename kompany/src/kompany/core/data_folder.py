@@ -197,7 +197,9 @@ class DataFolder:
     def _remove_leftover_copies(self) -> None:
         if self.lock_path is None:
             return
-        for leftover in self.lock_path.parent.glob(RESTORE_COPY_PREFIX + "*"):
+        folder = self.lock_path.parent
+        for leftover in list((folder / ".kompany-restore").glob(RESTORE_COPY_PREFIX + "*")) + list(
+                folder.glob(RESTORE_COPY_PREFIX + "*")):
             try:
                 leftover.unlink()
                 log.warning("Removed %s, left over from a restore that was cut off", leftover.name)

@@ -511,6 +511,8 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
 
     def swap(prepared, live, *args, **kwargs):
         modes.append(stat.S_IMODE(os.stat(prepared.path).st_mode))
+        assert prepared.path.parent.name == ".kompany-restore"
+        assert stat.S_IMODE(os.stat(prepared.path.parent).st_mode) == 0o700
         return real(prepared, live, *args, **kwargs)
 
     monkeypatch.setattr(engine.backups, "swap_in", swap)
@@ -519,7 +521,8 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
 
 
 def test_leftover_copies_are_removed_at_the_next_start(engine):
-    leftover = _data_dir() / "kompany.db.restore-1-leftover"
+    (_data_dir() / ".kompany-restore").mkdir(mode=0o700, exist_ok=True)
+    leftover = _data_dir() / ".kompany-restore" / "kompany.db.restore-1-leftover"
     leftover.write_bytes(b"left over")
     _hand_over(engine)
     out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],

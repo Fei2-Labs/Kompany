@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 RESTORE_COPY_PREFIX = "kompany.db.restore-"
+#: Folder in the data folder for a restore's temporary copies (0700, files 0600).
+RESTORE_DIRNAME = ".kompany-restore"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -165,16 +167,19 @@ class BackupManager:
                 f"backup {source.name} has a write-ahead log next to it, so the file alone is not the "
                 "snapshot that was recorded; refusing to restore it. Nothing was changed"
             )
-        for stale in self.data_dir.glob(RESTORE_COPY_PREFIX + "*"):
+        work = self.data_dir / RESTORE_DIRNAME
+        work.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(work, 0o700)
+        for stale in list(work.glob(RESTORE_COPY_PREFIX + "*")) + list(self.data_dir.glob(RESTORE_COPY_PREFIX + "*")):
             with contextlib.suppress(OSError):
                 stale.unlink()
         name = f"{RESTORE_COPY_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:12]}"
-        copy = self.data_dir / name
+        copy = work / name
         prepared = PreparedRestore(copy)
         try:
             _copy_synced(source, copy)
             prepared.verified = verify_backup(copy, meta.get("sha256"))
-            prepared.db = Database(self.data_dir, filename=name, shared=False)
+            prepared.db = Database(work, filename=name, shared=False)
         except BaseException:
             prepared.discard()
             raise

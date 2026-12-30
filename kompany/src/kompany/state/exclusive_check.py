@@ -163,9 +163,16 @@ def _macos(paths: list[Path]) -> ProcessReport:
     except (OSError, subprocess.TimeoutExpired) as exc:
         report.error = f"lsof: {type(exc).__name__}"
         return report
-    if out.returncode not in (0, 1) or (out.returncode == 1 and out.stderr.strip()):
-        report.error = f"lsof exit {out.returncode}"
+    # lsof exits 1 also when it found nothing. Notes about permissions mean
+    # "partly hidden"; any other complaint means the list cannot be trusted.
+    notes = [line for line in out.stderr.splitlines() if line.strip()]
+    permission = [n for n in notes if "permission denied" in n.lower() or "can't stat" in n.lower()
+                  and "permission" in n.lower()]
+    other = [n for n in notes if n not in permission]
+    if out.returncode not in (0, 1) or other:
+        report.error = f"lsof exit {out.returncode}" + (f": {other[0][:120]}" if other else "")
         return report
+    report.unreadable = len(permission)
     me, pid, found = os.getpid(), None, {}
     for line in out.stdout.splitlines():
         if line.startswith("p"):
