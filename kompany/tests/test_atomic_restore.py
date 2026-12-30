@@ -391,15 +391,18 @@ def test_a_restore_is_refused_while_another_program_has_the_folder_open(engine):
 
 
 OPENER = textwrap.dedent('''
-    import json, time
-    started = time.monotonic()
+    import json, os, sys
+    released = sys.argv[1]
+    print("starting", flush=True)
     from kompany.core.engine import KompanyEngine
     e = KompanyEngine()
+    opened_after_release = os.path.exists(released)
     row = e.db.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
     e.db.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_other', 'x', "
                  "datetime('now')) ON CONFLICT(key) DO NOTHING")
     e.db.commit()
-    print(json.dumps({"marker": row["value"] if row else None}), flush=True)
+    print(json.dumps({"marker": row["value"] if row else None,
+                      "opened_after_release": opened_after_release}), flush=True)
 ''')
 
 
@@ -410,16 +413,18 @@ def test_a_program_that_opens_the_folder_during_a_restore_waits_and_sees_the_res
     entered, release = _pause_swap(engine, monkeypatch)
     t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
     assert entered.wait(30)
-    opener = subprocess.Popen([sys.executable, "-c", OPENER], env=_child_env(), stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True)
-    time.sleep(3)
-    assert opener.poll() is None, "the other program must wait while the restore runs"
+    released = _data_dir().parent / "released"
+    opener = subprocess.Popen([sys.executable, "-c", OPENER, str(released)], env=_child_env(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert opener.stdout.readline().strip() == "starting"
+    released.touch()  # written just before the restore is let go
     release.set()
     t_restore.join(60)
     out, err = opener.communicate(timeout=120)
     assert opener.returncode == 0, err
     assert restored and restored[0][0] == "ok", restored
-    assert json.loads(out.strip().splitlines()[-1]) == {"marker": "in-the-backup"}
+    answer = json.loads(out.strip().splitlines()[-1])
+    assert answer == {"marker": "in-the-backup", "opened_after_release": True}, answer
     row = engine.db.execute("SELECT value FROM company_config WHERE key = 'example_other'").fetchone()
     assert row["value"] == "x"  # its write landed after the restore
 

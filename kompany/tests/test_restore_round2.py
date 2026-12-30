@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import types
 import time
 from pathlib import Path
 
@@ -123,13 +124,22 @@ def _half_way_writer(engine, release_second: threading.Event, first_done: thread
         engine.db.execute("INSERT INTO example_pair (part) VALUES ('second')")
 
 
-def test_a_restore_waits_for_a_write_half_way_and_never_splits_it(engine):
+def test_a_restore_waits_for_a_write_half_way_and_never_splits_it(engine, monkeypatch):
+    from kompany.core import data_folder
+
     backup = engine.create_backup(label="before-the-pair")
-    first_done, release_second = threading.Event(), threading.Event()
+    first_done, release_second, waiting = threading.Event(), threading.Event(), threading.Event()
+    real_time = data_folder.time
+
+    def sleep(seconds):  # the restore's wait for writes half way
+        waiting.set()
+        real_time.sleep(seconds)
+
+    monkeypatch.setattr(data_folder, "time", types.SimpleNamespace(monotonic=real_time.monotonic, sleep=sleep))
     t_write, written = _thread(lambda: _half_way_writer(engine, release_second, first_done))
     assert first_done.wait(30)
     t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
-    time.sleep(1.0)
+    assert waiting.wait(30)  # the restore is waiting for the writer
     release_second.set()  # the writer finishes while the restore waits for it
     t_write.join(60)
     t_restore.join(90)
@@ -200,6 +210,7 @@ RAW_WRITER = textwrap.dedent('''
     import sqlite3, sys
     print("started", flush=True)
     sys.stdin.readline()
+    print("trying", flush=True)
     try:
         c = sqlite3.connect(sys.argv[1], timeout=float(sys.argv[2]))
         c.execute("INSERT INTO company_config (key, value, updated_at) "
@@ -225,10 +236,15 @@ def test_a_program_without_the_lock_file_writing_during_a_restore_never_loses_a_
     assert entered.wait(60)
     child.stdin.write("go\n")
     child.stdin.flush()
-    time.sleep(min(wait, 1.5) + 0.5)
+    assert child.stdout.readline().strip() == "trying"
+    if wait < 1:
+        first = child.stdout.readline()  # the program gave up while the restore held the database
+        assert first.startswith("error:"), first
     release.set()
     t_restore.join(90)
     out, err = child.communicate(timeout=120)
+    if wait < 1:
+        out = "error: gave up"
     assert restored and restored[0][0] == "ok", restored
     landed = _read("SELECT value FROM company_config WHERE key = 'example_outside_write'")
     if out.strip() == "committed":
