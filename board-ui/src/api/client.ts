@@ -722,15 +722,6 @@ export function deleteCredential(name: string): Promise<{ ok?: boolean }> {
   return deleteJson<{ ok?: boolean }>(`/credentials/${encodeURIComponent(name)}`);
 }
 
-/** `POST /credentials/rotate-key` — re-encrypts every entry with a new Fernet key. */
-export function rotateCredentialKey(
-  newVaultKey: string,
-): Promise<{ rotated?: number }> {
-  return postJson<{ rotated?: number }>('/credentials/rotate-key', {
-    new_vault_key: newVaultKey,
-  });
-}
-
 // ---- Workspaces (one isolated data dir per brand) --------------------------
 
 export interface WorkspaceEntry {

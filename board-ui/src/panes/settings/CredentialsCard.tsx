@@ -1,13 +1,12 @@
 // Credentials vault card — raw vault entries (values stay encrypted, never
 // shown). Update writes a new value; delete removes the entry (the
-// integration using it shows as not connected). Rotate re-encrypts every
-// stored credential with a new Fernet key.
+// integration using it shows as not connected). The vault key is rotated
+// on the command line only; this card shows the command (ROTATION_NOTE).
 
 import { useCallback, useState } from 'react';
 import {
   deleteCredential,
   getCredentials,
-  rotateCredentialKey,
   setCredential,
   type CredentialEntry,
 } from '../../api/client';
@@ -108,49 +107,13 @@ function CredentialRow({
   );
 }
 
+/** The vault key is rotated only on the command line (kompany vault rotate-key); same text as the server's. */
+export const ROTATION_NOTE =
+  'The vault key is rotated only on the command line, with every Kompany program stopped: ' +
+  'kompany vault rotate-key (after a leak: kompany vault rotate-key --compromised).';
+
 export function CredentialsCard() {
   const creds = useAsync<CredentialEntry[]>(credentialsLoader);
-  const [newKey, setNewKey] = useState('');
-  const [confirmRotate, setConfirmRotate] = useState(false);
-  const [rotating, setRotating] = useState(false);
-  const [rotateResult, setRotateResult] = useState<{ ok: boolean; detail: string } | null>(
-    null,
-  );
-
-  const onRotate = useCallback(async () => {
-    const trimmed = newKey.trim();
-    if (!trimmed) {
-      setRotateResult({ ok: false, detail: 'new vault key required' });
-      return;
-    }
-    if (!confirmRotate) {
-      setConfirmRotate(true);
-      setRotateResult({
-        ok: true,
-        detail: 'click again to confirm key rotation — update KOMPANY_VAULT_KEY afterwards',
-      });
-      return;
-    }
-    setRotating(true);
-    setRotateResult(null);
-    try {
-      const d = await rotateCredentialKey(trimmed);
-      setRotateResult({
-        ok: true,
-        detail: `key rotated (${d.rotated ?? '?'} entries) — set KOMPANY_VAULT_KEY to the new key`,
-      });
-      setNewKey('');
-    } catch (err) {
-      setRotateResult({
-        ok: false,
-        detail: err instanceof Error ? err.message : 'rotation failed',
-      });
-    } finally {
-      setRotating(false);
-      setConfirmRotate(false);
-    }
-  }, [newKey, confirmRotate]);
-
   return (
     <section className="settings__card">
       <header className="settings__card-head">
@@ -176,40 +139,9 @@ export function CredentialsCard() {
         </div>
       )}
 
-      <p className="settings__meta">
-        Rotate vault key — re-encrypts every stored credential with a new
-        key. Save the new key: it replaces KOMPANY_VAULT_KEY.
+      <p className="settings__meta" data-testid="rotation-note">
+        {ROTATION_NOTE}
       </p>
-      <label className="settings__field">
-        <span className="settings__label">New vault key</span>
-        <input
-          className="settings__input"
-          type="password"
-          value={newKey}
-          onChange={(e) => setNewKey(e.target.value)}
-          autoComplete="off"
-        />
-      </label>
-      <div className="settings__actions">
-        <button className="btn btn--ghost btn--sm" onClick={onRotate} disabled={rotating}>
-          {rotating
-            ? 'Rotating…'
-            : confirmRotate
-              ? 'Confirm — re-encrypts the whole vault'
-              : 'Rotate key'}
-        </button>
-        {rotateResult && (
-          <span
-            className={
-              'settings__result ' +
-              (rotateResult.ok ? 'settings__result--ok' : 'settings__result--err')
-            }
-          >
-            {rotateResult.ok ? '✓ ' : '✗ '}
-            {rotateResult.detail}
-          </span>
-        )}
-      </div>
     </section>
   );
 }

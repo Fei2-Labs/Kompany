@@ -19,11 +19,30 @@ WEB_ROTATION_NOTE = (
 )
 
 
-def refuse_rotation(engine, actor, entrance: str) -> None:
-    """Write the audit row and raise ``VaultKeyRotationRefused`` with the command; never returns."""
-    raise NotImplementedError
+def _record(engine, actor) -> None:
+    from kompany.core.approval_identity import require_actor
+
+    actor = require_actor(actor)
+    engine.audit.record(
+        "approval.refused",
+        f"Refused vault key rotation from {actor.entrance}",
+        detail={"action": "vault_key.rotate", **actor.record(), "reason": ROTATION_COMMAND_TEXT},
+    )
+
+
+def refuse_rotation(engine, actor, entrance: str = "") -> None:
+    """Write the audit row and raise ``VaultKeyRotationRefused`` with the command; never returns.
+
+    No approval is asked for first: no entrance may rotate, so "approve it"
+    would send the person the wrong way. The key that was sent is not read.
+    """
+    from kompany.core.approval_identity import VaultKeyRotationRefused
+
+    _record(engine, actor)
+    raise VaultKeyRotationRefused(ROTATION_COMMAND_TEXT)
 
 
 def mcp_rotation_answer(engine, actor) -> dict:
     """The MCP tool's answer: ``{"error": ...}`` with the command (audited), no approval hint."""
-    raise NotImplementedError
+    _record(engine, actor)
+    return {"error": f"refused: {ROTATION_COMMAND_TEXT}", "status": 403}
