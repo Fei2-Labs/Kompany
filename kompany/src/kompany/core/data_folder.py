@@ -20,25 +20,37 @@ inode number), the resolved path is used instead. A folder that is deleted
 and made again gets a new inode and so a new state; engines opened before
 keep the state they opened with.
 
-Between programs: every process that has a connection to the folder's
-database open holds a shared ``flock`` on ``<data_dir>/.kompany.lock``
-(:meth:`DataFolder.attach`). A restore turns its own lock into an exclusive
-one and is refused when another program holds the folder; a program that
-opens the database while a restore runs waits until it has finished. Where
-``flock`` does not exist (Windows) or does not work (some network file
-systems), other programs are not seen: stop them before a restore.
+Between programs: every process that uses the folder holds a shared
+``flock`` on ``<data_dir>/.kompany.lock`` from the first time it touches the
+folder (opening its database, ``load_effective_settings``,
+``kompany-mcp-http``) until the process ends (:meth:`DataFolder.hold`). A
+restore turns its own lock into an exclusive one and is refused, with the
+names of the programs found, when another process holds the folder. A
+program that starts while a restore runs waits up to :data:`HOLD_WAIT`
+seconds and then reads everything anew, or stops with a plain error. The
+first process to hold the folder removes leftover restore copies while it
+holds it alone. Where ``flock`` does not exist (Windows) or the lock file
+cannot be opened, :attr:`DataFolder.lock_problem` says so: once in the log,
+in doctor and in every restore answer. Programs that do not know this lock
+file (an older Kompany, the ``sqlite3`` shell) are found by
+``state/exclusive_check.py`` instead.
 
 Within the process, every :class:`~kompany.state.database.Database` of the
-folder registers here. A restore holds the lock of each of them while it
-runs, so ordinary writes and reads through any engine object wait and land
-after it; a ``Database`` opened meanwhile in another thread waits too.
+folder registers here. :meth:`DataFolder.quiet` waits until none of them
+has an open transaction, without holding their locks while it waits, then
+holds every one of them and closes their connections, so the restore can
+take SQLite's exclusive lock. Reads and writes through any engine object
+wait and land after the restore, on a fresh connection; a write is never
+cut in two. A ``Database`` opened meanwhile in another thread waits too.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import threading
+import time
 import weakref
 from pathlib import Path
 from typing import Iterator
@@ -48,28 +60,39 @@ try:
 except ImportError:  # pragma: no cover — Windows: no lock between programs
     fcntl = None  # type: ignore[assignment]
 
+from kompany.state.exclusive_check import FolderInUse, processes_using
+
+log = logging.getLogger(__name__)
+
 LOCK_FILENAME = ".kompany.lock"
+RESTORE_COPY_PREFIX = "kompany.db.restore-"
+#: Seconds a starting program waits while another program holds the folder alone.
+HOLD_WAIT = 60.0
 
 OTHER_PROGRAM_TEXT = (
-    "another program uses this data folder (the engine, the desktop app, a kompany command "
-    "or an MCP server); stop it and retry. Nothing was changed"
+    "another program uses this data folder (for example the engine, the desktop app, the remote "
+    "MCP service kompany-mcp-http, a kompany command, an MCP server or an older Kompany); stop it "
+    "and retry. Nothing was changed"
 )
 BUSY_TEXT = (
-    "the database is busy with another write in this process; nothing was changed. Retry in a moment"
+    "the database is busy with another write; nothing was changed. Retry in a moment"
 )
-
-
-class FolderInUse(RuntimeError):
-    """Another program has the data folder's database open."""
+HELD_ELSEWHERE_TEXT = (
+    "another program holds this data folder alone (a restore runs there); it did not finish "
+    "within {seconds:.0f} seconds. Try again when it has finished"
+)
 
 
 class FolderBusy(RuntimeError):
-    """A write in this process did not finish in time."""
+    """A write did not finish in time, or the database stayed locked."""
+
+
+__all__ = ["DataFolder", "FolderBusy", "FolderInUse", "data_folder", "folder_key"]
 
 
 class DataFolder:
     __slots__ = ("lock", "restores", "restoring_thread", "databases", "_state", "_restore_done",
-                 "_lock_fd", "_connections", "lock_path", "__weakref__")
+                 "_lock_fd", "lock_path", "lock_problem", "_held", "__weakref__")
 
     def __init__(self, lock_path: Path | None = None) -> None:
         self.lock = threading.RLock()
@@ -79,8 +102,9 @@ class DataFolder:
         self._state = threading.Lock()
         self._restore_done = threading.Condition(threading.Lock())
         self._lock_fd: int | None = None
-        self._connections = 0
         self.lock_path = lock_path
+        self.lock_problem: str | None = None
+        self._held = False
 
     def restore_running_here(self) -> bool:
         """True when the calling thread is the one running a restore of this folder."""
@@ -106,57 +130,92 @@ class DataFolder:
 
     # -- other programs -------------------------------------------------------
 
-    def attach(self) -> None:
-        """A connection to the folder's database opens: hold the shared lock.
+    def hold(self, wait: float | None = None) -> None:
+        """Hold the folder's shared lock until this process ends (idempotent).
 
-        Waits while another program restores the folder.
+        The first holder of all removes leftover restore copies while it holds
+        the folder alone. Waits up to ``wait`` seconds (:data:`HOLD_WAIT`)
+        while another program holds it alone, then raises :class:`FolderBusy`.
         """
         with self._state:
-            if self._connections == 0 and fcntl is not None and self.lock_path is not None:
+            if self._held:
+                return
+            self._held = True
+            if fcntl is None or self.lock_path is None:
+                self._note_problem("this system has no file locks (flock)")
+                return
+            try:
+                self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+            except OSError as exc:
+                self._note_problem(f"the lock file {self.lock_path} cannot be opened ({exc.strerror})")
+                return
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                pass
+            else:
+                self._remove_leftover_copies()
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                self._lock_fd = fd
+                return
+            limit = HOLD_WAIT if wait is None else wait
+            deadline = time.monotonic() + limit
+            while True:
                 try:
-                    fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
                 except OSError:
-                    fd = None
-                if fd is not None:
-                    fcntl.flock(fd, fcntl.LOCK_SH)
-                    self._lock_fd = fd
-            self._connections += 1
+                    if time.monotonic() >= deadline:
+                        os.close(fd)
+                        self._held = False
+                        raise FolderBusy(HELD_ELSEWHERE_TEXT.format(seconds=limit)) from None
+                    time.sleep(0.05)
+            self._lock_fd = fd
 
-    def detach(self) -> None:
-        with self._state:
-            self._connections = max(0, self._connections - 1)
-            if self._connections == 0 and self._lock_fd is not None:
-                os.close(self._lock_fd)
-                self._lock_fd = None
+    def _note_problem(self, text: str) -> None:
+        self.lock_problem = (
+            f"{text}: other programs that use this data folder are not seen through the lock file; "
+            "stop them yourself before a restore"
+        )
+        log.warning("Data folder lock not available: %s", self.lock_problem)
+
+    def _remove_leftover_copies(self) -> None:
+        if self.lock_path is None:
+            return
+        for leftover in self.lock_path.parent.glob(RESTORE_COPY_PREFIX + "*"):
+            try:
+                leftover.unlink()
+                log.warning("Removed %s, left over from a restore that was cut off", leftover.name)
+            except OSError:
+                pass
 
     @contextlib.contextmanager
     def exclusive(self) -> Iterator[None]:
-        """Hold the folder against other programs; refuse when one has it open."""
-        if fcntl is None or self.lock_path is None:
+        """Hold the folder against other programs; refuse when one holds it.
+
+        Without a usable lock (:attr:`lock_problem`) the block runs; the
+        restore says so in its answer.
+        """
+        self.hold()
+        if self._lock_fd is None:
             yield
             return
         with self._state:
             fd = self._lock_fd
-            own = fd is None
-            if own:
-                fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 # The conversion may have dropped the shared lock: take it back.
-                if own:
-                    os.close(fd)
-                else:
-                    fcntl.flock(fd, fcntl.LOCK_SH)
-                raise FolderInUse(OTHER_PROGRAM_TEXT) from None
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                report = processes_using([self.lock_path])
+                detail = report.describe() or "the program could not be named"
+                raise FolderInUse(f"{OTHER_PROGRAM_TEXT} ({detail})", report.names()) from None
         try:
             yield
         finally:
             with self._state:
-                if own:
-                    os.close(fd)
-                else:
-                    fcntl.flock(fd, fcntl.LOCK_SH)
+                fcntl.flock(fd, fcntl.LOCK_SH)
 
     # -- other connections in this process --------------------------------------
 
@@ -165,31 +224,46 @@ class DataFolder:
             self.databases.add(database)
 
     @contextlib.contextmanager
-    def quiet(self, own, timeout: float = 30.0) -> Iterator[None]:
-        """Hold the lock of every registered database of the folder.
+    def quiet(self, timeout: float = 30.0) -> Iterator[None]:
+        """Hold every registered database of the folder, with no transaction open.
 
-        ``own`` is the restoring engine's database; an open transaction there
-        is committed first (it is this process's own earlier work). Another
-        database with an open transaction is a write half way: refused.
+        While any of them has an open transaction (another thread is half way
+        through a write), nothing is held: release, wait, try again, for at
+        most ``timeout`` seconds, then :class:`FolderBusy`. A transaction is
+        never committed or cut here. Once all are held, their connections are
+        closed (they reopen on next use, after the restore).
         """
-        with self._state:
-            others = [db for db in self.databases if db is not own]
-        held = []
-        try:
-            for db in [own, *others]:
-                if not db._lock.acquire(timeout=timeout):
-                    raise FolderBusy(BUSY_TEXT)
-                held.append(db)
-                conn = db._conn
-                if conn is not None and conn.in_transaction:
-                    if db is own and not db._tx_depth:
-                        conn.commit()
-                    else:
-                        raise FolderBusy(BUSY_TEXT)
-            yield
-        finally:
-            for db in reversed(held):
-                db._lock.release()
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._state:
+                databases = list(self.databases)
+            held = []
+            busy = False
+            try:
+                for db in databases:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not db._lock.acquire(timeout=remaining):
+                        busy = True
+                        break
+                    held.append(db)
+                    conn = db._conn
+                    if db._tx_depth or (conn is not None and conn.in_transaction):
+                        busy = True
+                        break
+                if not busy:
+                    for db in held:
+                        db._close_connection()
+                    try:
+                        yield
+                    finally:
+                        pass
+                    return
+            finally:
+                for db in reversed(held):
+                    db._lock.release()
+            if time.monotonic() >= deadline:
+                raise FolderBusy(BUSY_TEXT)
+            time.sleep(0.02)
 
 
 _GUARD = threading.Lock()
@@ -219,12 +293,10 @@ def data_folder(data_dir: str | os.PathLike[str]) -> DataFolder:
 
 
 def _after_fork_in_child() -> None:
-    # A lock held by another thread of the parent would never be released in
-    # the child, and that thread's restore does not run there: give the child
-    # fresh locks and no running restore, keep the counters.
     # The lock file descriptor is shared with the parent: closing it here
-    # leaves the parent's lock in place, and the child takes its own when it
-    # opens the database.
+    # leaves the parent's lock in place; the child takes its own when it
+    # touches the folder. Database objects made before the fork refuse to
+    # work in the child (state/database.py).
     global _GUARD
     _GUARD = threading.Lock()
     for folder in _FOLDERS.values():
@@ -236,7 +308,8 @@ def _after_fork_in_child() -> None:
             with contextlib.suppress(OSError):
                 os.close(folder._lock_fd)
         folder._lock_fd = None
-        folder._connections = 0
+        folder._held = False
+        folder.databases = weakref.WeakSet()
 
 
 if hasattr(os, "register_at_fork"):
