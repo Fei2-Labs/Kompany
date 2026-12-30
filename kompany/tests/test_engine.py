@@ -9,7 +9,7 @@ import pytest
 
 from kompany.core.engine import KompanyEngine
 from kompany.state.models import LedgerCategory
-from kompany.core.approval_identity import Actor
+from kompany.core.approval_identity import CLI, Actor
 
 
 @pytest.fixture
@@ -1121,9 +1121,9 @@ def test_engine_credential_methods_do_not_return_or_audit_secret(engine):
     engine.settings.vault_key = CredentialVaultStore.generate_key()
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
 
-    result = engine.set_credential("telegram_bot_token", "secret-token")
+    result = engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
     listed = engine.list_credentials()
-    deleted = engine.delete_credential("telegram_bot_token")
+    deleted = engine.delete_credential("telegram_bot_token", actor=Actor(CLI))
 
     assert result["name"] == "telegram_bot_token"
     assert "secret-token" not in str(result)
@@ -1149,7 +1149,7 @@ def test_engine_list_credentials_returns_full_catalog_with_configured_flag(engin
 
     engine.settings.vault_key = CredentialVaultStore.generate_key()
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
-    engine.set_credential("telegram_bot_token", "secret-token")
+    engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
 
     listed = engine.list_credentials()
     names = {e["name"] for e in listed}
@@ -1171,7 +1171,7 @@ def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engi
     new_key = CredentialVaultStore.generate_key()
     engine.settings.vault_key = old_key
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
-    engine.set_credential("telegram_bot_token", "secret-token")
+    engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
 
     engine.settings.web_dashboard_token = "example-dashboard-token-0123456789abcdef"  # a logged-in dashboard
     result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))

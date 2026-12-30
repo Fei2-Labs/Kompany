@@ -66,7 +66,7 @@ def test_the_sidecar_records_the_key_fingerprint_never_the_key(engine, key_a):
 
 
 def test_a_backup_under_another_key_is_refused_and_nothing_changes(engine, key_a):
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="under-key-a")
     key_b = _switch_live_key(engine)
     engine.set_credential("openai_api_key", "example-live-value")
@@ -77,7 +77,7 @@ def test_a_backup_under_another_key_is_refused_and_nothing_changes(engine, key_a
         engine.restore_backup(backup["id"], actor=Actor(CLI))
 
     assert "made under another vault key" in str(refused.value)
-    assert "Nothing was changed" in str(refused.value)
+    assert "Your data was not changed. The refusal was noted in the audit log." in str(refused.value)
     after = _dump()
     # Only the refusal's audit row was added.
     assert [line for line in after if "backup.restore_refused" not in line and "'audit_log'" not in line] == [
@@ -100,7 +100,7 @@ def test_a_snapshot_without_vault_rows_is_judged_by_the_sidecar_fingerprint(engi
 
 
 def test_an_old_sidecar_without_fingerprint_falls_back_to_the_decrypt_test(engine):
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="old-sidecar")
     sidecar = Path(backup["path"]).with_suffix(".json")
     meta = json.loads(sidecar.read_text())
@@ -109,7 +109,10 @@ def test_an_old_sidecar_without_fingerprint_falls_back_to_the_decrypt_test(engin
     # Same key: goes through.
     engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert engine.credentials.get("telegram_bot_token") == SECRET
-    # Another key: the rows decide.
+    # Another key: the rows decide (after a restart, as a new process would be).
+    from kompany.core.restart_needed import _reset_for_tests
+
+    _reset_for_tests()
     _switch_live_key(engine)
     with pytest.raises(BackupUnderOtherKey):
         engine.restore_backup(backup["id"], actor=Actor(CLI))
@@ -126,24 +129,26 @@ def test_an_old_sidecar_and_an_empty_vault_have_nothing_to_lose(engine):
 
 
 def test_a_backup_under_the_live_key_restores(engine):
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="same-key")
-    engine.set_credential("telegram_bot_token", "example-later")
+    engine.set_credential("telegram_bot_token", "example-later", actor=Actor(CLI))
     result = engine.restore_backup(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert engine.credentials.get("telegram_bot_token") == SECRET
 
 
 def test_the_command_line_says_it_in_plain_words(engine, monkeypatch):
-    from typer.testing import CliRunner
+    import subprocess
+    import sys
 
-    from kompany.interfaces.cli import app as cli_app
-
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="under-key-a")
     _switch_live_key(engine)
-    # The command line opens its own engine; it must use the live key.
-    monkeypatch.setenv("KOMPANY_VAULT_KEY", engine.settings.vault_key)
-    result = CliRunner().invoke(cli_app, ["restore", backup["id"]])
-    assert result.exit_code == 1
-    assert "made under another vault key" in " ".join(result.output.split())
+    live_key = engine.settings.vault_key
+    engine.db.close()
+    engine._data_folder().release()  # the command runs as its own program, Kompany stopped
+    env = dict(os.environ, KOMPANY_VAULT_KEY=live_key)
+    out = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()", "restore", backup["id"]],
+                         capture_output=True, text=True, timeout=300, env=env)
+    assert out.returncode == 1
+    assert "made under another vault key" in " ".join(out.stdout.split())

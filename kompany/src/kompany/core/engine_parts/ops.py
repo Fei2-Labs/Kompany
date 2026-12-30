@@ -635,7 +635,7 @@ class EngineOpsMixin:
             live_audit.record(
                 "backup.restore_refused",
                 f"Restore refused: {backup_id}",
-                detail={"id": backup_id, "reason": type(refused).__name__,
+                detail={"id": backup_id, "reason": "damaged or mixed vault" if type(refused).__name__ == "BackupVaultDamaged" else "made under another vault key",
                         **(actor.record() if actor is not None else {})},
             )
         except Exception:  # noqa: BLE001 — the refusal stands; only the log says so

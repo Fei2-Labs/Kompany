@@ -151,7 +151,7 @@ def test_file_source_rotation_changes_the_key_file_and_survives_a_restart(world)
     assert engine._vault_key_source == "generated"
     old = engine.settings.vault_key
     assert _key_file(world) == old
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     new = _new_key()
 
     result = engine.rotate_credential_key(new, actor=Actor(CLI))
@@ -178,7 +178,7 @@ def test_keychain_source_rotation_changes_the_keychain_and_the_file(world):
     engine = _open()
     assert engine._vault_key_source == "keychain"
     assert _key_file(world) == old  # the start copies the key into the file
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     new = _new_key()
 
     result = engine.rotate_credential_key(new, actor=Actor(CLI))
@@ -198,7 +198,7 @@ def test_a_keychain_entry_with_another_key_is_left_alone(world):
     engine = _open()
     other = _new_key()
     world.set_keychain(other)
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
 
     result = engine.rotate_credential_key(_new_key(), actor=Actor(CLI))
 
@@ -213,7 +213,7 @@ def test_environment_source_is_refused_plainly_and_nothing_changes(world, monkey
     monkeypatch.setenv("KOMPANY_VAULT_KEY", key)
     engine = _open()
     assert engine._vault_key_source == "given"
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     before = engine.db.execute("SELECT ciphertext FROM credential_vault").fetchall()
 
     with pytest.raises(VaultKeyRotationRefused) as refused:
@@ -240,7 +240,7 @@ def test_an_entrance_that_may_not_rotate_hears_that_first(world, monkeypatch):
 
 def test_invalid_or_same_new_key_is_refused_before_anything_changes(world):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     old = engine.settings.vault_key
     for bad in ("not-a-key", old):
         with pytest.raises(CredentialVaultError):
@@ -272,7 +272,7 @@ def test_a_failure_at_any_step_keeps_the_old_key_working(world, monkeypatch, ste
     world.set_keychain(old)
     engine = _open()
     assert engine._vault_key_source == "keychain"
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     new = _new_key()
 
     if step == "write_old":
@@ -334,7 +334,7 @@ def _fail_commit_once(engine):
 
 def test_replace_failure_with_a_failed_roll_back_keeps_the_new_key_for_the_next_start(world, monkeypatch):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     old = engine.settings.vault_key
     new = _new_key()
     real_rotate = type(engine.credentials).rotate_key
@@ -423,7 +423,7 @@ def test_a_crash_at_any_step_is_finished_or_undone_at_the_next_start(world, poin
     old = _new_key()
     world.set_keychain(old)
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     _close(engine)
     new = _new_key()
     env = world.child_env()
@@ -466,7 +466,7 @@ HOLDER_CHILD = textwrap.dedent('''
 
 def test_another_process_with_the_old_key_cannot_write_the_vault_after_a_rotation(world):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     holder = subprocess.Popen([sys.executable, "-c", HOLDER_CHILD], env=world.child_env(),
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -483,7 +483,7 @@ def test_another_process_with_the_old_key_cannot_write_the_vault_after_a_rotatio
 
 def test_an_older_engine_object_in_this_process_cannot_write_the_vault_after_a_rotation(world):
     first = _open()
-    first.set_credential("telegram_bot_token", SECRET)
+    first.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     second = _open()
     first.rotate_credential_key(_new_key(), actor=Actor(CLI))
     with pytest.raises(CredentialVaultError, match="changed by another program"):
@@ -513,7 +513,7 @@ ROTATE_CHILD = textwrap.dedent('''
 
 def test_two_processes_rotating_at_once_leave_one_working_key(world, tmp_path):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     _close(engine)
     go = tmp_path / "go"
     keys = [_new_key(), _new_key()]
@@ -561,7 +561,7 @@ def test_an_engine_start_waits_while_a_rotation_holds_the_key_lock(world):
 
 def test_a_new_key_file_that_opens_nothing_is_removed_and_the_old_key_stays(world):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     old = engine.settings.vault_key
     _close(engine)
     vault_rotation.write_key_file(world.paths.new, _new_key())
@@ -572,7 +572,7 @@ def test_a_new_key_file_that_opens_nothing_is_removed_and_the_old_key_stays(worl
 
 def test_when_neither_key_opens_the_vault_nothing_is_deleted(world):
     engine = _open()
-    engine.set_credential("telegram_bot_token", SECRET)
+    engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     _close(engine)
     stray_new, stray_old = _new_key(), _new_key()
     vault_rotation.write_key_file(world.paths.new, stray_new)

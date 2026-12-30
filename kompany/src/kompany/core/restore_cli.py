@@ -346,7 +346,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, raw, mark, af
         except BackupUnderOtherKey as refused:
             AuditLog(_HeldConnection(live)).record(
                 "backup.restore_refused", f"Restore refused: {backup_id}",
-                detail={"id": backup_id, "reason": type(refused).__name__, "entrance": entrance})
+                detail={"id": backup_id, "reason": "damaged or mixed vault" if type(refused).__name__ == "BackupVaultDamaged" else "made under another vault key", "entrance": entrance})
             raise
         _match_page_size(prepared, live)
         restore_id = uuid.uuid4().hex
