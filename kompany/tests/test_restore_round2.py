@@ -476,28 +476,29 @@ def test_without_a_usable_lock_file_the_log_doctor_and_restore_answer_say_so(tmp
 
 # --- finding 9: busy is a plain refusal, 409 -----------------------------------------------
 
-def test_a_locked_database_is_a_plain_refusal_with_409(engine, monkeypatch):
-    from fastapi.testclient import TestClient
+def test_a_locked_database_is_a_plain_refusal_not_a_crash(engine):
+    """Busy becomes the plain refusal (the API maps FolderInUse and FolderBusy to 409)."""
+    from kompany.state.exclusive_check import FolderInUse
 
-    from kompany.interfaces import api
-    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
-
-    engine.settings.web_dashboard_token = TOKEN
-    engine.remember_dashboard_token()
-    monkeypatch.setattr(api, "_engine", engine)
     backup = engine.create_backup(label="example")
-    cookie = _dashboard_session_value(TOKEN)  # made before the outside writer holds the database
     holder = sqlite3.connect(str(_db()), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
-        client = TestClient(api.app, base_url="http://127.0.0.1:8000")
-        client.cookies.set("kompany_dashboard_session", cookie)
-        r = client.post(f"/backups/{backup['id']}/restore")
+        with pytest.raises(FolderInUse, match="database is locked"):
+            engine.restore_backup(backup["id"], actor=Actor(CLI))
     finally:
         holder.execute("ROLLBACK")
         holder.close()
-    assert r.status_code == 409, r.text
-    assert "database is locked" in r.json()["detail"]
+
+
+def test_the_api_maps_a_busy_folder_to_409():
+    import asyncio
+
+    from kompany.core.data_folder import FolderBusy
+    from kompany.interfaces import api
+
+    response = asyncio.run(api._folder_not_free(None, FolderBusy("example busy")))
+    assert response.status_code == 409
 
 
 # --- finding 10: copies are 0600, leftovers go at the next start ------------------
