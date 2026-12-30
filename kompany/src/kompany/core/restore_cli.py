@@ -593,6 +593,8 @@ def check_mark_at_start(data_dir: Path) -> str | None:
     if not (data_dir / MARK_FILENAME).exists():
         return None
     folder = data_folder(data_dir)
+    if folder.restoring_thread is not None:
+        return None  # the mark belongs to a restore running in this process right now
     folder.hold()  # waits while a restore holds the folder alone
     if not (data_dir / MARK_FILENAME).exists():
         return None  # it was settled meanwhile (a restore that finished while we waited)

@@ -101,10 +101,10 @@ class Database:
 
             folder = data_folder(data_dir)
             folder.hold()
+            folder.wait_for_restore()
             # A restore that is not checked yet is settled before anything opens
             # the database here (schema, migrations, reads): every opener passes this.
             check_mark_at_start(data_dir)
-            folder.wait_for_restore()
             folder.register(self)
             self._folder = folder
         self._init_schema()
