@@ -1972,8 +1972,9 @@ def test_cli_credential_commands_json(monkeypatch):
     assert list_result.exit_code == 0
     assert json.loads(list_result.stdout)[0]["name"] == "telegram_bot_token"
     assert "secret-token" not in list_result.stdout
-    assert rotate_result.exit_code == 0
-    assert json.loads(rotate_result.stdout) == {"rotated": 1, "names": ["telegram_bot_token"]}
+    # The old command only points to `kompany vault rotate-key` and changes nothing.
+    assert rotate_result.exit_code == 1
+    assert "kompany vault rotate-key" in rotate_result.stdout
     assert "new-vault-key" not in rotate_result.stdout
     assert delete_result.exit_code == 0
     assert json.loads(delete_result.stdout) == {"name": "telegram_bot_token", "deleted": True}
