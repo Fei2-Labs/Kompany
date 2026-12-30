@@ -47,6 +47,25 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The error for a failed response. When the engine refuses an action (403
+ * with a `refused: ...` detail) the message is the engine's own text, so the
+ * page shows why and what to do instead of a bare status line.
+ */
+async function failure(res: Response, path: string): Promise<ApiError> {
+  if (res.status === 403) {
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      if (typeof body.detail === 'string' && body.detail.startsWith('refused: ')) {
+        return new ApiError(res.status, body.detail);
+      }
+    } catch {
+      // Not JSON: fall back to the status line.
+    }
+  }
+  return new ApiError(res.status, `${path} → ${res.status} ${res.statusText}`);
+}
+
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
@@ -59,7 +78,7 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     throw new ApiError(0, err instanceof Error ? err.message : 'network error');
   }
   if (!res.ok) {
-    throw new ApiError(res.status, `${path} → ${res.status} ${res.statusText}`);
+    throw await failure(res, path);
   }
   return (await res.json()) as T;
 }
@@ -86,7 +105,7 @@ async function postJson<T>(
     throw new ApiError(0, err instanceof Error ? err.message : 'network error');
   }
   if (!res.ok) {
-    throw new ApiError(res.status, `${path} → ${res.status} ${res.statusText}`);
+    throw await failure(res, path);
   }
   return (await res.json()) as T;
 }
@@ -112,7 +131,7 @@ async function putJson<T>(
     throw new ApiError(0, err instanceof Error ? err.message : 'network error');
   }
   if (!res.ok) {
-    throw new ApiError(res.status, `${path} → ${res.status} ${res.statusText}`);
+    throw await failure(res, path);
   }
   return (await res.json()) as T;
 }
@@ -130,7 +149,7 @@ async function deleteJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     throw new ApiError(0, err instanceof Error ? err.message : 'network error');
   }
   if (!res.ok) {
-    throw new ApiError(res.status, `${path} → ${res.status} ${res.statusText}`);
+    throw await failure(res, path);
   }
   return (await res.json()) as T;
 }

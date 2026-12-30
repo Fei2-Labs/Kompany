@@ -256,7 +256,7 @@ class FakeEngine:
             }
         ]
 
-    def restore_backup(self, backup_id):
+    def restore_backup(self, backup_id, *, actor=None):
         if backup_id != "20260515T120000-manual":
             raise FileNotFoundError(f"Backup '{backup_id}' not found")
         return {

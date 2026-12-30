@@ -10,6 +10,8 @@ from typing import Any
 from kompany.state.credentials import CredentialVaultStore
 from kompany.state.models import ApprovalRequest, ApprovalStatus
 
+_UNSET = object()
+
 
 
 class FounderSurfacesMixin:
@@ -129,19 +131,137 @@ class FounderSurfacesMixin:
     def list_credentials(self) -> list[dict]:
         return [entry.model_dump(mode="json") for entry in self.credentials.list()]
 
-    def _check_protected_setting(self, name: str, actor, verb: str) -> None:
-        """Login, chat and vault settings need an allowed, explicit actor."""
+    def _data_folder(self):
+        """The shared state of this engine's data folder (``core/data_folder.py``).
+
+        The one the engine opened with; engines built without ``__init__``
+        (tests) look it up.
+        """
+        folder = self.__dict__.get("_folder")
+        if folder is None:
+            from kompany.core.data_folder import data_folder
+
+            folder = data_folder(self.settings.data_dir)
+        return folder
+
+    def _protected_settings_lock(self):
+        """The lock of this data folder, shared by every engine object in this process.
+
+        Changes of login, chat and vault settings, restores and the opening
+        of an engine's database for the same folder run one after the other.
+        """
+        return self._data_folder().lock
+
+    def _refuse_if_restore_runs_here(self) -> None:
+        """In the thread that runs a restore of this folder, refuse at once.
+
+        The lock is reentrant, so it would let the same thread in. Only the
+        log says so: the database is being replaced.
+        """
+        from kompany.core.approval_identity import RESTORE_RUNNING_TEXT, RestoreRunning
+
+        if self._data_folder().restore_running_here():
+            import logging
+
+            logging.getLogger(__name__).warning("Refused during a restore in the same thread: %s",
+                                                RESTORE_RUNNING_TEXT)
+            raise RestoreRunning(RESTORE_RUNNING_TEXT)
+
+    def _refuse_if_outdated(self, actor, setting: str, verb: str) -> None:
+        """Refuse when a backup was restored after this engine opened its database.
+
+        Call with the folder lock held. The audit row is written through a
+        fresh connection, because this engine's connection is from before
+        the restore.
+        """
+        from kompany.core.approval_identity import PROTECTED_SETTING, EngineOutdated
+
+        opened_at = getattr(self, "_restore_generation", None)
+        if opened_at is None:  # built without __init__ (tests): nothing to compare
+            return
+        if opened_at == self._data_folder().restores:
+            return
+        reason = ("a backup was restored meanwhile in this process; this engine still uses the "
+                  "database from before. Open the engine again (restart the app or the engine) and retry")
+        from kompany.state.audit import AuditLog
+        from kompany.state.database import Database
+
+        try:
+            fresh = Database(self.settings.data_dir)
+            try:
+                AuditLog(fresh).record(
+                    "approval.refused",
+                    f"Refused {PROTECTED_SETTING} from {actor.entrance}",
+                    detail={"action": PROTECTED_SETTING, **actor.record(), "reason": reason,
+                            "setting": setting, "change": verb},
+                )
+            finally:
+                fresh.close()
+        except Exception:  # noqa: BLE001 — e.g. a restore that failed half way; the refusal stands
+            import logging
+
+            logging.getLogger(__name__).exception("Could not write the audit row for a refused change")
+        raise EngineOutdated(reason)
+
+    def _protected_change(self, setting: str, actor, verb: str, write):
+        """Check the actor and write in one transaction; refuse with an audit row.
+
+        The check runs where the value is written, under the database write
+        lock, so a login removed or a second request in between cannot get
+        around it. Audit rows name the setting and the entrance, never a value.
+        When the write fails and is rolled back, the running settings keep
+        their values from before.
+        """
+        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+
+        actor = require_actor(actor)
+        self._refuse_if_restore_runs_here()
+        with self._protected_settings_lock():
+            self._refuse_if_outdated(actor, setting, verb)
+            saved_value = getattr(self.settings, setting, _UNSET)
+            saved_store = self.credentials
+            saved_store_key = getattr(saved_store, "vault_key", None)
+            saved_seen = getattr(self, "_token_seen_cached", False)
+            try:
+                with self.db.write_transaction():
+                    reason = self.authority_reason(actor, PROTECTED_SETTING)
+                    if reason is None:
+                        return write(actor)
+            except BaseException:
+                if saved_value is not _UNSET:
+                    try:
+                        setattr(self.settings, setting, saved_value)
+                    except (ValueError, TypeError):
+                        pass
+                self.credentials = saved_store
+                if saved_store_key is not None:
+                    saved_store.vault_key = saved_store_key
+                self._token_seen_cached = saved_seen
+                raise
+            self.refuse(actor, PROTECTED_SETTING, reason, detail={"setting": setting, "change": verb})
+        raise AssertionError("refuse() always raises")  # pragma: no cover
+
+    def check_protected_setting(self, name: str, actor, verb: str = "set") -> None:
+        """Refuse early, with an audit row, when ``actor`` may not change ``name``.
+
+        Only a courtesy for routes that do slow work first; the write itself
+        checks again (:meth:`set_credential`).
+        """
         from kompany.core.approval_identity import PROTECTED_CREDENTIALS, PROTECTED_SETTING, require_actor
 
         if name not in PROTECTED_CREDENTIALS:
             return
-        self.check_authority(
-            require_actor(actor), PROTECTED_SETTING, detail={"setting": name, "change": verb}
-        )
+        self.check_authority(require_actor(actor), PROTECTED_SETTING, detail={"setting": name, "change": verb})
 
     def set_credential(self, name: str, value: str, *, actor=None) -> dict:
         """Store a credential. Login and chat settings need an allowed ``actor``."""
-        self._check_protected_setting(name, actor, "set")
+        from kompany.core.approval_identity import PROTECTED_CREDENTIALS
+
+        if name in PROTECTED_CREDENTIALS:
+            return self._protected_change(name, actor, "set", lambda who: self._store_credential(name, value, who))
+        return self._store_credential(name, value, None)
+
+    def _store_credential(self, name: str, value: str, actor) -> dict:
         entry = self.credentials.set(name, value)
         if name == "web_dashboard_token" and value:
             self.remember_dashboard_token()
@@ -160,32 +280,44 @@ class FounderSurfacesMixin:
             setattr(self.settings, name, value)
         except (ValueError, TypeError):
             pass
+        detail = {"name": name}
+        if actor is not None:
+            detail.update(actor.record())
         self.audit.record(
             "credential_vault.updated",
             f"Credential updated: {name}",
-            detail={"name": name},
+            detail=detail,
         )
         return entry.model_dump(mode="json")
 
     def delete_credential(self, name: str, *, actor=None) -> dict:
         """Delete a credential. Login and chat settings need an allowed ``actor``."""
-        self._check_protected_setting(name, actor, "delete")
+        from kompany.core.approval_identity import PROTECTED_CREDENTIALS
+
+        if name in PROTECTED_CREDENTIALS:
+            return self._protected_change(name, actor, "delete", lambda who: self._remove_credential(name, who))
+        return self._remove_credential(name, None)
+
+    def _remove_credential(self, name: str, actor) -> dict:
         result = self.credentials.delete(name)
+        detail = {"name": name, "deleted": result["deleted"]}
+        if actor is not None:
+            detail.update(actor.record())
         self.audit.record(
             "credential_vault.deleted",
             f"Credential deleted: {name}",
-            detail={"name": name, "deleted": result["deleted"]},
+            detail=detail,
         )
         return result
 
     def rotate_credential_key(self, new_vault_key: str, *, actor) -> dict:
         """Re-encrypt the vault under a new key (needs an allowed ``actor``)."""
-        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+        from kompany.core.approval_identity import require_actor
 
-        self.check_authority(require_actor(actor), PROTECTED_SETTING, detail={"setting": "vault_key", "change": "rotate"})
-        result = self.credentials.rotate_key(new_vault_key)
-        self.settings.vault_key = new_vault_key
-        self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
+        actor = require_actor(actor)
+        result = self._protected_change(
+            "vault_key", actor, "rotate", lambda _who: self._reencrypt_vault(new_vault_key)
+        )
         try:
             from kompany.state.vault_keys import set_vault_key_in_keychain
 
@@ -199,8 +331,14 @@ class FounderSurfacesMixin:
         self.audit.record(
             "credential_vault.key_rotated",
             "Credential vault key rotated",
-            detail={"rotated": result["rotated"], "names": result["names"]},
+            detail={"rotated": result["rotated"], "names": result["names"], **actor.record()},
         )
+        return result
+
+    def _reencrypt_vault(self, new_vault_key: str) -> dict:
+        result = self.credentials.rotate_key(new_vault_key)
+        self.settings.vault_key = new_vault_key
+        self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         return result
 
     def list_tool_policies(self, agent_role: str | None = None) -> list[dict]:

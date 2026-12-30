@@ -260,11 +260,13 @@ def list_backups() -> list[dict[str, Any]]:
 
 
 @router.post("/backups/{backup_id}/restore")
-def restore_backup(backup_id: str) -> dict[str, Any]:
+def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
     """Restore a SQLite snapshot."""
+    from kompany.interfaces.api_guard import request_actor
+
     engine = get_engine()
     try:
-        return engine.restore_backup(backup_id)
+        return engine.restore_backup(backup_id, actor=request_actor(request))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

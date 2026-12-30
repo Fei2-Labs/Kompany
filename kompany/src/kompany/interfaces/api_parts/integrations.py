@@ -198,20 +198,36 @@ def connect_resend(req: ConnectResendRequest) -> IntegrationActionResponse:
 
 
 @router.post("/integrations/telegram/connect", response_model=IntegrationActionResponse)
-def connect_telegram(req: ConnectTelegramRequest) -> IntegrationActionResponse:
+def connect_telegram(req: ConnectTelegramRequest, request: Request) -> IntegrationActionResponse:
     """Store + verify a Telegram bot token via ``getMe`` before saving.
 
     Verifies the token authenticates with Telegram (catches a pasted
     wrong token now, not at worker start). On success stores both
     ``telegram_bot_token`` and ``telegram_allowed_chat_ids`` in the
     encrypted vault. Empty ``bot_token`` means "keep the saved token"
-    so the founder can edit the chat-id allowlist alone."""
+    so the founder can edit the chat-id allowlist alone.
+
+    A changed chat-id allowlist is a protected setting: it needs the
+    dashboard login (or the terminal), like ``POST /credentials``."""
     import urllib.error
     import urllib.request
+
+    from kompany.interfaces.api_guard import request_actor
+    from kompany.state.credentials import CredentialVaultError
 
     engine = get_engine()
     if not getattr(engine.settings, "vault_key", ""):
         return IntegrationActionResponse(ok=False, detail="vault key not configured")
+    actor = request_actor(request)
+    chat_ids = req.allowed_chat_ids.strip()
+    try:
+        saved_chat_ids = engine.credentials.get("telegram_allowed_chat_ids") or ""
+    except CredentialVaultError:
+        saved_chat_ids = None
+    chats_change = saved_chat_ids != chat_ids
+    if chats_change:
+        # Refuse before calling Telegram; the write below checks again.
+        engine.check_protected_setting("telegram_allowed_chat_ids", actor)
     token = req.bot_token.strip()
     if not token:
         token = engine.credentials.get("telegram_bot_token") or ""
@@ -235,8 +251,9 @@ def connect_telegram(req: ConnectTelegramRequest) -> IntegrationActionResponse:
     if not payload.get("ok") or not payload.get("result", {}).get("username"):
         return IntegrationActionResponse(ok=False, detail="getMe returned no bot username")
     username = payload["result"]["username"]
+    if chats_change:
+        engine.set_credential("telegram_allowed_chat_ids", chat_ids, actor=actor)
     engine.credentials.set("telegram_bot_token", token)
-    engine.credentials.set("telegram_allowed_chat_ids", req.allowed_chat_ids.strip())
     engine.audit.record("integration.connected", "Connected Telegram",
                         detail={"integration": "telegram", "bot": username})
     return IntegrationActionResponse(ok=True, detail=f"connected @{username}")
