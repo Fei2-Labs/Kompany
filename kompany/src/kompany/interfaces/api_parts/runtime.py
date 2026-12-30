@@ -260,34 +260,70 @@ def list_backups() -> list[dict[str, Any]]:
 
 
 @router.post("/backups/{backup_id}/restore")
-def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
-    """Restore a SQLite snapshot (all or nothing; 409 while another program uses the folder)."""
+async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
+    """Restore a backup from the logged-in dashboard, into the same database file.
+
+    Maintenance state first (new requests 503, background loops stopped,
+    running requests finish within a time limit), then the same guarded,
+    locked restore as the command line. Maintenance stays until the restart.
+    A refusal before anything changed ends the maintenance state again.
+    """
+    import asyncio
+
+    from kompany.core import maintenance
+    from kompany.core.approval_identity import PROTECTED_SETTING
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.restore_cli import RestoreRefused, RestoreUnverified, refusal_for_entrance
     from kompany.interfaces.api_guard import request_actor
-    from kompany.core.engine_parts.ops import RestoreNotDone
     from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
 
     engine = get_engine()
     actor = request_actor(request)
-    from kompany.core.approval_identity import PROTECTED_SETTING
-    from kompany.core.restore_cli import refusal_for_entrance
-
-    # The entrance is checked first (refusals of other entrances are audited
-    # as before); then the restore from the dashboard is not available yet.
+    # The entrance is checked first (refusals of other entrances are audited as before).
     engine.check_authority(actor, PROTECTED_SETTING,
                            detail={"setting": "backup_restore", "change": "restore", "backup_id": backup_id})
     refused = refusal_for_entrance(actor.entrance)
     if refused:
         raise HTTPException(status_code=409, detail=refused)
+    if engine.backups.get(backup_id) is None:
+        raise HTTPException(status_code=404, detail=f"Backup '{backup_id}' not found")
+    maintenance.enter(f"restore {backup_id}")
     try:
-        return engine.restore_backup(backup_id, actor=actor)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except BackupIntegrityError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except BackupUnderOtherKey as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except RestoreNotDone as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        await engine.stop()
+    except Exception:  # noqa: BLE001 — loops that never started
+        pass
+    try:
+        result = await asyncio.to_thread(_restore_in_engine, engine, backup_id, actor)
+    except (RestoreRefused, FolderBusy, FolderInUse, BackupIntegrityError, BackupUnderOtherKey,
+            FileNotFoundError) as exc:
+        # Nothing changed: leave maintenance and start the loops again.
+        maintenance.leave()
+        try:
+            await engine.start()
+        except Exception:  # noqa: BLE001
+            pass
+        status = 404 if isinstance(exc, FileNotFoundError) else 422 if isinstance(exc, BackupIntegrityError) else 409
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except RestoreUnverified as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc  # maintenance stays
+    return result
+
+
+def _restore_in_engine(engine, backup_id: str, actor) -> dict:
+    from kompany.core.engine_parts.ops import RESTORE_RESTART_NOTE
+    from kompany.core.restart_needed import mark_restored
+    from kompany.core.restore_cli import restore_in_running_engine
+
+    engine._refuse_if_restore_runs_here()
+    with engine._protected_settings_lock():
+        engine._refuse_if_outdated(actor, "backup_restore", "restore")
+        result = restore_in_running_engine(engine, backup_id, actor)
+        mark_restored(engine.settings.data_dir, backup_id)
+        folder = engine._data_folder()
+        folder.restores += 1
+        engine._restore_generation = folder.restores
+    result.update({"restart_required": True, "note": RESTORE_RESTART_NOTE})
+    return result
 
 
 @router.get("/credentials")
