@@ -326,3 +326,76 @@ def test_the_dashboard_and_the_sdk_name_the_command(folder):
     for entrance in ("dashboard", "sdk", "api", "mcp"):
         assert refusal_for_entrance(entrance) == DASHBOARD_REFUSAL
     assert "kompany restore" in DASHBOARD_REFUSAL
+
+
+# --- a live database that is already damaged (A4) ------------------------------------
+
+DAMAGED_RUNNER = textwrap.dedent('''
+    import json, sys
+    from kompany.core import restore_cli
+    plan = json.loads(sys.argv[1])
+    confirm = None
+    if plan.get("answer") is not None:
+        def confirm(sentence):
+            return sentence if plan["answer"] == "exact" else plan["answer"]
+    try:
+        r = restore_cli.restore_from_command_line(plan["data"], plan["backup"], confirm=confirm)
+        print(json.dumps({"ok": True, "result": r}))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": type(exc).__name__, "text": str(exc)}))
+''')
+
+
+def _damage(db: Path, header: bool = False) -> None:
+    size = db.stat().st_size
+    with open(db, "r+b") as fh:
+        if header:
+            fh.write(b"\\0" * 16)
+        else:  # garbage in the middle: SQLite opens it, integrity_check fails
+            fh.seek(size // 2 // 4096 * 4096)
+            fh.write(b"\\xff" * 4096)
+
+
+def _run_damaged(plan):
+    out = subprocess.run([sys.executable, "-c", DAMAGED_RUNNER, json.dumps(plan)], capture_output=True,
+                         text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def _grow(data: Path) -> None:
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("CREATE TABLE IF NOT EXISTS example_bulk (id INTEGER PRIMARY KEY, blob TEXT)")
+    conn.executemany("INSERT INTO example_bulk (blob) VALUES (?)", [("b" * 3000,) for _ in range(300)])
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+
+
+@pytest.mark.parametrize("answer", [None, "something else", "exact"], ids=["no-terminal", "wrong", "typed"])
+def test_a_damaged_live_database_needs_the_typed_sentence(folder, answer):
+    data, backup = folder
+    _grow(data)
+    _damage(data / "kompany.db")
+    before = (data / "kompany.db").read_bytes()
+    result = _run_damaged({"data": str(data), "backup": backup["id"], "answer": answer})
+    raws = sorted((data / "backups").glob("raw-*"))
+    assert raws, "the files as they were must be kept"
+    manifest = json.loads((raws[-1] / "manifest.json").read_text())
+    assert manifest["verified"] is False and "never removed automatically" in manifest["note"]
+    if answer == "exact":
+        assert result["ok"], result
+        assert _marker(data) == "in-backup"
+    else:
+        assert not result["ok"] and result["error"] == "RestoreRefused", result
+        assert (data / "kompany.db").read_bytes() == before  # unchanged
+
+
+def test_a_broken_file_header_is_refused_and_the_files_are_kept(folder):
+    data, backup = folder
+    _damage(data / "kompany.db", header=True)
+    before = (data / "kompany.db").read_bytes()
+    result = _run_damaged({"data": str(data), "backup": backup["id"], "answer": "exact"})
+    assert not result["ok"] and "cannot be opened by SQLite" in result["text"], result
+    assert (data / "kompany.db").read_bytes() == before
+    assert sorted((data / "backups").glob("raw-*"))
