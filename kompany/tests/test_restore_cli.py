@@ -399,3 +399,19 @@ def test_a_broken_file_header_is_refused_and_the_files_are_kept(folder):
     assert not result["ok"] and "cannot be opened by SQLite" in result["text"], result
     assert (data / "kompany.db").read_bytes() == before
     assert sorted((data / "backups").glob("raw-*"))
+
+
+def test_this_process_has_exactly_one_sqlite_and_the_database_files_are_not_read(folder):
+    from kompany.state import db_guard
+    from kompany.state.sqlite_count import sqlite_copies
+
+    data, _backup = folder
+    found = sqlite_copies(skip=db_guard.database_paths(data / "kompany.db"))
+    assert found is not None and len(found) == 1, found
+    assert not any(p.endswith(("kompany.db", "-wal", "-shm")) for p in found)
+
+
+def test_the_command_line_reports_the_sqlite_count(folder):
+    data, backup = folder
+    answer = _run({"data": str(data), "backup": backup["id"]})
+    assert answer["ok"] and len(answer["result"]["sqlite_copies"]) == 1, answer
