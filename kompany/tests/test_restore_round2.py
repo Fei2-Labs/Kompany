@@ -486,11 +486,12 @@ def test_a_locked_database_is_a_plain_refusal_with_409(engine, monkeypatch):
     engine.remember_dashboard_token()
     monkeypatch.setattr(api, "_engine", engine)
     backup = engine.create_backup(label="example")
+    cookie = _dashboard_session_value(TOKEN)  # made before the outside writer holds the database
     holder = sqlite3.connect(str(_db()), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
         client = TestClient(api.app, base_url="http://127.0.0.1:8000")
-        client.cookies.set("kompany_dashboard_session", _dashboard_session_value(TOKEN))
+        client.cookies.set("kompany_dashboard_session", cookie)
         r = client.post(f"/backups/{backup['id']}/restore")
     finally:
         holder.execute("ROLLBACK")
