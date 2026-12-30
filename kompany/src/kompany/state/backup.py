@@ -17,6 +17,9 @@ from pathlib import Path
 RESTORE_COPY_PREFIX = "kompany.db.restore-"
 #: Folder in the data folder for a restore's temporary copies (0700, files 0600).
 RESTORE_DIRNAME = ".kompany-restore"
+#: Label of the safety backup a rescue or ``--keep-current`` makes of the state after a restore.
+UNVERIFIED_LABEL = "unverified-state-after-restore"
+UNVERIFIED_NOTE = "unverified state after a restore"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -98,6 +101,8 @@ class BackupManager:
                 meta = json.loads(sidecar.read_text())
             except (json.JSONDecodeError, OSError):
                 continue
+            if meta.get("label") == UNVERIFIED_LABEL:
+                meta["note"] = UNVERIFIED_NOTE  # kept until the operator deletes it
             records.append(meta)
         records.sort(key=lambda r: r.get("created_at", ""), reverse=True)
         return records
@@ -110,40 +115,6 @@ class BackupManager:
             return json.loads(sidecar.read_text())
         except (json.JSONDecodeError, OSError):
             return None
-
-    def restore_backup(self, backup_id: str) -> dict:
-        """Restore a backup over the live db.
-
-        The caller is responsible for closing the live connection BEFORE
-        calling this method and re-initializing dependent stores after.
-        """
-        meta = self.get(backup_id)
-        if meta is None:
-            raise FileNotFoundError(f"Backup '{backup_id}' not found")
-        source = Path(meta["path"])
-        if not source.exists():
-            raise FileNotFoundError(f"Backup file missing: {source}")
-        # Integrity gate (#44): bytes must match the recorded digest (legacy
-        # sidecars without one are only structurally checked), and SQLite
-        # itself must consider the file sound. Never overwrite a live db
-        # with a snapshot that fails either test.
-        verified = verify_backup(source, meta.get("sha256"))
-
-        # Remove WAL/SHM sidecar files from previous live db so the restored
-        # snapshot is the sole source of truth.
-        for suffix in ("-wal", "-shm"):
-            sidecar = self.db_path.with_name(self.db_path.name + suffix)
-            if sidecar.exists():
-                sidecar.unlink()
-
-        shutil.copy2(source, self.db_path)
-        return {
-            "id": backup_id,
-            "restored_from": str(source),
-            "restored_at": datetime.now(UTC).isoformat(),
-            "verified": verified,
-        }
-
 
     # -- the atomic restore (core/engine_parts/ops.py) -------------------------
 

@@ -481,7 +481,7 @@ def backups(
     table.add_column("Size", style="green")
     for r in payload:
         table.add_row(
-            r["id"], r.get("kind", ""), r.get("label", ""),
+            r["id"], r.get("kind", ""), r.get("note") or r.get("label", ""),
             r.get("created_at", "")[:19], str(r.get("size_bytes", 0)),
         )
     console.print(table)

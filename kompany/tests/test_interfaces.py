@@ -1988,7 +1988,7 @@ def test_cli_backup_commands_json(monkeypatch):
     listing = runner.invoke(cli_app, ["backups", "--json"])
     calls = []
 
-    def fake_restore(data_dir, backup_id, *, after_failed_restore=False, confirm=None):
+    def fake_restore(data_dir, backup_id, *, after_failed_restore=False, confirm=None, interactive=None):
         calls.append(backup_id)
         return {"id": backup_id, "restored": True, "auto_pre_restore_id": "auto-1", "raw_copy": None,
                 "checkpoint": {"complete": True}, "other_programs": {"checked": "none"}}

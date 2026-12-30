@@ -409,7 +409,7 @@ def _protected_differences(live, copy_conn, key: str | None) -> list[str]:
     return sorted(n for n in PROTECTED_CREDENTIALS if a.get(n) != b.get(n))
 
 
-UNVERIFIED_LABEL = "unverified-state-after-restore"
+from kompany.state.backup import UNVERIFIED_LABEL  # noqa: E402  (one name for the label)
 
 
 def _as_corrupt_copy(raw: Path, damage: str) -> Path:
@@ -458,7 +458,8 @@ def _verified_backup(manager, live, key: str | None, label: str) -> tuple[dict |
     return meta, None
 
 
-def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark, rescue, confirm, entrance) -> dict:
+def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark, rescue, confirm, entrance,
+                key: str | None = None, token_seen: bool = False) -> dict:
     """Steps 5 and later, with SQLite's exclusive lock held by ``hold.conn``.
 
     Before the copy every failure leaves the data as it was (an automatic or
@@ -471,7 +472,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
 
     live = hold.conn
     live.execute("PRAGMA synchronous=FULL")
-    key = _vault_key(data_dir)
+    key = key or _vault_key(data_dir)  # a running engine passes the key its vault store uses
     audit = AuditLog(_HeldConnection(live))
     prepared = manager.prepare_restore(backup_id)
     try:
@@ -543,7 +544,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
         detail = {"id": backup_id, "auto_pre_restore_id": attempt.get("auto_backup_id"),
                   "restored_from": str(meta.get("path", "")), "entrance": entrance, "restore_id": restore_id}
         with copy.write_transaction():
-            if seen is not None:
+            if seen is not None or token_seen:  # token_seen: the running engine has a dashboard token
                 copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES "
                              "('dashboard_token_seen', '1', datetime('now')) ON CONFLICT(key) DO NOTHING")
             copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
@@ -925,7 +926,9 @@ def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
                 try:
                     result = _while_held(data_dir, db_path, hold, engine.backups, meta, backup_id, raw=None,
                                          mark=None, rescue=False, confirm=None,
-                                         entrance=getattr(actor, "entrance", "dashboard"))
+                                         entrance=getattr(actor, "entrance", "dashboard"),
+                                         key=getattr(engine.settings, "vault_key", None) or None,
+                                         token_seen=bool(getattr(engine.settings, "web_dashboard_token", None)))
                 finally:
                     hold.release()
     finally:

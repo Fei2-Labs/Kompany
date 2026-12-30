@@ -123,7 +123,8 @@ RUNNER = textwrap.dedent('''
         restore_cli._match_page_size = match
     try:
         result = restore_cli.restore_from_command_line(plan["data"], plan["backup"],
-                                                       after_failed_restore=plan.get("after", False))
+                                                       after_failed_restore=plan.get("after", False),
+                                                       confirm=lambda sentence: sentence, interactive=True)
         print(json.dumps({"ok": True, "result": result, "events": events}))
     except Exception as exc:
         print(json.dumps({"ok": False, "error": type(exc).__name__, "text": str(exc), "events": events}))
@@ -224,14 +225,15 @@ def test_a_program_that_waits_during_the_restore_writes_into_the_restored_databa
     writer = subprocess.Popen([sys.executable, "-c", textwrap.dedent('''
         import sqlite3, sys
         c = sqlite3.connect(sys.argv[1], timeout=120)
+        print("trying", flush=True)
         c.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('example_waiting', 'x', datetime('now'))")
         c.commit(); print("committed")
     '''), str(data / "kompany.db")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    time.sleep(1.0)
-    assert writer.poll() is None  # it waits
+    assert writer.stdout.readline().strip() == "trying"
     for n in (1, 2, 3):
         while not os.path.exists(f"{sync}.at{n}"):
             time.sleep(0.02)
+        assert writer.poll() is None  # at every lock check of the restore, the writer still waits
         open(f"{sync}.go{n}", "w").close()
     out, _ = child.communicate(timeout=300)
     assert json.loads(out.strip().splitlines()[-1])["ok"]
