@@ -60,7 +60,7 @@ def test_credential_vault_rotates_key_and_preserves_values(tmp_path):
     assert result == {"rotated": 1, "names": ["mobile_remote_token"]}
     assert new_ciphertext != old_ciphertext
     assert store.get("mobile_remote_token") == "mobile-secret"
-    with pytest.raises(CredentialVaultError, match="cannot decrypt"):
+    with pytest.raises(CredentialVaultError, match="does not open with the current vault key"):
         CredentialVaultStore(db, old_key).get("mobile_remote_token")
     assert CredentialVaultStore(db, new_key).get("mobile_remote_token") == "mobile-secret"
 

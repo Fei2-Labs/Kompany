@@ -95,9 +95,16 @@ def check_restore_files(engine: Any) -> dict[str, Any]:
     return node("restore_files", "Restore files", "ok", space)
 
 
+def _login_closed(engine: Any, unopened: list[str]) -> bool:
+    """The dashboard token in use is the stand-in for a stored one that does not open."""
+    return ("web_dashboard_token" in unopened
+            and "web_dashboard_token" in getattr(engine.settings, "_unopened_credentials", ()))
+
+
 def check_stored_credentials(engine: Any) -> dict[str, Any]:
     """Stored credentials the current key does not open (after a restore, CISO 6.3 point 7)."""
     from kompany.core.restore_cli import key_check
+    from kompany.state.credentials import CLOSED_LOGIN_TEXT
 
     keys = key_check(engine.db.conn, engine.settings.vault_key)
     if not keys["unopened"]:
@@ -106,7 +113,8 @@ def check_stored_credentials(engine: Any) -> dict[str, Any]:
     status = "warn" if keys["passes"] else "fail"
     return node("stored_credentials", "Stored credentials", status,
                 f"{len(keys['unopened'])} of {keys['total']} stored credentials do not open with the current key: "
-                + ", ".join(keys["unopened"]) + "; the features that use them report an error",
+                + ", ".join(keys["unopened"]) + "; the features that use them report an error"
+                + (f"; {CLOSED_LOGIN_TEXT}" if _login_closed(engine, keys["unopened"]) else ""),
                 "Set each again with `kompany credential-set <name>`.")
 
 
@@ -260,6 +268,12 @@ def check_backups(engine: Any) -> dict[str, Any]:
 
 
 def check_access(engine: Any) -> dict[str, Any]:
+    from kompany.core.restore_cli import key_check
+    from kompany.state.credentials import CLOSED_LOGIN_TEXT
+
+    if _login_closed(engine, key_check(engine.db.conn, engine.settings.vault_key)["unopened"]):
+        return node("access", "API access", "fail", CLOSED_LOGIN_TEXT,
+                    "Run `kompany credential-set web_dashboard_token`, restart Kompany, log in with the new token.")
     token = bool(getattr(engine.settings, "web_dashboard_token", ""))
     return node("access", "API access", "ok" if token else "info",
                 "dashboard token set — every route requires it" if token
@@ -403,7 +417,9 @@ def run_doctor(engine: Any, *, persist: bool = True) -> dict[str, Any]:
 # Nodes that report the COMPANY's state, not the installed code: an open
 # watchdog alarm or a missing LLM key must never fail a release gate or file a
 # second doctor_failed event on top of itself.
-GATE_IGNORED_NODES: frozenset[str] = frozenset({"kompany", "llm", "health_events"})
+# Stored credentials that do not open (also the dashboard login) are data too:
+# they must not roll an update back.
+GATE_IGNORED_NODES: frozenset[str] = frozenset({"kompany", "llm", "health_events", "access", "stored_credentials"})
 
 
 def gate_failures(root: dict[str, Any]) -> list[str]:

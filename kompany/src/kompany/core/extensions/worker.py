@@ -196,6 +196,10 @@ def run_extension(engine: Any, manifest: ExtensionManifest, pkg_dir: Path, data_
                   job: dict[str, Any], *, run_id: str, timeout_seconds: int = 120,
                   python: str | None = None) -> RunOutcome:
     """Execute one job out of process and mediate its capability requests."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    # The child is a plain Python: it could open a connection itself, so none starts before the restart.
+    refuse_outbound(f"extension {manifest.id}")
     data_dir = Path(data_dir); data_dir.mkdir(parents=True, exist_ok=True)
     host = ExtensionHost(engine, manifest, data_dir, run_id)
     env = {k: v for k, v in scrubbed_env().items() if k in ("PATH", "LANG", "LC_ALL", "TZ")}

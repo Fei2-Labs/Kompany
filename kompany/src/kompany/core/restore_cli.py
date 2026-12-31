@@ -758,7 +758,7 @@ def settle_rule(mark: dict, db_restore_id: str | None, sound: bool, counts: dict
         return "start", "the last restore did not happen; the data is unchanged"
     backup = st["attempt"].get("backup_id")
     if st["state"] == "equal":
-        opened = ("the key opens its stored credentials" if not names
+        opened = ("the key opens it" if not names
                   else f"the key opens some of its stored credentials; {names}")
         return "start", (f"the restore of {backup} had been written; the database passed its check and {opened}; "
                          "it cannot be ruled out that content was changed after the restore")

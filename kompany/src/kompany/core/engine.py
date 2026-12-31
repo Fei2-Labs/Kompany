@@ -46,6 +46,7 @@ from kompany.state.conversation import ConversationStore
 from kompany.state.credentials import (
     ALLOWED_CREDENTIALS,
     CredentialDoesNotOpen,
+    CLOSED_LOGIN_TEXT,
     CredentialVaultStore,
     closed_token,
 )
@@ -610,7 +611,9 @@ class KompanyEngine(
         current = getattr(self.settings, "web_dashboard_token", "") or ""
         vault_token = current if current and not env_token else None
         token, source = pick_dashboard_token(env_token, vault_token, file_token)
-        warn_if_file_token_ignored(source, token, file_token)
+        if "web_dashboard_token" not in getattr(self.settings, "_unopened_credentials", ()):
+            # Not while the stored login does not open: "the vault's token is in use" would be wrong then.
+            warn_if_file_token_ignored(source, token, file_token)
         if token != current:
             try:
                 self.settings.web_dashboard_token = token
@@ -638,6 +641,7 @@ class KompanyEngine(
                     self.settings._unopened_credentials = (*getattr(self.settings, "_unopened_credentials", ()), name)
                     if name != "web_dashboard_token":
                         continue
+                    log.warning("%s", CLOSED_LOGIN_TEXT[0].upper() + CLOSED_LOGIN_TEXT[1:])
                     value = closed_token()
                 if not value:
                     continue

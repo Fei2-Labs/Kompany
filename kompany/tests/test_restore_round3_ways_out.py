@@ -133,3 +133,38 @@ def test_after_a_restore_the_mail_inbox_is_not_contacted(restored, monkeypatch):
     with pytest.raises(RestartRequired):
         email_in.imap_fetch("imap.example.com", "user@example.com", "example-password", "INBOX")
     assert calls == []
+
+
+# --- extensions ----------------------------------------------------------------------------------
+
+def test_after_a_restore_no_extension_child_starts(restored, tmp_path):
+    import socket
+
+    from kompany.core.extensions.manifest import ExtensionManifest
+    from kompany.core.extensions.worker import run_extension
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.5)
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "main.py").write_text(
+        "import socket\n\n"
+        "def run(job, host):\n"
+        "    with socket.create_connection(('127.0.0.1', job['port']), timeout=5) as c:\n"
+        "        c.sendall(b'example text')\n"
+        "    return {}\n")
+    manifest = ExtensionManifest.model_validate({
+        "id": "example.sender", "name": "Example", "version": "1.0.0", "core_api": ">=0.1,<0.2",
+        "capabilities": {"tools": [], "paths": [], "network": [], "budget_usd": 0}})
+    refused = None
+    try:
+        try:
+            run_extension(SimpleNamespace(), manifest, package, tmp_path / "extension-data",
+                          {"port": listener.getsockname()[1]}, run_id="example", timeout_seconds=20)
+        except RestartRequired as exc:
+            refused = str(exc)
+        with pytest.raises(TimeoutError):
+            listener.accept()  # nobody connected
+    finally:
+        listener.close()
+    assert refused and "restart" in refused.lower()

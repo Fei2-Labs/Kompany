@@ -36,7 +36,7 @@ REGISTRY = {
     "core/agent_tools/web_tools.py": GUARDED,
     "core/credential_broker.py": GUARDED,
     "core/engine_parts/agentic_chat.py": GUARDED,  # agent program for the chat
-    "core/extensions/worker.py": "uses net_guard.fetch_with_guard / check_url (guarded there); the worker child is local",
+    "core/extensions/worker.py": GUARDED,  # no extension child starts; its fetches also pass net_guard
     "core/harness/native_tools.py": GUARDED,  # run_shell of the agents
     "core/harness_execution/executor.py": GUARDED,  # agent programs for tasks (start and resume)
     "core/self_update/pipeline.py": GUARDED,  # the whole self-update flow and its agent program

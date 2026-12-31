@@ -51,16 +51,17 @@ def _vault_token(settings: Any) -> str | None:
         return None
     if not vault_key:
         return None
-    from kompany.state.credentials import CredentialDoesNotOpen, CredentialVaultStore, closed_token
+    from kompany.state.credentials import CLOSED_LOGIN_TEXT, CredentialDoesNotOpen, CredentialVaultStore, closed_token
 
     try:
         from kompany.state.database import Database
 
         return CredentialVaultStore(Database(settings.data_dir), vault_key).get("web_dashboard_token")
-    except CredentialDoesNotOpen as exc:
+    except CredentialDoesNotOpen:
         import logging
 
-        logging.getLogger(__name__).warning("%s", exc)
+        logging.getLogger(__name__).warning("%s", CLOSED_LOGIN_TEXT[0].upper() + CLOSED_LOGIN_TEXT[1:])
+        settings._unopened_credentials = ("web_dashboard_token",)
         return closed_token()  # a login exists that cannot be read: stay closed
     except Exception:  # noqa: BLE001 — an unreadable vault gives no token
         return None
@@ -84,7 +85,8 @@ def load_effective_settings(config_path: str | None = None) -> Any:
     file_token = getattr(settings, "_file_dashboard_token", "") or ""
     vault_token = None if env_token else _vault_token(settings)
     token, source = pick_dashboard_token(env_token, vault_token, file_token)
-    warn_if_file_token_ignored(source, token, file_token)
+    if "web_dashboard_token" not in getattr(settings, "_unopened_credentials", ()):
+        warn_if_file_token_ignored(source, token, file_token)
     settings.web_dashboard_token = token
     return settings
 

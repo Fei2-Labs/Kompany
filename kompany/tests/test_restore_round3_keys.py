@@ -170,7 +170,7 @@ def test_equal_counts_with_an_unopened_credential_start_and_say_it():
     decision, text = settle_rule(mark, "r1", True, {"t": 1}, ["openai_api_key"])
     assert decision == "start"
     assert "1 stored credentials do not open with the current key: openai_api_key" in text
-    assert "the key opens its stored credentials" not in text
+    assert "the key opens it;" not in text
 
 
 def test_the_key_check_is_one_place():
@@ -221,6 +221,161 @@ def test_a_login_token_that_does_not_open_keeps_every_route_closed(folder, monke
         assert client.get("/status").status_code == 401
         assert client.get("/credentials").status_code == 401
         assert load_effective_settings(None).web_dashboard_token
+    finally:
+        engine.db.close()
+
+
+CLOSED = textwrap.dedent('''
+    import json, logging, sys
+    logging.basicConfig(level=logging.DEBUG)
+    from fastapi.testclient import TestClient
+    from kompany.core.effective_settings import load_effective_settings
+    from kompany.core.engine import KompanyEngine
+    from kompany.interfaces import api
+    seen = "SELECT value, updated_at FROM company_config WHERE key = 'dashboard_token_seen'"
+    e = KompanyEngine()
+    api._engine = e
+    client = TestClient(api.app, base_url="http://127.0.0.1:8000")
+    for path in ("/status", "/dashboard", "/credentials", "/doctor"):
+        client.get(path)
+    client.post("/dashboard/login", data={"token": "example wrong token"})
+    report = e.doctor()
+    e.create_backup(label="example")
+    other = load_effective_settings(None).web_dashboard_token
+    print(json.dumps({"report": report, "seen": list(e.db.execute(seen).fetchone())}))
+    open(sys.argv[1], "w").write(json.dumps([e.settings.web_dashboard_token, other]))
+    e.db.close()
+''')
+
+
+def _closed_login(data, tmp_path):
+    from kompany.core.engine import KompanyEngine
+
+    first = KompanyEngine()
+    first.credentials.set("openai_api_key", "example value")
+    first.remember_dashboard_token()
+    seen = list(first.db.execute("SELECT value, updated_at FROM company_config WHERE key = "
+                                 "'dashboard_token_seen'").fetchone())
+    first.db.close()
+    _put_under_another_key(data, "web_dashboard_token")
+    probe = tmp_path.parent / (tmp_path.name + "-probe.json")  # outside everything that is searched
+    out = subprocess.run([sys.executable, "-c", CLOSED, str(probe)], capture_output=True, text=True, timeout=180,
+                         cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    return out, json.loads(probe.read_text()), seen
+
+
+def test_the_stand_in_for_a_login_token_is_never_shown_logged_or_stored(folder, tmp_path):
+    data, _backup = folder
+    out, values, _seen = _closed_login(data, tmp_path)
+    assert len(values) == 2 and all(len(v) >= 32 for v in values) and values[0] != values[1]
+    files = [p for root in {data, tmp_path} for p in root.rglob("*") if p.is_file()]
+    assert any(p.name == "kompany.db" for p in files)
+    for value in values:
+        assert value not in out.stdout and value not in out.stderr
+        assert [str(p) for p in files if value.encode() in p.read_bytes()] == []
+
+
+def test_the_record_that_a_login_was_set_stays_as_it_is(folder, tmp_path):
+    data, _backup = folder
+    out, _values, seen = _closed_login(data, tmp_path)
+    assert json.loads(out.stdout.strip().splitlines()[-1])["seen"] == seen and seen[0] == "1"
+
+
+FOUR_POINTS = (
+    "stored dashboard login cannot be opened with the current vault key, so the dashboard and the API are closed",
+    "neither the old token nor a token in config.yaml works",
+    "run `kompany credential-set web_dashboard_token`",
+    "restart Kompany: without that the running engine refuses the new token too",
+    "log in with the new token",
+)
+
+
+def test_start_and_doctor_say_the_four_points_and_give_no_wrong_advice(folder, tmp_path):
+    data, _backup = folder
+    (data / "config.yaml").write_text("web_dashboard_token: example-file-token-0123456789\n")
+    out, _values, _seen = _closed_login(data, tmp_path)
+    log = " ".join(out.stderr.split())
+    nodes = {n["id"]: n for n in json.loads(out.stdout.strip().splitlines()[-1])["report"]["children"]}
+    for text in (log, nodes["access"]["detail"], nodes["stored_credentials"]["detail"]):
+        for point in FOUR_POINTS:
+            assert point in text, (point, text[-900:])
+        assert "Remove the web_dashboard_token entry from config.yaml" not in text
+        assert "credential-delete" not in text
+    assert nodes["access"]["status"] == "fail"
+    from kompany.core.doctor import GATE_IGNORED_NODES
+
+    assert {"access", "stored_credentials"} <= GATE_IGNORED_NODES  # no roll-back of an update for this
+
+
+OLD, FILE, NEW = ("example-old-token-0123456789abcdef", "example-file-token-0123456789abcdef",
+                  "example-new-token-0123456789abcdef")
+
+
+def _answers(engine, *, token=None, cookie=None) -> int:
+    from fastapi.testclient import TestClient
+
+    from kompany.interfaces import api
+
+    client = TestClient(api.app, base_url="http://127.0.0.1:8000")
+    if cookie:
+        client.cookies.set("kompany_dashboard_session", cookie)
+    return client.get("/status", headers={"Authorization": f"Bearer {token}"} if token else {}).status_code
+
+
+def test_a_login_that_does_not_open_is_closed_to_every_old_way_until_it_is_set_again(folder, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from kompany.core.approval_identity import Actor, ApprovalRefused
+    from kompany.core.engine import KompanyEngine
+    from kompany.interfaces import api
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
+
+    data, _backup = folder
+    first = KompanyEngine()
+    first.credentials.set("openai_api_key", "example value")
+    first.credentials.set("web_dashboard_token", OLD)
+    first.db.close()
+    engine = KompanyEngine()
+    monkeypatch.setattr(api, "_engine", engine)
+    old_cookie = _dashboard_session_value(OLD)
+    assert _answers(engine, token=OLD) == 200 and _answers(engine, cookie=old_cookie) == 200  # it worked before
+    engine.db.close()
+
+    other = Fernet(Fernet.generate_key()).encrypt(OLD.encode()).decode()
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'web_dashboard_token'", (other,))
+    conn.commit()
+    conn.close()
+    (data / "config.yaml").write_text(f"web_dashboard_token: {FILE}\n")
+
+    engine = KompanyEngine()
+    monkeypatch.setattr(api, "_engine", engine)
+    assert engine.settings._file_dashboard_token == FILE  # the file's token was read, and is not used
+    assert _answers(engine) == 401
+    assert _answers(engine, token=OLD) == 401
+    assert _answers(engine, token=FILE) == 401
+    assert _answers(engine, cookie=old_cookie) == 401
+    assert engine.dashboard_token_was_set()
+    for entrance in ("dashboard-local", "api"):
+        with pytest.raises(ApprovalRefused):
+            engine.set_credential("web_dashboard_token", NEW, actor=Actor(entrance))
+    local = TestClient(api.app, base_url="http://127.0.0.1:8000")
+    assert local.post("/credentials", json={"name": "web_dashboard_token", "value": NEW}).status_code in (401, 403)
+
+    done = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()", "credential-set",
+                           "web_dashboard_token", "--value", NEW], capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _answers(engine, token=NEW) == 401  # the running engine still refuses it: a restart is needed
+    engine.db.close()
+
+    engine = KompanyEngine()
+    monkeypatch.setattr(api, "_engine", engine)
+    try:
+        assert _answers(engine, token=NEW) == 200
+        assert _answers(engine, token=OLD) == 401 and _answers(engine, token=FILE) == 401
+        assert _answers(engine, cookie=old_cookie) == 401
+        assert _answers(engine, cookie=_dashboard_session_value(NEW)) == 200
     finally:
         engine.db.close()
 

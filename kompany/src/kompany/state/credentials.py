@@ -64,6 +64,13 @@ class CredentialDoesNotOpen(CredentialVaultError):
                          f"`kompany credential-set {name}`")
 
 
+CLOSED_LOGIN_TEXT = (
+    "the stored dashboard login cannot be opened with the current vault key, so the dashboard and the API are "
+    "closed; neither the old token nor a token in config.yaml works. First run "
+    "`kompany credential-set web_dashboard_token` (it asks for the new token and does not show it). Then restart "
+    "Kompany: without that the running engine refuses the new token too. Then log in with the new token")
+
+
 def closed_token() -> str:
     """Stands in for a stored login token that does not open.
 
