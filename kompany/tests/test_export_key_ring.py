@@ -126,3 +126,33 @@ def test_cut_off_E2_an_incomplete_upload_is_no_backup(folder, stored):  # noqa: 
     assert list(client._store) == [good["key"]]           # nothing half, and the old one was not pruned
     client.put_object.side_effect = real_put
     assert rb.upload_bundle(cfg, data, client=client)["pruned"] == 1
+
+
+@pytest.mark.parametrize("name", ["data #2", "data?x", "data%23"])
+def test_step5_read_only_uris_escape_hash_question_and_percent(tmp_path, name):
+    import sqlite3
+
+    from kompany.state import import_state as ist
+
+    data = tmp_path / name
+    data.mkdir()
+    db = data / "kompany.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, "
+                 "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")
+    conn.execute("INSERT INTO credential_vault (name, ciphertext) VALUES ('a', 'b')")
+    conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+                 "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")
+    conn.execute("INSERT INTO company_config (key, value) VALUES ('import_id', 'number-1')")
+    conn.commit()
+    conn.close()
+    assert eb._folder_has_vault_data(data) is True
+    assert ist.number_in_database(data) == "number-1"
+    empty = tmp_path / (name + "-empty")
+    empty.mkdir()
+    conn = sqlite3.connect(str(empty / "kompany.db"))
+    conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, "
+                 "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")
+    conn.commit()
+    conn.close()
+    assert eb._folder_has_vault_data(empty) is False

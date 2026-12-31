@@ -87,6 +87,7 @@ class BackupCheck:
     hard: list[str] = field(default_factory=list)
     to_confirm: list[str] = field(default_factory=list)
     other_folders: list[str] = field(default_factory=list)
+    reasons: dict[str, str] = field(default_factory=dict)
 
 
 def _state_of(b) -> str:
@@ -239,7 +240,11 @@ def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
             # "no-fingerprint" opened by another key is proved safe; for an unknown file keep the person in the loop
             unproved = state in NEEDS_A_PERSON and not (state == "no-fingerprint" and b.opened_by is not None)
             if unproved or logs or (callable(may_need) and may_need(kid)):
-                check.to_confirm.append(str(b.path))
+                path_text = str(b.path)
+                check.to_confirm.append(path_text)
+                why = getattr(b, "why", None)
+                if why:
+                    check.reasons[path_text] = str(why)
     folders = {Path(b.path).parent for b in found} | {Path(data_dir) / "backups"} | {Path(f) for f in also}
     leftovers = set()
     log_suffixes = ("-wal", "-shm", "-journal")
@@ -257,15 +262,24 @@ def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
     return check
 
 
-def confirm_unneeded(paths: list[str], ask: Callable[[str], str]) -> list[str]:
+def confirm_unneeded(paths: list[str], ask: Callable[[str], str],
+                     reasons: dict[str, str] | None = None) -> list[str]:
     """Each backup that may hold rows under the key, confirmed one by one in writing; raises when one is not."""
+    reasons = reasons or {}
     confirmed = []
     for path in paths:
         sentence = f"{path} is not needed"
+        why = str(reasons.get(path) or "").strip()
+        reason = f"The reason: {why.rstrip('.')}. " if why else ""
+        if why and any(w in why.lower() for w in ("not there", "could not be read", "symbolic link", "not seen")):
+            advice = ("First mount the folder or fix its permissions, then run again; or, if it is still not "
+                      "needed, delete it by hand")
+        else:
+            advice = "Delete it by hand"
         answer = (ask(f"Kompany could not prove that {path} has no rows under the key that is retired (it is damaged, "
                       "mixed, without a fingerprint, has a -wal/-journal beside it, or may be live and could not be "
                       "opened). It may hold rows under the key that is retired, and they will never open again. "
-                      f"Delete it by hand, or type exactly: {sentence}") or "").strip()
+                      f"{reason}{advice}, or type exactly: {sentence}") or "").strip()
         if answer != sentence:
             raise _refused(f"{path} was neither deleted nor confirmed as not needed; nothing was changed")
         confirmed.append(path)
@@ -300,7 +314,7 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
                        "backups, the keychain and older programs. Nothing was changed")
     check = check_backups(data_dir, also, entry["key"])
     _refuse_for(check, kid)
-    confirmed = confirm_unneeded(check.to_confirm, ask)
+    confirmed = confirm_unneeded(check.to_confirm, ask, check.reasons)
     _ask_exact(ask, f"Retiring key {kid} deletes it for good; {UNSEEN_WARNING}.", kid, "the key id")
     with _folder_alone(data_dir) as held_folder:
         conn = held_folder.conn
