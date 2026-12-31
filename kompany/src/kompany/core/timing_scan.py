@@ -54,12 +54,19 @@ _KEY_PATTERNS = (
     re.compile("-" * 5 + r"\s*BEGIN", re.IGNORECASE),
     re.compile(r"(?:pass" + r"word|passwd|tok" + r"en|secret|api[_-]?key)\s*[=:]", re.IGNORECASE),
     re.compile(r"\bBearer\s", re.IGNORECASE),
+    # A name ending in KEY or PASS carrying a value (for example DB_KEY=...).
+    re.compile(
+        r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9_.-]*(?:KEY|PASS(?:WORD|WD)?)\s*[=:]",
+        re.IGNORECASE,
+    ),
+    # Environment file names such as .env or .env.local.
+    re.compile(r"\.env\b", re.IGNORECASE),
 )
 
 _TAILNET = re.compile(r"[A-Za-z0-9-]+\.ts\.net\b", re.IGNORECASE)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _URL = re.compile(r"https?://", re.IGNORECASE)
-_LOCAL_PATH = re.compile(r"/home/|/Users/|~/|(?<![A-Za-z0-9])[A-Za-z]:\\")
+_LOCAL_PATH = re.compile(r"/home/|/Users/|/proc/|/var/log/|~/|(?<![A-Za-z0-9])[A-Za-z]:\\")
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 _MONEY = re.compile(
     r"[€$£]\s*\d"

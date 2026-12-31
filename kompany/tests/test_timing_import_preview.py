@@ -20,6 +20,7 @@ from kompany.core.timing_import import (
     TimingImportError,
     parse_timing_table,
     preview_timing_file,
+    read_known_import_bases,
     read_known_import_keys,
 )
 from kompany.interfaces.cli_parts.timing import timing_app
@@ -36,13 +37,25 @@ def _file(folder: str, text: str) -> str:
     return path
 
 
-def _db(folder: str, keys: tuple[str, ...] = (), *, table: bool = True, name: str = "db.sqlite") -> str:
+def _db(
+    folder: str,
+    keys: tuple[str, ...] = (),
+    *,
+    table: bool = True,
+    name: str = "db.sqlite",
+    stored_basis: str = "measured",
+    basis_by_import: dict[str, str] | None = None,
+) -> str:
     path = os.path.join(folder, name)
     conn = sqlite3.connect(path)
     if table:
-        conn.execute("CREATE TABLE timing_spans (import_key TEXT UNIQUE)")
+        conn.execute("CREATE TABLE timing_spans (import_key TEXT UNIQUE, basis TEXT)")
         conn.executemany(
-            "INSERT INTO timing_spans (import_key) VALUES (?)", [(k,) for k in keys]
+            "INSERT INTO timing_spans (import_key, basis) VALUES (?, ?)",
+            [
+                (k, (basis_by_import or {}).get(k, stored_basis))
+                for k in keys
+            ],
         )
     conn.commit()
     conn.close()
@@ -117,6 +130,33 @@ class PreviewFileTest(unittest.TestCase):
             lines = preview_timing_file(md, db)
             self.assertIn("would add 1 rows, skip 1 rows already imported", lines[1])
             self.assertEqual(_sha(db), before)
+
+    def test_counts_stored_rows_that_differ_only_in_basis(self):
+        with tempfile.TemporaryDirectory() as folder:
+            md = _file(folder, HEADER + ROW + "\n" + OTHER + "\n")
+            report = parse_timing_table(HEADER + ROW + "\n" + OTHER + "\n")
+            key = report.rows[0].import_key
+            db = _db(folder, (key,), basis_by_import={key: "estimated"})
+            self.assertEqual(
+                read_known_import_bases(db, [key]), {key: "estimated"}
+            )
+            before = _sha(db)
+            lines = preview_timing_file(md, db)
+            self.assertIn(
+                "stored rows with the same fields and a different basis: 1 rows", lines
+            )
+            self.assertIn("would add 1 rows, skip 1 rows already imported", lines[1])
+            self.assertEqual(_sha(db), before)
+
+    def test_same_basis_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            md = _file(folder, HEADER + ROW + "\n")
+            key = parse_timing_table(HEADER + ROW + "\n").rows[0].import_key
+            db = _db(folder, (key,), stored_basis="measured")
+            lines = preview_timing_file(md, db)
+            self.assertIn(
+                "stored rows with the same fields and a different basis: 0 rows", lines
+            )
 
 
 class ImportCommandTest(unittest.TestCase):

@@ -25,7 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Mapping
 
 from kompany.core.timing_scan import scan_hits
 
@@ -473,8 +473,8 @@ def _line_list(numbers: list[int]) -> str:
 _KNOWN_KEYS_CHUNK = 500
 
 
-def read_known_import_keys(db_path: str | Path, keys: Iterable[str]) -> set[str]:
-    """Keys already stored, read through a ``file:...?mode=ro`` URI.
+def read_known_import_bases(db_path: str | Path, keys: Iterable[str]) -> dict[str, str]:
+    """Stored ``import_key -> basis`` map, read through a ``mode=ro`` URI.
 
     The connection is read-only and never creates the file or its tables.
     A missing ``timing_spans`` table counts as no stored keys.
@@ -493,36 +493,53 @@ def read_known_import_keys(db_path: str | Path, keys: Iterable[str]) -> set[str]
         except sqlite3.Error:
             raise TimingImportError("cannot read the timing database") from None
         if not wanted or not has_table:
-            return set()
-        found: set[str] = set()
+            return {}
+        found: dict[str, str] = {}
         for i in range(0, len(wanted), _KNOWN_KEYS_CHUNK):
             chunk = wanted[i : i + _KNOWN_KEYS_CHUNK]
             marks = ",".join("?" for _ in chunk)
             try:
                 rows = conn.execute(
-                    f"SELECT import_key FROM timing_spans WHERE import_key IN ({marks})",
+                    f"SELECT import_key, basis FROM timing_spans "
+                    f"WHERE import_key IN ({marks})",
                     chunk,
                 ).fetchall()
             except sqlite3.Error:
                 raise TimingImportError("cannot read the timing database") from None
-            found.update(row[0] for row in rows if row[0])
+            found.update({row[0]: row[1] or "" for row in rows if row[0]})
         return found
     finally:
         conn.close()
 
 
+def read_known_import_keys(db_path: str | Path, keys: Iterable[str]) -> set[str]:
+    """Stored import keys only, read through a ``file:...?mode=ro`` URI."""
+    return set(read_known_import_bases(db_path, keys))
+
+
 def preview_timing_file(path: str, db_path: str | Path) -> list[str]:
     """Parse ``path`` and compare with stored rows, reading the DB only."""
     report = read_timing_file(path)
-    known = read_known_import_keys(db_path, (r.import_key for r in report.rows))
-    return preview_lines(report, known)
+    stored = read_known_import_bases(db_path, (r.import_key for r in report.rows))
+    return preview_lines(report, set(stored), stored)
 
 
-def preview_lines(report: ParseReport, known_keys: set[str] | frozenset[str]) -> list[str]:
+def preview_lines(
+    report: ParseReport,
+    known_keys: set[str] | frozenset[str],
+    stored_bases: Mapping[str, str] | None = None,
+) -> list[str]:
     """Plain-text preview: counts and line numbers only, never content."""
     new = [r for r in report.rows if r.import_key not in known_keys]
     skipped = len(report.rows) - len(new)
     basis = Counter(r.basis for r in new)
+    different_basis = 0
+    if stored_bases:
+        different_basis = sum(
+            1
+            for r in report.rows
+            if r.import_key in stored_bases and stored_bases[r.import_key] != r.basis
+        )
     lines = [
         f"timing tables found: {report.tables_found}",
         f"would add {len(new)} rows, skip {skipped} rows already imported",
@@ -538,6 +555,7 @@ def preview_lines(report: ParseReport, known_keys: set[str] | frozenset[str]) ->
             f"rows equal to an earlier row in this file: {report.repeated_in_file} "
             "(kept apart by their occurrence number)"
         ),
+        f"stored rows with the same fields and a different basis: {different_basis} rows",
         (
             f"rejected by the scan: {len(report.rejected_lines)} rows, "
             f"lines {_line_list(report.rejected_lines)}"

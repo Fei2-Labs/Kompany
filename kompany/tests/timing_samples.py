@@ -24,6 +24,8 @@ def key_like_samples() -> dict[str, str]:
         "password": _join("pass", "word=", "x"),
         "token": _join("tok", "en=", "x"),
         "bearer": _join("Bear", "er ", "x"),
+        "key name": _join("DB_", "KEY=", "x"),
+        "pass name": _join("DEMO_", "PASS=", "x"),
     }
 
 
@@ -60,6 +62,16 @@ def local_path_samples() -> dict[str, str]:
         "tilde": _join("~", "/notes"),
         "tilde after a word": _join("in~", "/notes"),
         "windows": _join("C:", "\\", "work"),
+        "proc": _join("/pr", "oc/", "1/environ"),
+        "var log": _join("/var/", "log/", "auth.log"),
+    }
+
+
+def env_file_samples() -> dict[str, str]:
+    return {
+        "env": _join(".en", "v"),
+        "env local": _join(".en", "v", ".local"),
+        "named env": _join("demo", ".en", "v"),
     }
 
 
@@ -91,6 +103,7 @@ def all_hit_samples() -> dict[str, str]:
         key_like_samples(),
         address_samples(),
         local_path_samples(),
+        env_file_samples(),
         long_run_samples(),
         money_samples(),
     ):

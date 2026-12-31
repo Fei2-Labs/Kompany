@@ -34,6 +34,11 @@ class KeyLikeTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn(KEY_LIKE, scan_hits(text))
 
+    def test_env_file_names_hit(self):
+        for name, text in s.env_file_samples().items():
+            with self.subTest(name=name):
+                self.assertIn(KEY_LIKE, scan_hits(text))
+
 
 class AddressTest(unittest.TestCase):
     def test_ip_addresses(self):
