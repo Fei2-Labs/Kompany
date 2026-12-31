@@ -361,8 +361,12 @@ class KompanySettingsOps:
     def delete_credential(self, name: str) -> dict[str, Any]:
         return self._engine.delete_credential(name, actor=_sdk_actor())
 
-    def rotate_credential_key(self, new_vault_key: str) -> dict[str, Any]:
-        return self._engine.rotate_credential_key(new_vault_key, actor=_sdk_actor())
+    def rotate_credential_key(self, new_vault_key: str = "") -> dict[str, Any]:
+        """Refused: raises ``VaultKeyRotationRefused`` naming ``kompany vault rotate-key``.
+
+        The key given here is not used, checked or passed on.
+        """
+        return self._engine.rotate_credential_key("", actor=_sdk_actor())
 
     def list_tool_policies(self, agent_role: str | None = None) -> list[dict[str, Any]]:
         """List tool authorization policies."""

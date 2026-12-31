@@ -182,11 +182,7 @@
       <h2 class="set-h">// CREDENTIALS</h2>
       <p class="set-note">Raw vault entries (values stay encrypted — never shown). Each supported credential is listed; ones marked <em>(add)</em> aren't in the vault yet — type a value to store it. Update writes a new value; delete removes the entry (the integration using it shows as not connected).</p>
       <div id="cr-list" class="set-meta">loading…</div>
-      <div class="set-meta" style="margin-top:14px">Rotate vault key — re-encrypts every stored credential with a new key. Save the new key: it replaces KOMPANY_VAULT_KEY.</div>
-      <div class="set-row"><label for="cr-newkey">New vault key</label><input id="cr-newkey" type="password" autocomplete="off" placeholder="new Fernet key"></div>
-      <div class="set-control">
-        <button type="button" id="cr-rotate" class="onb-btn onb-btn-discuss">[ ⟳ ROTATE KEY ]</button>
-      </div>
+      <div class="set-meta" id="cr-rotation-note" style="margin-top:14px">The vault key is rotated only on the command line, with every Kompany program stopped: <code>kompany vault rotate-key</code> (after a leak: <code>kompany vault rotate-key --compromised</code>).</div>
       <div class="set-result" id="cr-result" hidden></div>
     </div>
 
@@ -909,35 +905,7 @@
     }
     crLoad();
 
-    // Rotate vault key — two-stage confirm; re-encrypts every entry.
-    const crRotate = document.getElementById("cr-rotate");
-    let crRotateConfirm = false;
-    crRotate.addEventListener("click", async () => {
-      const newKey = document.getElementById("cr-newkey").value.trim();
-      if (!newKey) { crShow("new vault key required", false); return; }
-      if (!crRotateConfirm) {
-        crRotateConfirm = true;
-        crRotate.textContent = "[ ⟳ CONFIRM — re-encrypts the whole vault ]";
-        crShow("click again to confirm key rotation — update KOMPANY_VAULT_KEY afterwards", true);
-        return;
-      }
-      crRotate.disabled = true;
-      try {
-        const r = await fetch("/credentials/rotate-key", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ new_vault_key: newKey }),
-        });
-        const d = await r.json().catch(() => ({}));
-        if (r.ok) { crShow(`✓ key rotated (${d.rotated ?? "?"} entries) — set KOMPANY_VAULT_KEY to the new key`, true); document.getElementById("cr-newkey").value = ""; }
-        else crShow("✗ " + (d.detail || "rotation failed"), false);
-      } catch (e) { crShow("rotation failed: " + e.message, false); }
-      finally {
-        crRotate.disabled = false;
-        crRotateConfirm = false;
-        crRotate.textContent = "[ ⟳ ROTATE KEY ]";
-      }
-    });
+    // The vault key is rotated on the command line only (kompany vault rotate-key); no form here.
 
     // ----- Workspaces (issue #15: one isolated data dir per brand) ------
     const wsList = document.getElementById("ws-list");

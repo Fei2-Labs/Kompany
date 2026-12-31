@@ -218,14 +218,60 @@ def import_bundle(
             "Could not decrypt bundle: wrong passphrase or corrupted file"
         ) from exc
 
-    from kompany.core.data_folder import create_data_folder
-
-    create_data_folder(data_dir)
-    # Before anything is written: the key this folder will use afterwards
-    # must open every stored credential of the bundle, and the folder's own
-    # key must not get lost (state/vault_check.py).
+    # Before anything is written, and without making the target: the key this
+    # folder will use afterwards must open every stored credential of the
+    # bundle, and the folder's own key must not get lost (state/vault_check.py).
+    # The check works in a private folder outside the target.
     if check_keys:  # off only for a merge, which reads the bundle into a scratch folder
         check_bundle_keys(payload, data_dir)
+    made = _make_target(data_dir)
+    finished = False
+    try:
+        written = _write_members(payload, data_dir, db_path)
+        finished = True
+    finally:
+        if not finished:
+            _remove_made(made)
+    marker = data_dir / EXPORTED_MARKER
+    if marker.exists():
+        marker.unlink()
+    return {
+        "data_dir": str(data_dir),
+        "files": written,
+        "bundle_created_at": header.get("created_at"),
+        "imported_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def _make_target(data_dir: Path) -> list[Path]:
+    """Create the target (0700) and missing parents; return the folders this run made, outermost first."""
+    from kompany.core.data_folder import create_data_folder
+
+    missing = []
+    p = Path(data_dir)
+    while not p.exists() and p != p.parent:
+        missing.append(p)
+        p = p.parent
+    create_data_folder(data_dir)
+    return list(reversed(missing))
+
+
+def _remove_made(made: list[Path]) -> None:
+    """After a failure: remove the folders this run made (the target with what was written into it, then
+    the parents it made, innermost first, only while empty). A folder that existed before is never touched."""
+    import shutil
+
+    if not made:
+        return
+    shutil.rmtree(made[-1], ignore_errors=True)
+    for folder in reversed(made[:-1]):
+        try:
+            folder.rmdir()
+        except OSError:
+            break
+
+
+def _write_members(payload: bytes, data_dir: Path, db_path: Path) -> list[str]:
     # Stale WAL/SHM from a previous db must not shadow the imported snapshot.
     for suffix in ("-wal", "-shm"):
         sidecar = db_path.with_name(db_path.name + suffix)
@@ -260,15 +306,7 @@ def import_bundle(
                 os.close(fd)
             written.append(str(ext_rel) if ext_rel is not None else target.name)
 
-    marker = data_dir / EXPORTED_MARKER
-    if marker.exists():
-        marker.unlink()
-    return {
-        "data_dir": str(data_dir),
-        "files": written,
-        "bundle_created_at": header.get("created_at"),
-        "imported_at": datetime.now(UTC).isoformat(),
-    }
+    return written
 
 
 class BundleKeyMismatch(ValueError):
@@ -335,7 +373,7 @@ def check_bundle_keys(payload: bytes, data_dir: Path) -> None:
     if db_bytes is None:
         return
     key_afterwards = os.environ.get("KOMPANY_VAULT_KEY", "").strip() or bundle_key or own
-    work = Path(tempfile.mkdtemp(prefix="kompany-import-check-", dir=str(data_dir)))
+    work = Path(tempfile.mkdtemp(prefix="kompany-import-check-"))  # private (0700), outside the target
     try:
         os.chmod(work, 0o700)
         db = work / DB_FILENAME

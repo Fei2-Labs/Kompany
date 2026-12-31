@@ -111,7 +111,7 @@ def backups_using(data_dir: Path) -> dict[str, int]:
         fp = meta.get("vault_key_fingerprint")
         if not fp and ring is not None and Path(meta.get("path", "")).exists():
             try:
-                conn = sqlite3.connect(f"file:{meta['path']}?mode=ro", uri=True)
+                conn = sqlite3.connect(kr.sqlite_uri(meta["path"]), uri=True)
                 try:
                     rows = _rows(conn)
                 finally:
@@ -131,7 +131,7 @@ def status(data_dir: Path) -> dict:
     from kompany.core.restore_cli import read_mark
 
     data_dir = Path(data_dir)
-    out: dict = {"data_dir": str(data_dir), "keys": [], "problems": []}
+    out: dict = {"data_dir": str(data_dir), "keys": [], "problems": [], "unopened": [], "waiting": []}
     try:
         ring = kr.load_keyring(data_dir)
     except kr.KeyringError as exc:
@@ -141,10 +141,20 @@ def status(data_dir: Path) -> dict:
     db = data_dir / "kompany.db"
     if db.exists():
         try:
-            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            conn = sqlite3.connect(kr.sqlite_uri(db), uri=True, timeout=2)
             try:
                 fp = kr.db_fingerprint(conn)
                 out["stored_credentials"] = kr.vault_rows(conn)
+                if ring is not None and fp is not None and kr.find(ring, fp) is not None \
+                        and kr.find(ring, fp)["status"] != "retired":
+                    from kompany.core.vault_start import _opens, _rows as rows_of
+
+                    current = kr.find(ring, fp)["key"]
+                    others = [e["key"] for e in kr.usable(ring) if e["key"] != current]
+                    for name, token in rows_of(conn):
+                        if _opens(current, token):
+                            continue
+                        (out["waiting"] if any(_opens(k, token) for k in others) else out["unopened"]).append(name)
             finally:
                 conn.close()
         except sqlite3.Error as exc:
@@ -170,6 +180,14 @@ def status(data_dir: Path) -> dict:
     progress = data_dir / ".vault-rotation.json"
     out["unfinished"] = json.loads(progress.read_text()).get("flow") if progress.exists() else None
     out["restore_mark"] = read_mark(data_dir) is not None
+    try:
+        from kompany.core.keychain_cleanup import keychain_info
+
+        matched = kr.find(ring, fp) if ring is not None and fp else None
+        current_key = matched.get("key") if matched and matched["status"] != "retired" else None
+        out["keychain"] = keychain_info(current_key)
+    except Exception as exc:  # noqa: BLE001 — the report says it could not be looked at
+        out["keychain"] = {"answer": "unknown", "why": type(exc).__name__}
     return out
 
 
@@ -258,7 +276,7 @@ def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = 
         if old_ring is not None:
             ring["saved_files"] = old_ring.get("saved_files", [])
         kr.save_keyring(data_dir, ring)
-        kr.write_key_file(data_dir, key)
+        kr.set_key_file(data_dir, key)
         kr.write_db_fingerprint(conn, key)
         AuditLog(_HeldConnection(conn)).record(
             "credential_vault.repaired", "The key ring was connected to the data again",

@@ -43,7 +43,8 @@ def _read_here(service: str, account: str) -> dict:
 def probe_command() -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "keychain-probe"]
-    return [sys.executable, "-m", "kompany.state.keychain_probe"]
+    # -I: neither the current folder nor PYTHON* variables can put code into the child (CISO 7.2).
+    return [sys.executable, "-I", "-m", "kompany.state.keychain_probe"]
 
 
 def read_keychain() -> dict:
@@ -57,9 +58,13 @@ def read_keychain() -> dict:
     except OSError as exc:
         return {"answer": "unknown", "why": f"could not be started ({exc.strerror})"}
     try:
-        return json.loads(out.stdout.strip().splitlines()[-1])
+        answer = json.loads(out.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"answer": "unknown", "why": "no clear answer"}
+    if not isinstance(answer, dict) or answer.get("answer") not in ("found", "none", "unknown") or (
+            answer["answer"] == "found" and not isinstance(answer.get("key"), str)):
+        return {"answer": "unknown", "why": "no clear answer"}
+    return answer
 
 
 def main() -> int:

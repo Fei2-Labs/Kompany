@@ -58,10 +58,14 @@ class StartChoice:
 
 
 def _rows(conn) -> list[tuple[str, bytes | None]]:
+    import sqlite3
+
     try:
         rows = conn.execute("SELECT name, ciphertext FROM credential_vault").fetchall()
-    except Exception:  # noqa: BLE001
-        return []
+    except sqlite3.OperationalError as exc:
+        if kr.no_such_table(exc):
+            return []
+        raise
     out = []
     for row in rows:
         value = row[1]
@@ -98,9 +102,16 @@ def _held_alone(data_dir: Path):
     return folder.exclusive()
 
 
-def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
-    """Decide the key for this start (see the module text); raises :class:`VaultStartRefused`."""
+def choose_key(data_dir: Path, db, audit=None, _again: int = 0) -> StartChoice:
+    """Decide the key for this start (see the module text); raises :class:`VaultStartRefused`.
+
+    ``_again``: how often this start looked again because another program set
+    the folder up meanwhile; once is allowed, a second time is refused.
+    """
     data_dir = Path(data_dir)
+    if _again > 1:
+        raise VaultStartRefused("the key of this folder changed twice while this start looked at it; Kompany does "
+                                "not start. Run `kompany vault status`")
     settled = _settle_unfinished(data_dir, db)
     fp = kr.db_fingerprint(db)
     rows = _rows(db)
@@ -119,7 +130,7 @@ def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
                 f"the database uses vault key {kr.key_id(fp)}, but the key ring {kr.keyring_path(data_dir)} is "
                 "missing. Kompany does not start and does not make a new key. Run `kompany vault repair` "
                 "(with `--from-stdin` if you have the key elsewhere)")
-        return _first_start(data_dir, db, rows, audit)
+        return _first_start(data_dir, db, rows, audit, _again)
     if fp is None:
         return _case_h(data_dir, db, ring, rows, audit)
     entry = kr.find(ring, fp)
@@ -146,6 +157,11 @@ def choose_key(data_dir: Path, db, audit=None) -> StartChoice:
     _key_file_matches(data_dir, ring, choice, audit)
     _mixed_rows(data_dir, db, ring, rows, choice, audit)
     choice.notes = settled + choice.notes + _saved_file_reminders(data_dir, choice.key)
+    from kompany.core.vault_compromised import unfinished_note
+
+    unfinished = unfinished_note(kr.load_keyring(data_dir))
+    if unfinished:
+        choice.notes.append(unfinished)
     env = _env_key()
     if env and env != choice.key:
         choice.env_differs = True
@@ -159,6 +175,7 @@ def _settle_unfinished(data_dir: Path, db) -> list[str]:
     from kompany.core import vault_rotate
 
     pending = (vault_rotate.progress_path(data_dir).exists()
+               or any(data_dir.glob(vault_rotate.PROGRESS_FILENAME + ".tmp-*"))
                or any(data_dir.glob(kr.KEYRING_FILENAME + ".tmp-*"))
                or any(data_dir.glob(kr.KEY_FILENAME + ".tmp-*")))
     if not pending:
@@ -167,8 +184,13 @@ def _settle_unfinished(data_dir: Path, db) -> list[str]:
     if progress.get("flow") == "unreadable":
         raise VaultStartRefused(f"the progress file {vault_rotate.PROGRESS_FILENAME} cannot be read; run "
                                 "`kompany vault status` and `kompany vault repair`")
-    if progress and progress.get("flow") != "rotate":
-        return []  # the compromised flow and imports are settled by their own steps
+    flow = progress.get("flow")
+    if progress and flow not in ("rotate", "compromised"):
+        return []  # imports are settled by their own steps
+    leftovers = (any(data_dir.glob(kr.KEYRING_FILENAME + ".tmp-*"))
+                 or any(data_dir.glob(kr.KEY_FILENAME + ".tmp-*")))
+    if flow == "compromised" and not leftovers and not _compromised_not_begun(data_dir, progress):
+        return []  # it began: the ring tells the state (table C, or a note), the file stays for --resume
     held = _held_alone(data_dir)
     if held is None:
         raise VaultStartRefused("a vault key rotation was cut off and the folder cannot be locked to settle it; "
@@ -177,10 +199,27 @@ def _settle_unfinished(data_dir: Path, db) -> list[str]:
 
     try:
         with held:
-            return vault_rotate.settle_at_start(data_dir, db)
+            notes = vault_rotate.settle_at_start(data_dir, db)
+            if flow == "compromised":
+                from kompany.core import vault_compromised
+
+                notes += vault_compromised.settle_at_start(data_dir, progress)
+            return notes
     except FolderInUse as exc:
         raise VaultStartRefused(f"a vault key rotation was cut off; settling it needs the folder alone, but "
                                 f"{exc}. Stop the other programs and start again") from exc
+    except kr.KeyringError as exc:
+        raise VaultStartRefused(f"a vault key rotation was cut off, and {exc}") from exc
+
+
+def _compromised_not_begun(data_dir: Path, progress: dict) -> bool:
+    """Row L1 (the ring still has the compromised key as current) or L9 (it is already retired)."""
+    try:
+        ring = kr.load_keyring(data_dir)
+    except kr.KeyringError:
+        return False
+    entry = kr.find(ring, progress.get("from", "")) if ring else None
+    return entry is not None and entry["status"] in ("current", "retired")
 
 
 def _saved_file_reminders(data_dir: Path, current_key: str) -> list[str]:
@@ -221,14 +260,21 @@ def _case_b(data_dir: Path, ring: dict, entry: dict, audit) -> StartChoice:
     try:
         with held:
             ring = kr.load_keyring(data_dir)
+            again = kr.find(ring, entry["fingerprint"]) if ring else None
+            if again is None or again["status"] != "previous":
+                raise VaultStartRefused("the key ring changed while this start looked at it (the older key the "
+                                        "database uses is no longer a previous key there); start again, or run "
+                                        "`kompany vault status`")
             old = kr.current(ring)
             old["status"] = "previous"
-            kr.find(ring, entry["fingerprint"])["status"] = "current"
+            again["status"] = "current"
             kr.save_keyring(data_dir, ring)
-            kr.write_key_file(data_dir, entry["key"])
+            kr.set_key_file(data_dir, entry["key"])
     except FolderInUse as exc:
         raise VaultStartRefused(f"the database uses an older key of the ring; switching to it needs the folder "
                                 f"alone, but {exc}") from exc
+    except kr.KeyringError as exc:
+        raise VaultStartRefused(str(exc)) from exc
     _audit(audit, "credential_vault.key_from_data",
            "The database uses an older key of the ring; it is the current key again",
            {"current": kr.key_id(entry["fingerprint"]), "previous": kr.key_id(old["fingerprint"])})
@@ -250,14 +296,12 @@ def _key_file_matches(data_dir: Path, ring: dict, choice: StartChoice, audit) ->
 
     try:
         with held:
-            ring = kr.load_keyring(data_dir)
-            if on_disk and kr.is_valid_key(on_disk) and kr.find(ring, key_fingerprint(on_disk)) is None:
-                ring["keys"].append(kr.entry(on_disk, "key file", "previous"))
-                kr.save_keyring(data_dir, ring)
-            kr.write_key_file(data_dir, choice.key)
+            kr.set_key_file(data_dir, choice.key)
     except FolderInUse as exc:
         raise VaultStartRefused(f"the key file does not hold the current key; correcting it needs the folder "
                                 f"alone, but {exc}") from exc
+    except kr.KeyringError as exc:
+        raise VaultStartRefused(str(exc)) from exc
     old_id = kr.key_id(key_fingerprint(on_disk)) if on_disk and kr.is_valid_key(on_disk) else "none"
     _audit(audit, "credential_vault.key_file_corrected", "The key file now holds the current key",
            {"was": old_id, "now": kr.key_id(key_fingerprint(choice.key))})
@@ -288,16 +332,18 @@ def _case_h(data_dir: Path, db, ring: dict, rows, audit) -> StartChoice:
                 kr.find(ring, chosen["fingerprint"])["status"] = "current"
                 kr.save_keyring(data_dir, ring)
             if kr.read_key_file(data_dir) != chosen["key"]:
-                kr.write_key_file(data_dir, chosen["key"])
+                kr.set_key_file(data_dir, chosen["key"])
             kr.write_db_fingerprint(db, chosen["key"])
             db.commit()
     except FolderInUse as exc:
         raise VaultStartRefused(f"the first set-up of this folder was cut off; finishing it needs the folder "
                                 f"alone, but {exc}") from exc
+    except kr.KeyringError as exc:
+        raise VaultStartRefused(str(exc)) from exc
     return StartChoice(chosen["key"], "H", notes=["the first set-up of the key ring was finished"])
 
 
-def _first_start(data_dir: Path, db, rows, audit) -> StartChoice:
+def _first_start(data_dir: Path, db, rows, audit, again: int = 0) -> StartChoice:
     """Case I: no ring and no fingerprint. An older folder moves to the ring, or a new installation."""
     from kompany.state.keychain_probe import read_keychain
 
@@ -320,15 +366,19 @@ def _first_start(data_dir: Path, db, rows, audit) -> StartChoice:
             if (rows and _opens_all(keychain["key"], rows)) or not rows:
                 chosen = ("keychain", keychain["key"])
     if chosen is None:
-        if rows or file_key or env:
+        if rows or file_key is not None or env:
             looked = [f"KOMPANY_VAULT_KEY: {'opens nothing' if env else 'not set'}",
-                      f"key file: {'not a key' if file_key and not kr.is_valid_key(file_key) else 'does not open the data' if file_key else 'none'}",
+                      f"key file: {'empty' if file_key == '' else 'not a key' if file_key and not kr.is_valid_key(file_key) else 'does not open the data' if file_key else 'none'}",
                       f"keychain: {keychain['answer'] if keychain else 'not read'}"
                       + (f" ({keychain.get('why')})" if keychain and keychain.get('why') else "")]
             if keychain and keychain["answer"] == "unknown":
                 looked.append("unlock the keychain, or set KOMPANY_VAULT_KEYCHAIN=off if it is not used")
+            if file_key == "" and not rows and not env:
+                looked.append(f"if this is a new installation with nothing stored, delete the empty "
+                              f"{kr.key_file_path(data_dir)}; Kompany does not do that on its own")
             raise VaultStartRefused(
-                f"no key that opens all {len(rows)} stored credentials of this folder was found ("
+                (f"no key that opens all {len(rows)} stored credentials of this folder was found (" if rows else
+                 "no usable vault key was found for this folder (")
                 + "; ".join(looked) + "). Kompany does not start and does not make a new key. Put the key in "
                 "place, or run `kompany vault repair --from-stdin`")
         if keychain and keychain["answer"] == "unknown":
@@ -336,7 +386,7 @@ def _first_start(data_dir: Path, db, rows, audit) -> StartChoice:
                 f"this looks like a new installation, but the keychain cannot be read ({keychain.get('why')}). "
                 "Kompany does not make a key while it might be there: unlock the keychain, or set "
                 "KOMPANY_VAULT_KEYCHAIN=off if it is not used")
-        return _new_installation(data_dir, db, audit)
+        return _new_installation(data_dir, db, audit, again)
     source, key = chosen
     ring = kr.new_ring(key, source)
     for other_source, other in legal:
@@ -350,9 +400,9 @@ def _first_start(data_dir: Path, db, rows, audit) -> StartChoice:
             raise FolderInUse("the folder lock is not available")
         with held:
             if kr.load_keyring(data_dir) is not None:  # another program was first
-                return choose_key(data_dir, db, audit)
+                return choose_key(data_dir, db, audit, again + 1)
             kr.save_keyring(data_dir, ring)  # ring, key file, fingerprint last
-            kr.write_key_file(data_dir, key)
+            kr.set_key_file(data_dir, key)
             kr.write_db_fingerprint(db, key)
             db.commit()
     except FolderInUse:
@@ -404,19 +454,19 @@ def _alone_or_another_set_up(data_dir: Path, done, wait: float = 60.0):
             folder.hold(wait=wait)
 
 
-def _new_installation(data_dir: Path, db, audit) -> StartChoice:
+def _new_installation(data_dir: Path, db, audit, again: int = 0) -> StartChoice:
     held = _alone_or_another_set_up(data_dir, lambda: kr.keyring_path(data_dir).exists())
     if held is None:
-        return choose_key(data_dir, db, audit)
+        return choose_key(data_dir, db, audit, again + 1)
     try:
         with _entered(held):
             # Look again with the folder held: another program may have set it up meanwhile.
             if kr.load_keyring(data_dir) is not None or kr.read_key_file(data_dir) is not None \
                     or kr.db_fingerprint(db) or _rows(db):
-                return choose_key(data_dir, db, audit)
+                return choose_key(data_dir, db, audit, again + 1)
             key = Fernet.generate_key().decode("utf-8")
             kr.save_keyring(data_dir, kr.new_ring(key, "generated"))
-            kr.write_key_file(data_dir, key)
+            kr.set_key_file(data_dir, key)
             kr.write_db_fingerprint(db, key)
             db.commit()
     finally:

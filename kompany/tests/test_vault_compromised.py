@@ -1,0 +1,636 @@
+"""The rotation after a compromised key (design v10, section 5; table L1 to L9; CISO section 2 point 2, section 3 point 2).
+
+Every run is a child process (as the command line would be), so a cut-off
+can kill it. Each cut-off runs twice: the program is killed at that point,
+and a disk write fails there. Then Kompany starts in a fresh process; then
+``--resume`` finishes; the end is always: every stored credential opens
+with the new key, the compromised key is retired (its key deleted), and no
+key value is in any output, progress file or audit row.
+
+The keychain is a JSON file behind ``keychain_cleanup._read`` and ``_delete``;
+no test reaches a real one. Old backups, folder checks and the retirement
+run through the real code.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+from cryptography.fernet import Fernet
+
+from kompany.state import vault_keyring as kr
+from kompany.state.backup_rekey import sha256_of
+from kompany.state.vault_check import key_fingerprint
+
+from kompany.core.keychain_cleanup import UNREGISTERED_SENTENCE
+from kompany.core.vault_compromised import ENVIRONMENT_SENTENCE, RESTARTED_SENTENCE
+
+SECRET = "example-secret-value"
+RESUME = "kompany vault rotate-key --compromised --resume"
+
+
+@pytest.fixture
+def data(monkeypatch, tmp_path):
+    monkeypatch.delenv("KOMPANY_VAULT_KEY", raising=False)
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    monkeypatch.setenv("FAKE_KEYCHAIN", str(tmp_path / "keychain.json"))
+    monkeypatch.setenv("OLD_PROCESSES", "[]")
+    monkeypatch.setenv("COLUMNS", "2000")  # one message, one line
+    folder = Path(os.environ["KOMPANY_DATA_DIR"])
+    setup = textwrap.dedent('''
+        from kompany.core.engine import KompanyEngine
+        e = KompanyEngine(); e.initialize_company("Example Co", 1.0)
+        e.credentials.set("openai_api_key", "example-secret-value")
+        e.credentials.set("smtp_password", "example-second")
+        e.backups.create_backup(label="old-a")
+        e.backups.create_backup(label="old-b")
+    ''')
+    out = subprocess.run([sys.executable, "-c", setup], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    return folder
+
+
+def _start() -> dict:
+    script = textwrap.dedent('''
+        import json
+        from kompany.core.engine import KompanyEngine
+        def get(e, name):
+            try:
+                return e.credentials.get(name)
+            except Exception:
+                return None
+        try:
+            e = KompanyEngine()
+            print(json.dumps({"key": e.settings.vault_key, "value": get(e, "openai_api_key"),
+                              "second": get(e, "smtp_password"), "notes": e._vault_start.notes,
+                              "unopened": e._vault_start.unopened}))
+        except Exception as exc:
+            print(json.dumps({"error": type(exc).__name__, "text": str(exc)}))
+    ''')
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+FAKES = textwrap.dedent('''
+    import json, os, sys, time
+    from pathlib import Path
+    from kompany.core import keychain_cleanup, process_age
+    store = Path(os.environ["FAKE_KEYCHAIN"])
+    def read():
+        if os.environ.get("FAKE_KEYCHAIN_MODE") == "unknown":
+            return {"answer": "unknown", "why": "locked (test)"}
+        key = json.loads(store.read_text()).get("key") if store.exists() else None
+        return {"answer": "found", "key": key} if key else {"answer": "none", "why": "no entry"}
+    def delete(key):
+        if os.environ.get("FAKE_KEYCHAIN_MODE") == "no-delete":
+            return {"answer": "unknown", "why": "test"}
+        store.write_text("{}")
+        return {"answer": "deleted"}
+    keychain_cleanup._read, keychain_cleanup._delete = read, delete
+    old = os.environ.get("OLD_PROCESSES", "[]")
+    if old != "real":
+        process_age.kompany_processes_started_before = lambda when: (
+            None if old == "unknown" else [tuple(x) for x in json.loads(old)])
+    process_age.boot_time = lambda: time.time() + 60 if os.environ.get("REBOOTED") else 0.0
+''')
+
+RUN = FAKES + textwrap.dedent('''
+    point, mode, resume = sys.argv[1], sys.argv[2], sys.argv[3] == "resume"
+    answers = json.loads(os.environ.get("ANSWERS", "{}"))
+    from kompany.core import vault_compromised, vault_rotate
+    from kompany.state import backup_rekey, vault_keyring as kr
+
+    def stop():
+        if mode == "kill":
+            os._exit(17)
+        raise OSError("disk write failed (test)")
+
+    real_atomic = kr.write_private_atomic
+    def atomic(path, data):
+        ring_write = path.name == ".vault-keyring.json"
+        if (point == "L1" and ring_write and b'"retiring"' in data) or (
+                point == "L9" and ring_write and b'"retired"' in data):
+            tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT, 0o600)
+            os.write(fd, data[: len(data) // 2]); os.close(fd)
+            stop()
+        real_atomic(path, data)
+        if point == "L9-after" and ring_write and b'"retired"' in data:
+            stop()
+    kr.write_private_atomic = atomic
+
+    def around(module, name, before=None, after=None):
+        real = getattr(module, name)
+        def hooked(*a, **k):
+            if point == before:
+                stop()
+            out = real(*a, **k)
+            if point == after:
+                stop()
+            return out
+        setattr(module, name, hooked)
+    around(vault_rotate, "_reencrypt", "L2", "L3")
+    around(vault_compromised, "vacuum", "L4")
+    around(backup_rekey, "_check_converted", "L6a")   # the work files are there, nothing is noted
+    around(backup_rekey, "_replace_synced", "L6b", "L7a")
+    around(backup_rekey, "_write_sidecar", None, "L7b")
+    around(keychain_cleanup, "delete_leaked_entry", "L8")
+
+    from kompany.state.backup import BackupManager
+    real_create = BackupManager.create_backup
+    def create(self, label="manual", kind="manual", source=None):
+        if point == "L5" and label == vault_compromised.NEW_BACKUP_LABEL:
+            (self.backups_dir / f"20000101T000000-{label}.db").write_bytes(b"SQLite format 3\\x00 half")
+            stop()
+        return real_create(self, label=label, kind=kind, source=source)
+    BackupManager.create_backup = create
+
+    asked = []
+    def ask(text):
+        asked.append(text)
+        if "ype exactly: " in text:
+            wanted = text.split("ype exactly: ", 1)[1].split("\\n")[0]
+            return "" if any(r in wanted for r in answers.get("refuse", [])) or not answers.get("type") else wanted
+        if text.startswith("Deleting") or "to keep it" in text:
+            return text.split("`")[1] if answers.get("type") else ""
+        kind = "log" if "[k]" in text else "backup" if "[r]" in text else "unknown"
+        queue = answers.get(kind, [])
+        return queue.pop(0) if queue else ""
+
+    from kompany.config.settings import KompanySettings
+    try:
+        lines = vault_compromised.run_compromised(
+            KompanySettings.load(None).data_dir, resume=resume, source=json.loads(os.environ.get("SOURCE", "{}")),
+            also=[Path(a) for a in json.loads(os.environ.get("ALSO", "[]"))], ask=ask)
+        print(json.dumps({"lines": lines, "asked": asked}))
+    except Exception as exc:
+        print(json.dumps({"stopped": type(exc).__name__, "text": str(exc), "asked": asked}))
+''')
+
+#: The person re-encrypts every backup and types every sentence.
+ALL = {"backup": ["r"] * 6, "type": True}
+
+
+def _run(*, resume=False, point="none", mode="kill", answers=None, env=None, stdin=None):
+    environ = dict(os.environ, ANSWERS=json.dumps(answers or {}), **(env or {}))
+    out = subprocess.run([sys.executable, "-c", RUN, point, mode, "resume" if resume else "first"],
+                         capture_output=True, text=True, timeout=300, env=environ, input=stdin)
+    if out.returncode == 17:
+        return {"killed": True, "out": out.stdout + out.stderr}
+    assert out.returncode == 0, out.stdout + out.stderr
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    result["out"] = out.stdout + out.stderr
+    return result
+
+
+def _text(result: dict) -> str:
+    assert "lines" in result, result
+    return "\n".join(result["lines"])
+
+
+def _backups(data: Path, label: str) -> list[Path]:
+    return sorted((data / "backups").glob(f"*-{label}.db"))
+
+
+def _fp_of(path: Path):
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return kr.db_fingerprint(conn)
+    finally:
+        conn.close()
+
+
+def _no_key_anywhere(data: Path, keys: list[str], outputs: list[str]) -> None:
+    allowed = {kr.KEYRING_FILENAME, kr.KEY_FILENAME}
+    for path in data.rglob("*"):
+        if not path.is_file() or path.name in allowed or ".replaced-" in path.name \
+                or ".interrupted-" in path.name or path.suffix == ".db" \
+                or path.name.startswith("kompany.db"):
+            continue
+        text = path.read_bytes()
+        for key in keys:
+            assert key.encode() not in text, path
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    try:
+        audit = json.dumps(conn.execute("SELECT event_type, action, detail FROM audit_log").fetchall())
+    finally:
+        conn.close()
+    for key in keys:
+        assert key not in audit
+        for out in outputs:
+            assert key not in out
+
+
+# --- the whole flow ---------------------------------------------------------------------------
+
+def test_compromised_flow_leaves_no_leaked_key_and_lists_everything(data, tmp_path):
+    k0 = kr.read_key_file(data)
+    (tmp_path / "keychain.json").write_text(json.dumps({"key": k0}))
+    old_a, old_b = _backups(data, "old-a")[0], _backups(data, "old-b")[0]
+    first = _run(answers={"backup": ["r", "d"], "type": True})
+    assert "lines" in first, first
+    text = "\n".join(first["lines"])
+    ring = kr.load_keyring(data)
+    k1 = kr.current(ring)["key"]
+    assert k1 != k0 and kr.find(ring, key_fingerprint(k0))["status"] == "retiring"
+    assert kr.read_key_file(data) == k1
+    # The new backup opens with the new key; the old ones are re-encrypted or gone.
+    new = _backups(data, "after-compromised-rotation")
+    assert len(new) == 1 and _fp_of(new[0]) == key_fingerprint(k1)
+    assert _fp_of(old_a) == key_fingerprint(k1) and not old_b.exists()
+    assert json.loads(old_a.with_suffix(".json").read_text())["sha256"] == sha256_of(old_a)
+    # The list for the owner: names only, providers, remote backups; the keychain was cleaned.
+    assert "openai_api_key" in text and "smtp_password" in text and SECRET not in text
+    assert "revoked and issued again" in text and "remote backups" in text
+    assert json.loads((tmp_path / "keychain.json").read_text()) == {}
+    assert RESUME in text  # retiring is a step of its own
+    started = _start()
+    assert started["value"] == SECRET and any("has not finished" in n for n in started["notes"])
+    # Step 6, in a --resume run, with the typed sentence.
+    second = _run(resume=True, answers=ALL)
+    assert "lines" in second and "is retired" in "\n".join(second["lines"]), second
+    ring = kr.load_keyring(data)
+    entry = kr.find(ring, key_fingerprint(k0))
+    assert entry["status"] == "retired" and "key" not in entry and entry.get("retired_at")
+    assert not (data / ".vault-rotation.json").exists()
+    after = _start()
+    assert after["value"] == SECRET and after["second"] == "example-second"
+    assert not any("has not finished" in n for n in after["notes"])
+    _no_key_anywhere(data, [k0, k1], [first["out"], second["out"]])
+    # The retired key is never chosen again, from no source.
+    kr.write_key_file(data, k0)
+    again = _start()
+    assert again["key"] == k1 and kr.read_key_file(data) == k1
+
+
+def test_resume_needs_no_key(data):
+    k0 = kr.read_key_file(data)
+    cut = _run(point="L2")
+    assert cut.get("killed")
+    resumed = _run(resume=True, answers={}, stdin="")
+    assert "lines" in resumed, resumed
+    assert kr.db_fingerprint(sqlite3.connect(str(data / "kompany.db"))) == kr.current(kr.load_keyring(data))["fingerprint"]
+    assert kr.read_key_file(data) != k0
+
+
+def test_a_cut_off_compromised_flow_refuses_the_start_and_names_the_command(data):
+    k0 = kr.read_key_file(data)
+    assert _run(point="L2").get("killed")
+    refused = _start()
+    assert refused.get("error") == "VaultStartRefused" and RESUME in refused["text"]
+    assert "Stop the engine first" in refused["text"] and k0 not in refused["text"]
+    k1 = kr.current(kr.load_keyring(data))["key"]
+    assert k1 not in refused["text"]
+    # The command, run again, finishes; then retiring makes the key retired.
+    assert "lines" in _run(resume=True, answers=ALL)
+    assert _start()["value"] == SECRET
+    assert "lines" in _run(resume=True, answers=ALL)
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+def test_the_first_run_never_retires_the_key(data):
+    k0 = kr.read_key_file(data)
+    first = _run(answers=ALL, env={"REBOOTED": "1"})
+    assert "lines" in first
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
+
+
+def test_a_routine_rotation_is_refused_while_a_key_is_retiring(data):
+    assert "lines" in _run(answers={})
+    out = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()", "vault",
+                          "rotate-key"], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 1 and "--compromised --resume" in out.stdout
+
+
+def test_a_second_compromised_run_while_one_is_unfinished_is_refused(data):
+    assert "lines" in _run(answers={})
+    again = _run()
+    assert again.get("stopped") == "CompromisedRefused" and RESUME in again["text"]
+
+
+# --- step 6: what stops the retirement ------------------------------------------------------
+
+def _ready_to_retire(data: Path) -> str:
+    k0 = kr.read_key_file(data)
+    assert "lines" in _run(answers=ALL)
+    return k0
+
+
+#: Step 6, one case per condition: what is missing, and a word of the text that names it.
+STOPS = {"backup-left": "uses it", "keychain-holds": "keychain still holds it",
+         "keychain-unknown": "keychain could not be read", "older-program": "started before the key file",
+         "unknown-start-time": "start times", "restart-not-confirmed": RESTARTED_SENTENCE,
+         "settings-not-confirmed": ENVIRONMENT_SENTENCE, "id-not-typed": "not typed exactly",
+         "env-key": "KOMPANY_VAULT_KEY of this program", "row-no-key-opens": "smtp_password"}
+
+
+@pytest.mark.parametrize("case", sorted(STOPS))
+def test_retiring_is_refused(data, tmp_path, case):
+    k0 = kr.read_key_file(data)
+    k0_id = kr.key_id(key_fingerprint(k0))
+    _text(_run(answers={"backup": ["l", "r"], "type": True} if case == "backup-left" else ALL))
+    env: dict[str, str] = {}
+    typed = {"type": True}
+    if case == "keychain-holds":
+        (tmp_path / "keychain.json").write_text(json.dumps({"key": k0}))
+        env["FAKE_KEYCHAIN_MODE"] = "no-delete"
+    elif case == "keychain-unknown":
+        env["FAKE_KEYCHAIN_MODE"] = "unknown"
+    elif case == "older-program":
+        env["OLD_PROCESSES"] = json.dumps([[4242, "/usr/bin/kompany serve --token=example-token"]])
+    elif case == "unknown-start-time":
+        env["OLD_PROCESSES"] = "unknown"
+    elif case in ("restart-not-confirmed", "settings-not-confirmed", "id-not-typed"):
+        typed["refuse"] = [{"restart-not-confirmed": RESTARTED_SENTENCE,
+                            "settings-not-confirmed": ENVIRONMENT_SENTENCE, "id-not-typed": k0_id}[case]]
+    elif case == "env-key":
+        env["KOMPANY_VAULT_KEY"] = k0
+    elif case == "row-no-key-opens":
+        _put_row(data, Fernet.generate_key().decode(), "x")
+    result = _run(resume=True, answers=typed, env=env)
+    text = _text(result)
+    assert "is not retired yet" in text and STOPS[case] in text and "finished" not in text, text
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["key"] == k0
+    assert (data / ".vault-rotation.json").exists()
+    assert k0 not in result["out"] and "example-token" not in result["out"]
+
+
+def _put_row(data: Path, key: str, value: str) -> None:
+    """``smtp_password`` as another program would write it with ``key``."""
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'",
+                 (Fernet(key.encode()).encrypt(value.encode()).decode(),))
+    conn.commit()
+    conn.close()
+
+
+def _audit(data: Path, event: str) -> list[dict]:
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    try:
+        return [json.loads(r[0]) for r in conn.execute(
+            "SELECT detail FROM audit_log WHERE event_type = ? ORDER BY id", (event,)).fetchall()]
+    finally:
+        conn.close()
+
+
+def test_the_own_process_and_its_parents_are_left_out_by_number_only(data):
+    """The command and its parents name kompany here (the path of this tree); another old program still refuses."""
+    _ready_to_retire(data)
+    chain = subprocess.run([sys.executable, "-c", "import os; from kompany.core.vault_compromised import own_chain; "
+                            "print(os.getpid() in own_chain(), os.getppid() in own_chain(), 1 in own_chain())"],
+                           capture_output=True, text=True, timeout=60)
+    assert chain.stdout.split() == ["True", "True", "False"], chain.stdout + chain.stderr
+    own = {"OLD_PROCESSES": json.dumps([[os.getpid(), "uv run kompany vault rotate-key"]])}
+    other = {"OLD_PROCESSES": json.dumps([[os.getpid(), "uv run kompany vault"], [999999, "uv run kompany vault"]])}
+    refused = _text(_run(resume=True, answers=ALL, env=other))
+    assert "process 999999" in refused and f"process {os.getpid()}" not in refused
+    assert "is retired" in _text(_run(resume=True, answers=ALL, env=own))
+
+
+@pytest.mark.parametrize("case", ["damaged", "mixed"])
+def test_p7_p11_a_backup_not_known_needs_a_written_confirmation_and_is_audited(data, case):
+    k0 = _ready_to_retire(data)
+    k1 = kr.read_key_file(data)
+    odd = data / "backups" / "odd.db"
+    if case == "damaged":
+        odd.write_bytes(b"SQLite format 3\x00" + b"\x01" * 5000)
+    else:
+        conn = sqlite3.connect(str(odd))
+        conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+        conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT)")
+        for name, key in (("a", k0), ("b", k1)):
+            conn.execute("INSERT INTO credential_vault VALUES (?, ?)",
+                         (name, Fernet(key.encode()).encrypt(b"x").decode()))
+        kr.write_db_fingerprint(conn, k1)  # the recorded fingerprint names the new key only
+        conn.commit()
+        conn.close()
+    refused = _text(_run(resume=True, answers={"type": True, "refuse": ["is not needed"]}))
+    assert "is not retired yet" in refused and str(odd) in refused
+    assert "is retired" in _text(_run(resume=True, answers=ALL))
+    assert _audit(data, "credential_vault.key_retired")[-1]["confirmed_not_needed"] == [str(odd)]
+
+
+@pytest.mark.parametrize("log", ["-wal", "-journal"])
+@pytest.mark.parametrize("choice", ["l", "k", "d"])
+def test_a_backup_with_a_log_beside_it_is_kept_or_deleted_in_writing(data, log, choice):
+    k0 = kr.read_key_file(data)
+    old_a = _backups(data, "old-a")[0]
+    beside = Path(str(old_a) + log)
+    beside.write_bytes(b"old pages")
+    before = old_a.read_bytes()
+    first = _run(answers={"backup": ["r"], "log": [choice], "type": True})
+    text = _text(first)
+    question = next(q for q in first["asked"] if "[k]" in q)
+    assert "The log also holds data encrypted with the old key" in question and "[r]" not in question
+    retired = _text(_run(resume=True, answers={"type": True}))
+    if choice == "l":
+        assert "Left for now" in text and "is not retired yet" in retired and old_a.read_bytes() == before
+    elif choice == "k":
+        assert old_a.read_bytes() == before and beside.exists() and "is retired" in retired
+        kept = _audit(data, "credential_vault.compromised_backup_kept")
+        assert kept and kept[-1]["backup"] == str(old_a)
+        assert _audit(data, "credential_vault.key_retired")[-1]["kept"] == [str(old_a)]
+    else:
+        assert not old_a.exists() and not beside.exists() and "is retired" in retired
+    status = kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"]
+    assert status == ("retiring" if choice == "l" else "retired")
+
+
+def test_an_old_backup_without_a_check_file_is_reported_as_without_a_fingerprint(data):
+    old_a = _backups(data, "old-a")[0]
+    old_a.with_suffix(".json").unlink()
+    conn = sqlite3.connect(str(old_a))
+    conn.execute("DROP TABLE company_config")  # as made before 0.1.41
+    conn.commit()
+    conn.close()
+    text = _text(_run(answers=ALL))
+    line = next(x for x in text.splitlines() if str(old_a) in x)
+    assert line.startswith("Re-encrypted") and "no fingerprint" in line
+
+
+def test_a_live_database_of_another_folder_is_never_offered(data, tmp_path):
+    k0 = kr.read_key_file(data)
+    other = tmp_path / "parent" / "other"
+    out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; e = KompanyEngine(); "
+                          "e.credentials.set('openai_api_key', 'example-other')"], capture_output=True, text=True,
+                         timeout=120, env=dict(os.environ, KOMPANY_DATA_DIR=str(other), KOMPANY_VAULT_KEY=k0))
+    assert out.returncode == 0, out.stderr
+    before = (other / "kompany.db").read_bytes()
+    env = {"ALSO": json.dumps([str(tmp_path / "parent")])}
+    first = _run(answers=ALL, env=env)
+    assert f"Not touched: {other / 'kompany.db'}" in _text(first)
+    assert not any(str(other) in q for q in first["asked"] if "[d]" in q)
+    second = _text(_run(resume=True, answers=ALL, env=env))
+    assert str(other) in second and "Another data folder" in second and "is retired" in second
+    assert (other / "kompany.db").read_bytes() == before
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+def test_the_first_run_is_refused_in_words_while_another_program_has_the_folder(data):
+    holder = subprocess.Popen([sys.executable, "-c", "import sys; from kompany.core.engine import KompanyEngine; "
+                               "e = KompanyEngine(); print('open', flush=True); sys.stdin.readline()"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "open"
+        ring = kr.keyring_path(data).read_text()
+        result = _run(answers=ALL)
+        assert result["stopped"] == "FolderInUse" and "another program uses this data folder" in result["text"]
+        assert kr.keyring_path(data).read_text() == ring and not (data / ".vault-rotation.json").exists()
+    finally:
+        holder.communicate("done\n", timeout=60)
+
+
+def test_retiring_after_a_restart_of_the_computer(data):
+    k0 = _ready_to_retire(data)
+    # The computer was restarted: no process check; the sentence still asks about KOMPANY_VAULT_KEY.
+    result = _run(resume=True, answers=ALL,
+                  env={"REBOOTED": "1", "OLD_PROCESSES": "unknown"})
+    assert not any(RESTARTED_SENTENCE in q for q in result["asked"])
+    assert "is retired" in "\n".join(result["lines"]), result
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+def test_a_mixed_row_under_the_retiring_key_is_changed_before_the_retirement(data):
+    k0 = _ready_to_retire(data)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'",
+                 (Fernet(k0.encode()).encrypt(b"example-second").decode(),))  # an older program wrote it
+    conn.commit()
+    conn.close()
+    result = _run(resume=True, answers=ALL)
+    assert "is retired" in "\n".join(result["lines"]), result
+    assert _start()["second"] == "example-second"
+
+
+def test_a_row_with_the_deleted_key_is_reported_and_can_be_entered_again(data):
+    k0 = _ready_to_retire(data)
+    assert "lines" in _run(resume=True, answers=ALL)
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'",
+                 (Fernet(k0.encode()).encrypt(b"x").decode(),))  # written later with the retired key
+    conn.commit()
+    conn.close()
+    started = _start()
+    assert "error" not in started, started
+    assert started["unopened"] == ["smtp_password"] and started["value"] == SECRET
+    assert any("credential-set" in n for n in started["notes"])
+    out = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()",
+                          "credential-set", "smtp_password"], input="example-new\n",
+                         capture_output=True, text=True, timeout=120)
+    assert _start()["second"] == "example-new", out.stdout + out.stderr
+
+
+# --- table L1 to L9 ----------------------------------------------------------------------------
+
+#: What the next start shows: "starts" (with a note), "refuses" (table C), "not-begun" (L1).
+NEXT_START = {"L1": "not-begun", "L2": "refuses", "L3": "starts", "L4": "starts", "L5": "starts",
+              "L6a": "starts", "L6b": "starts", "L7a": "starts", "L7b": "starts", "L8": "starts",
+              "L9": "starts", "L9-after": "starts"}
+
+
+@pytest.mark.parametrize("mode", ["kill", "disk"])
+@pytest.mark.parametrize("point", sorted(NEXT_START))
+def test_cut_off(data, tmp_path, point, mode):
+    k0 = kr.read_key_file(data)
+    outputs = []
+    if point == "L8":
+        (tmp_path / "keychain.json").write_text(json.dumps({"key": k0}))
+    if point.startswith("L9"):
+        assert "lines" in _run(answers=ALL)
+        cut = _run(resume=True, point=point, mode=mode, answers=ALL)
+    else:
+        cut = _run(point=point, mode=mode, answers=ALL)
+    outputs.append(cut["out"])
+    if mode == "kill":
+        assert cut.get("killed"), cut
+    else:
+        assert cut.get("stopped"), cut
+    after = _start()
+    if "error" in after:
+        outputs.append(after["text"])
+    expected = NEXT_START[point]
+    if expected == "refuses":
+        assert after.get("error") == "VaultStartRefused" and RESUME in after["text"], after
+    else:
+        assert "error" not in after, after
+        assert after["value"] == SECRET
+    if expected == "not-begun":
+        assert after["key"] == k0 and any("did not begin" in n for n in after["notes"]), after
+        assert not (data / ".vault-rotation.json").exists()
+        fresh = _run(answers=ALL)
+        assert "lines" in fresh, fresh
+        outputs.append(fresh["out"])
+    elif expected == "refuses":
+        pass
+    elif point.startswith("L9"):
+        assert after["key"] != k0
+    else:
+        assert after["key"] != k0 and any("has not finished" in n for n in after["notes"]), after
+    # The original backups are never lost: each one is old (under K0) or new (under K1).
+    for label in ("old-a", "old-b"):
+        for path in _backups(data, label):
+            assert _fp_of(path) in (key_fingerprint(k0), kr.current(kr.load_keyring(data))["fingerprint"])
+    # Finish: --resume (again where it stopped), then retire.
+    for _ in range(3):
+        ring = kr.load_keyring(data)
+        entry = kr.find(ring, key_fingerprint(k0))
+        if entry["status"] == "retired":
+            break
+        done = _run(resume=True, answers=ALL)
+        outputs.append(done["out"])
+    ring = kr.load_keyring(data)
+    assert kr.find(ring, key_fingerprint(k0))["status"] == "retired", outputs[-1]
+    final = _start()
+    assert final["value"] == SECRET and final["second"] == "example-second" and not final["unopened"]
+    assert not (data / ".vault-rotation.json").exists() or point == "L1"
+    _no_key_anywhere(data, [k0, kr.current(ring)["key"]], outputs)
+
+
+def test_cut_off_l7c_a_backup_changed_by_someone_else_stops_and_changes_nothing(data):
+    k0 = kr.read_key_file(data)
+    cut = _run(answers=ALL, point="L6b")
+    assert cut.get("killed")
+    progress = json.loads((data / ".vault-rotation.json").read_text())
+    noted = [p for p, r in progress["backups"].items() if r.get("state") == "noting"]
+    assert len(noted) == 1
+    changed = Path(noted[0])
+    changed.write_bytes(changed.read_bytes() + b"changed")
+    before = changed.read_bytes()
+    stopped = _run(resume=True, answers=ALL)
+    assert stopped.get("stopped") == "CompromisedStopped" and changed.name in stopped["text"], stopped
+    assert changed.read_bytes() == before
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
+    changed.unlink()  # a backup that is gone is the same case
+    gone = _run(resume=True, answers=ALL)
+    assert gone.get("stopped") == "CompromisedStopped"
+
+
+# --- the command line ---------------------------------------------------------------------------
+
+def test_the_command_line_has_compromised_and_resume_and_shows_no_key(data):
+    k0 = kr.read_key_file(data)
+    cli = [sys.executable, "-c", FAKES + "from kompany.interfaces.cli import app; app()"]
+    out = subprocess.run(cli + ["vault", "rotate-key", "--compromised"], capture_output=True, text=True,
+                         timeout=300, input="")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert RESUME in out.stdout and k0 not in out.stdout
+    k1 = kr.current(kr.load_keyring(data))["key"]
+    assert k1 not in out.stdout
+    again = subprocess.run(cli + ["vault", "rotate-key", "--compromised", "--resume", "--from-stdin"],
+                           capture_output=True, text=True, timeout=300, input=Fernet.generate_key().decode())
+    assert again.returncode == 1 and "takes no new key" in again.stdout
+    plain = subprocess.run(cli + ["vault", "rotate-key", "--resume"], capture_output=True, text=True, timeout=300)
+    assert plain.returncode == 1
+    # Without a terminal nobody can type the sentence: the key stays retiring.
+    resumed = subprocess.run(cli + ["vault", "rotate-key", "--compromised", "--resume"], capture_output=True,
+                             text=True, timeout=300, input="")
+    assert resumed.returncode == 0 and "stays retiring" in resumed.stdout
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"

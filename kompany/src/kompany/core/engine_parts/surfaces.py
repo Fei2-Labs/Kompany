@@ -14,10 +14,7 @@ _UNSET = object()
 
 
 
-ROTATION_ON_THE_COMMAND_LINE = (
-    "the vault key is rotated only on the command line, with every Kompany program stopped: "
-    "`kompany vault rotate-key` (after a leak: `kompany vault rotate-key --compromised`). Nothing was changed"
-)
+from kompany.core.vault_refusals import ROTATION_COMMAND_TEXT as ROTATION_ON_THE_COMMAND_LINE  # noqa: E402,F401
 
 
 class FounderSurfacesMixin:
@@ -319,15 +316,13 @@ class FounderSurfacesMixin:
     def rotate_credential_key(self, new_vault_key: str = "", *, actor) -> dict:
         """Not here: the vault key is rotated on the command line with Kompany stopped.
 
-        Entrances that may not change protected settings hear that first (with
-        an audit row); every entrance is then told the command. The key that
-        was sent is never used or repeated.
+        Every entrance is told the command at once (with an audit row); no
+        approval is asked for, since none could allow it. The key that was
+        sent is never used or repeated (``core/vault_refusals.py``).
         """
-        from kompany.core.approval_identity import PROTECTED_SETTING, VaultKeyRotationRefused, require_actor
+        from kompany.core.vault_refusals import refuse_rotation
 
-        actor = require_actor(actor)
-        self.check_authority(actor, PROTECTED_SETTING, detail={"setting": "vault_key", "change": "rotate"})
-        raise VaultKeyRotationRefused(ROTATION_ON_THE_COMMAND_LINE)
+        refuse_rotation(self, actor, "engine")
 
     def _reencrypt_vault(self, new_vault_key: str) -> dict:
         result = self.credentials.rotate_key(new_vault_key)

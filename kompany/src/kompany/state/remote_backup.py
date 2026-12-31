@@ -268,12 +268,17 @@ def restore_from_remote(
     client.download_fileobj(cfg.bucket, key, buf)
     buf.seek(0)
     data_dir = Path(data_dir)
-    from kompany.core.data_folder import create_data_folder
+    import shutil
+    import tempfile
 
-    create_data_folder(data_dir)
-    tmp_path = data_dir / "_remote_restore.kmp"
-    tmp_path.write_bytes(buf.getvalue())
+    # The downloaded bundle waits in a private folder outside the target, so a
+    # refused restore leaves the target as it was (not there if it was not there).
+    work = Path(tempfile.mkdtemp(prefix="kompany-remote-restore-"))
+    tmp_path = work / "_remote_restore.kmp"
     try:
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(buf.getvalue())
         result = import_bundle(tmp_path, cfg.passphrase, data_dir, force=force)
     except BundleKeyMismatch as exc:
         raise RemoteBackupError(str(exc)) from exc
@@ -282,7 +287,7 @@ def restore_from_remote(
             "Remote bundle passphrase mismatch — check remote_backup.passphrase"
         ) from exc
     finally:
-        tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
     result["restored_from_key"] = key
     return result
 
