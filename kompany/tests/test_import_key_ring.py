@@ -443,3 +443,47 @@ def test_s5_5_import_skips_foreign_top_level_names_like_a_wal(tmp_path):
     eb.import_bundle(bundle, PASS, target)
     assert (target / "kompany.db").exists() and (target / "config.yaml").exists()
     assert not (target / "kompany.db-wal").exists() and not (target / "notes.txt").exists()
+
+
+# -- S5-6: a key ring inside a bundle does not replace the target's ring ---------------------------------------
+
+def test_s5_6_a_key_ring_inside_a_bundle_does_not_overwrite_the_targets_ring(sides, tmp_path):
+    from tests.test_export_bundle_target import raw_bundle
+
+    bundle, src, dst = sides
+    evil = Fernet.generate_key().decode()
+    evil_ring = kr.new_ring(evil, "bundle")
+    raw = raw_bundle(tmp_path / "with-ring.kmp", {
+        "kompany.db": (src / "kompany.db").read_bytes(),
+        "config.yaml": b"currency: SEK\n",
+        ".vault-master.key": kr.read_key_file(src).encode(),
+        ".vault-keyring.json": (json.dumps(evil_ring, indent=2) + "\n").encode(),
+    }, PASS)
+    own, brought = kr.read_key_file(dst), kr.read_key_file(src)
+    eb.import_bundle(raw, PASS, dst, force=True)
+    ring = kr.load_keyring(dst)
+    assert kr.current(ring)["key"] == own
+    assert {e["key"] for e in ring["keys"]} == {own, brought}
+    assert evil not in kr.keyring_path(dst).read_text()
+    assert _credential(dst) == "value-of-source"
+
+
+def test_an_import_without_force_refuses_when_a_database_appears_before_the_lock(sides, tmp_path, monkeypatch):
+    from kompany.core import data_folder as df_mod
+
+    bundle, _src, _dst = sides
+    target = tmp_path / "empty-target"
+    target.mkdir()
+    real = df_mod.data_folder
+    done = []
+
+    def wrapped(path):
+        if not done:
+            done.append(1)
+            (Path(path) / "kompany.db").write_bytes(b"just appeared")
+        return real(path)
+
+    monkeypatch.setattr(df_mod, "data_folder", wrapped)
+    with pytest.raises(FileExistsError, match="already exists"):
+        eb.import_bundle(bundle, PASS, target)
+    assert (target / "kompany.db").read_bytes() == b"just appeared"

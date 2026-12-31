@@ -196,3 +196,58 @@ def test_s5_1_export_keeps_no_plaintext_key_in_tmp_and_snapshot_is_private(folde
     result = eb.create_bundle(data, PASS, out)
     assert out.exists() and result["vault_key_fingerprint"] == key_fingerprint(k1)
     assert not work.exists()
+
+
+def test_s5_7_two_exports_at_once_give_two_valid_bundles(folder, tmp_path):
+    import sqlite3
+
+    data, _k0, k1 = folder
+    outs = [tmp_path / "a.kmp", tmp_path / "b.kmp"]
+    r, w = os.pipe()
+    pids = []
+    for out in outs:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(w)
+                os.read(r, 1)
+                eb.create_bundle(data, PASS, out)
+            except BaseException:
+                os._exit(97)
+            os._exit(0)
+        pids.append(pid)
+    os.close(r)
+    os.write(w, b"xx")
+    os.close(w)
+    for pid in pids:
+        _pid, status = os.waitpid(pid, 0)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    for out in outs:
+        members = _members(out)
+        assert "kompany.db" in members and ".vault-master.key" in members
+        db = tmp_path / (out.stem + ".db")
+        db.write_bytes(members["kompany.db"])
+        conn = sqlite3.connect(str(db))
+        try:
+            assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert conn.execute("SELECT count(*) FROM credential_vault").fetchone()[0] > 0
+            assert kr.db_fingerprint(conn) == key_fingerprint(k1)
+        finally:
+            conn.close()
+    assert not (data / eb.EXPORT_WORK_DIRNAME).exists()
+
+
+def test_s5_7_a_symlinked_export_work_folder_is_refused(folder, tmp_path):
+    data, _k0, _k1 = folder
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_bytes(b"keep")
+    os.chmod(target, 0o755)
+    (data / eb.EXPORT_WORK_DIRNAME).symlink_to(target, target_is_directory=True)
+    out = tmp_path / "b.kmp"
+    with pytest.raises(eb.ExportRefused):
+        eb.create_bundle(data, PASS, out)
+    assert not out.exists()
+    assert (target / "keep.txt").read_bytes() == b"keep"
+    assert list(target.iterdir()) == [target / "keep.txt"]
+    assert oct(target.stat().st_mode & 0o777) == "0o755"
