@@ -163,6 +163,9 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     key1, source = new_key(ask=ask, from_stdin=from_stdin, from_file=from_file)
     if not kr.is_valid_key(key1):
         raise RotationRefused("the new key is not a valid vault key; nothing was changed")
+    if (read_progress(data_dir) or {}).get("flow") == "compromised":
+        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
+                              "--compromised --resume` first. Nothing was changed")
     if read_progress(data_dir) is not None:
         raise RotationRefused("an earlier rotation has not finished; start Kompany once (it finishes or settles "
                               "it) or run `kompany vault status`. Nothing was changed")

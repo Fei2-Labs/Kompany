@@ -154,7 +154,7 @@ def run_compromised(data_dir: Path, *, resume: bool, source: dict, also: list[Pa
                      "Run `kompany vault status` to see the state")
             raise CompromisedStopped(f"the rotation after a compromised key stopped ({type(exc).__name__}: {exc}). "
                                      + state) from exc
-        lines.append(f"The live database uses the new key {kr.key_id(progress['to'])} (from the "
+        lines.append(f"The live database uses the new key {kr.key_id(progress['to'])} (source: "
                      f"{progress['source']}); the compromised key {kr.key_id(progress['from'])} is kept as retiring "
                      "until its old backups are handled. A new backup was made and checked")
         if progress.get("saved_file"):

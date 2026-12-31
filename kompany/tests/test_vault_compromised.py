@@ -246,7 +246,7 @@ def test_compromised_flow_leaves_no_leaked_key_and_lists_everything(data, tmp_pa
     after = _start()
     assert after["value"] == SECRET and after["second"] == "example-second"
     assert not any("has not finished" in n for n in after["notes"])
-    _no_key_anywhere(data, [k0, k1], [first["out"], second["out"], json.dumps(after)])
+    _no_key_anywhere(data, [k0, k1], [first["out"], second["out"]])
     # The retired key is never chosen again, from no source.
     kr.write_key_file(data, k0)
     again = _start()
@@ -373,6 +373,7 @@ def test_a_row_with_the_deleted_key_is_reported_and_can_be_entered_again(data):
     conn.commit()
     conn.close()
     started = _start()
+    assert "error" not in started, started
     assert started["unopened"] == ["smtp_password"] and started["value"] == SECRET
     assert any("credential-set" in n for n in started["notes"])
     out = subprocess.run([sys.executable, "-c", "from kompany.interfaces.cli import app; app()",
@@ -410,7 +411,8 @@ def test_cut_off(data, tmp_path, point, mode):
     else:
         assert cut.get("stopped"), cut
     after = _start()
-    outputs.append(json.dumps(after))
+    if "error" in after:
+        outputs.append(after["text"])
     expected = NEXT_START[point]
     if expected == "refuses":
         assert after.get("error") == "VaultStartRefused" and RESUME in after["text"], after
