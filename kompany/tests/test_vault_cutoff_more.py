@@ -181,27 +181,23 @@ def _no_key_in(text: str, *keys: str) -> None:
 # -- K1 to K3: the --save-new-key-to file --------------------------------------------------------
 
 @pytest.mark.parametrize("mode", ["kill", "disk"])
-def test_cut_off_k1_after_the_saved_file_and_the_progress_file(data, tmp_path, mode):
-    """K1: the file is written and its path is in the progress file; the ring is not written."""
+def test_cut_off_k1_path_noted_before_the_file_is_written(data, tmp_path, mode):
+    """K1, first half: the path is in the progress file, the copy is not written: nothing to remind of."""
     k0 = kr.read_key_file(data)
     saved = tmp_path / "outside" / "new.key"
     saved.parent.mkdir()
-    out = _cut("kompany.core.vault_rotate.write_progress", "after", 1, mode, "rotate", str(saved))
-    assert saved.exists() and stat.S_IMODE(saved.stat().st_mode) == 0o600
+    _cut("kompany.core.vault_rotate.write_progress", "after", 1, mode, "rotate", str(saved))
+    assert not saved.exists()
     after = _start()
     assert "error" not in after, after
     assert after["key"] == k0 and after["value"] == SECRET
-    assert not (data / ".vault-rotation.json").exists()
-    ring = kr.load_keyring(data)
-    assert any(f.get("path") == str(saved) for f in ring["saved_files"])
-    assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
-    _no_key_in(out.stdout + json.dumps(after["notes"]), k0, saved.read_text())
+    assert not any(str(saved) in n for n in after["notes"]), after["notes"]
     _assert_quiet_and_whole(data, k0, [k0])
 
 
 @pytest.mark.parametrize("mode", ["kill", "disk"])
-def test_cut_off_k1_right_after_the_file_before_the_progress_file(data, tmp_path, mode):
-    """K1, first half: the file is written, nothing else. The design wants its path known afterwards."""
+def test_cut_off_k1_right_after_the_file(data, tmp_path, mode):
+    """K1, second half: the copy is written, the ring is not: the start names the file and says it is not in use."""
     k0 = kr.read_key_file(data)
     saved = tmp_path / "outside" / "new.key"
     saved.parent.mkdir()
@@ -210,12 +206,9 @@ def test_cut_off_k1_right_after_the_file_before_the_progress_file(data, tmp_path
     assert "error" not in after, after
     assert after["key"] == k0 and after["value"] == SECRET
     _assert_quiet_and_whole(data, k0, [k0])
-    # Either the path was recorded (reminder) or nothing changed apart from a file nobody uses.
     ring = kr.load_keyring(data)
-    recorded = any(f.get("path") == str(saved) for f in ring["saved_files"])
-    if not recorded:
-        pytest.xfail("design section 7 / K1: the saved file is written before its path is in the progress file, "
-                     "so a cut right after it leaves a key file nobody is reminded of (handed to B1)")
+    assert any(f.get("path") == str(saved) for f in ring["saved_files"])
+    assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
 
 
 @pytest.mark.parametrize("mode", ["kill", "disk"])

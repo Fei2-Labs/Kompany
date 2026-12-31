@@ -32,6 +32,16 @@ def data(monkeypatch, tmp_path):
     return Path(os.environ["KOMPANY_DATA_DIR"])
 
 
+def _fake_keyring(monkeypatch, folder: Path) -> None:
+    """The probe's child loads the fake ``keyring`` of ``folder`` (the real child is isolated and would not)."""
+    from kompany.state import keychain_probe
+
+    monkeypatch.setenv("PYTHONPATH", str(folder))
+    monkeypatch.setattr(keychain_probe, "probe_command",
+                        lambda: [sys.executable, "-P", "-m", "kompany.state.keychain_probe"])
+    monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "on")
+
+
 def _key() -> str:
     return Fernet.generate_key().decode()
 
@@ -133,8 +143,7 @@ def test_an_unreadable_keychain_refuses_a_new_looking_installation(data, monkeyp
         def get_keyring(): return _B()
         def get_password(s, a): raise RuntimeError("locked")
     '''))
-    monkeypatch.setenv("PYTHONPATH", str(fake))
-    monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "on")
+    _fake_keyring(monkeypatch, fake)
     with pytest.raises(VaultStartRefused, match="keychain cannot be read"):
         _open()
     assert not kr.keyring_path(data).exists()
@@ -151,8 +160,7 @@ def test_a_keychain_only_folder_moves_its_key_once(data, monkeypatch, tmp_path):
         def get_password(s, a): return {k0!r}
         def set_password(*a): raise AssertionError("never written")
     '''))
-    monkeypatch.setenv("PYTHONPATH", str(fake))
-    monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "on")
+    _fake_keyring(monkeypatch, fake)
     e = _open()
     assert e.credentials.get("openai_api_key") == "example-value"
     assert kr.current(kr.load_keyring(data))["source"] == "keychain" and kr.read_key_file(data) == k0
@@ -468,8 +476,7 @@ def test_f1_an_empty_key_file_means_a_lost_key_and_never_recurses(data, monkeypa
         fake = tmp_path / "fake-keyring"
         fake.mkdir()
         (fake / "keyring.py").write_text(FAKE_NONE)
-        monkeypatch.setenv("PYTHONPATH", str(fake))
-        monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "on")
+        _fake_keyring(monkeypatch, fake)
     _plant(data, content)
     with pytest.raises(VaultStartRefused) as refused:
         _open()
@@ -615,4 +622,4 @@ def test_an_unknown_keychain_answer_counts_as_not_known(monkeypatch):
     monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "on")
     monkeypatch.setattr(keychain_probe.subprocess, "run", lambda *a, **k: Out())
     assert keychain_probe.read_keychain()["answer"] == "unknown"
-    assert "-P" in keychain_probe.probe_command()
+    assert "-I" in keychain_probe.probe_command()

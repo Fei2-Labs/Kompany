@@ -424,6 +424,14 @@ FAKE_KEYRING = textwrap.dedent('''
 ''')
 
 
+#: The probe's child is isolated (-I) and would not load the fake; in these programs it is started without -I.
+FAKE_CHILD = '''
+import sys
+from kompany.state import keychain_probe
+keychain_probe.probe_command = lambda: [sys.executable, "-P", "-m", "kompany.state.keychain_probe"]
+'''
+
+
 @pytest.fixture
 def keychain(monkeypatch, tmp_path):
     folder = tmp_path / "fake-keyring"
@@ -439,7 +447,7 @@ def keychain(monkeypatch, tmp_path):
 def test_with_a_keyring_an_unreadable_keychain_does_not_stop_a_rotation_and_is_reported(data, keychain, monkeypatch):
     monkeypatch.setenv("FAKE_LOCKED", "1")
     k0 = kr.read_key_file(data)
-    out = _cli("vault", "rotate-key")
+    out = _cli_patched(FAKE_CHILD, "vault", "rotate-key")
     assert out.returncode == 0 and kr.read_key_file(data) != k0
     assert "not looked at" in out.stdout and "could not be read" in out.stdout
     conn = sqlite3.connect(str(data / "kompany.db"))
@@ -464,10 +472,10 @@ def test_a_routine_rotation_in_b_leaves_a_working(data, keychain, tmp_path):
         db.commit(); db.close()
     ''')
     assert subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, timeout=120).returncode == 0
-    out = _cli("vault", "rotate-key")
+    out = _cli_patched(FAKE_CHILD, "vault", "rotate-key")
     assert out.returncode == 0 and "still holds an older key" in out.stdout
     assert json.loads(keychain.read_text())["key"] == k_b and not Path(str(keychain) + ".written").exists()
-    started = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; "
+    started = subprocess.run([sys.executable, "-c", FAKE_CHILD + "from kompany.core.engine import KompanyEngine; "
                               "print(KompanyEngine().credentials.get('openai_api_key'))"], env=env,
                              capture_output=True, text=True, timeout=120)
     assert started.stdout.strip().endswith("example-a"), started.stderr
