@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet
 
 from kompany.core.approval_identity import CLI, Actor
 from kompany.core.engine import KompanyEngine
+from kompany.state import vault_keyring as kr
 from kompany.state.backup import BackupUnderOtherKey
 from kompany.state.credentials import CredentialVaultStore
 from kompany.state.vault_check import key_fingerprint
@@ -47,6 +48,15 @@ def _switch_live_key(engine) -> str:
     engine.credentials.rotate_key(key_b)
     engine.settings.vault_key = key_b
     engine.credentials = CredentialVaultStore(engine.db, key_b)
+    # A finished rotation also leaves the new key in the database's fingerprint, the ring and the key file.
+    data_dir = Path(os.environ["KOMPANY_DATA_DIR"])
+    kr.write_db_fingerprint(engine.db, key_b)
+    engine.db.commit()
+    ring = kr.load_keyring(data_dir)
+    kr.current(ring)["status"] = "previous"
+    ring["keys"].append(kr.entry(key_b, "generated", "current"))
+    kr.save_keyring(data_dir, ring)
+    kr.write_key_file(data_dir, key_b)
     return key_b
 
 
@@ -143,20 +153,8 @@ def test_the_command_line_says_it_in_plain_words(engine, monkeypatch):
 
     engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="under-key-a")
-    from kompany.state import vault_keyring as kr
-
     _switch_live_key(engine)
     live_key = engine.settings.vault_key
-    data_dir = Path(os.environ["KOMPANY_DATA_DIR"])
-    # The key ring names the live key, as a finished rotation leaves it.
-    ring = kr.load_keyring(data_dir)
-    if ring is None:
-        ring = kr.new_ring(live_key, "generated")
-    else:
-        kr.current(ring)["status"] = "previous"
-        ring["keys"].append(kr.entry(live_key, "generated", "current"))
-    kr.save_keyring(data_dir, ring)
-    kr.write_key_file(data_dir, live_key)
     engine.db.close()
     engine._data_folder().release()  # the command runs as its own program, Kompany stopped
     env = dict(os.environ, KOMPANY_VAULT_KEY=live_key)
