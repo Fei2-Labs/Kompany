@@ -33,6 +33,7 @@ Tests override the registry location via ``KOMPANY_WORKSPACES_FILE``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -86,7 +87,7 @@ def load_registry() -> dict[str, Any]:
         return _seed_registry()
     try:
         data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: broken JSON, or not UTF-8
         return _seed_registry()
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict):
         return _seed_registry()
@@ -97,12 +98,46 @@ def load_registry() -> dict[str, Any]:
     return data
 
 
+def _registry_tmp_path(path: Path | None = None) -> Path:
+    """Temporary name for a new list; carries the process number, so two processes never share it."""
+    path = path or registry_path()
+    return path.with_name(f"{path.name}.{os.getpid()}.tmp")
+
+
 def _save_registry(data: dict[str, Any]) -> None:
+    """Write the list whole or not at all: 0600, fsync, replace, fsync of the folder."""
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    tmp = _registry_tmp_path(path)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _registry_for_write(doing: str) -> dict[str, Any]:
+    """The list an action that writes it starts from.
+
+    A list that cannot be read or has a wrong shape is refused, and its file
+    keeps every byte; only a list that does not exist starts from the default.
+    """
+    data, problem = _registry_snapshot()
+    if problem:
+        raise WorkspaceError(f"{problem}. Repair or remove the workspace list first. Nothing was {doing}.")
+    return data if data is not None else _seed_registry()
 
 
 def _entry_payload(name: str, entry: dict[str, Any], active: str) -> dict[str, Any]:
@@ -140,7 +175,7 @@ def register(name: str, data_dir: str | Path, label: str = "") -> dict[str, Any]
             f"Invalid workspace name {name!r}: use lowercase letters, "
             "digits, '-' or '_' (max 64 chars)."
         )
-    data = load_registry()
+    data = _registry_for_write("registered")
     if name in data["workspaces"]:
         raise WorkspaceError(f"Workspace {name!r} already exists.")
     entry = {
@@ -182,14 +217,13 @@ def needs_login(data_dir: str | Path) -> bool:
 
 
 def effective_data_dir(folder: str | Path) -> Path:
-    """The folder the engine really uses for a workspace folder.
+    """The folder the engine really uses for the registered folder ``folder``.
 
-    ``KOMPANY_DATA_DIR`` wins; otherwise a ``data_dir`` key in the folder's
-    ``config.yaml`` redirects it (as ``KompanySettings.load`` does).
+    A ``data_dir`` key in the folder's own ``config.yaml`` redirects it (as
+    ``KompanySettings.load`` does). ``KOMPANY_DATA_DIR`` is not looked at:
+    it pins only the process that has it, never another registered
+    workspace; :func:`current_data_dir` is the folder of this process.
     """
-    env = os.environ.get("KOMPANY_DATA_DIR", "").strip()
-    if env:
-        return Path(env).expanduser()
     base = Path(str(folder)).expanduser()
     config = base / "config.yaml"
     try:
@@ -203,20 +237,28 @@ def effective_data_dir(folder: str | Path) -> Path:
     return base
 
 
+def current_data_dir() -> Path:
+    """The folder this process uses: ``KOMPANY_DATA_DIR``, else the active workspace and its redirect."""
+    env = os.environ.get("KOMPANY_DATA_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return effective_data_dir(resolve_data_dir())
+
+
 def set_active(name: str) -> dict[str, Any]:
     """Mark ``name`` as the active workspace and persist the registry.
 
     The registered folder and the folder really used (a ``data_dir`` in its
     ``config.yaml``) are marked first (:func:`mark_needs_login`).
     """
-    data = load_registry()
+    data = _registry_for_write("switched")
     if name not in data["workspaces"]:
         known = ", ".join(sorted(data["workspaces"]))
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
     folder = data["workspaces"][name]["data_dir"]
     mark_needs_login(folder)
-    redirected = effective_data_dir(folder) if not os.environ.get("KOMPANY_DATA_DIR") else None
-    if redirected is not None and redirected != Path(str(folder)).expanduser():
+    redirected = effective_data_dir(folder)
+    if redirected != Path(str(folder)).expanduser():
         mark_needs_login(redirected)
     data["active"] = name
     _save_registry(data)
@@ -233,25 +275,170 @@ def login_seen_path() -> Path:
     return registry_path().parent / LOGIN_SEEN_FILENAME
 
 
+def _registry_snapshot() -> tuple[dict[str, Any] | None, str | None]:
+    """One read of the workspace list: ``(data, problem)``; ``(None, None)`` when there is none.
+
+    Every decision reads the list once and passes this on, so a list that
+    changes or breaks in between gives the plain refusal, never an exception.
+    """
+    path = registry_path()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:  # ValueError: not UTF-8 (UnicodeDecodeError)
+        return None, f"the workspace list {path} cannot be read ({type(exc).__name__})"
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return None, f"the workspace list {path} cannot be read ({type(exc).__name__})"
+    if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict) or not data["workspaces"]:
+        return None, f"the workspace list {path} has a wrong shape"
+    if not all(isinstance(v, dict) and v.get("data_dir") for v in data["workspaces"].values()):
+        return None, f"the workspace list {path} has an entry without a data folder"
+    if data.get("active") not in data["workspaces"]:
+        return None, f"the workspace list {path} names an active workspace ({data.get('active')!r}) that is not in it"
+    return data, None
+
+
 def registry_problem() -> str | None:
     """What is wrong with an existing workspace list; ``None`` when it is sound or absent."""
-    path = registry_path()
-    if not path.exists():
-        return None
+    return _registry_snapshot()[1]
+
+
+_LOGIN_QUERIES = (
+    ("company_config", "SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'"),
+    ("credential_vault", "SELECT 1 FROM credential_vault WHERE name = 'web_dashboard_token'"),
+)
+
+
+def _login_rows(uri: str) -> bool:
+    import sqlite3
+
+    conn = sqlite3.connect(uri, uri=True, timeout=2)
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        return f"the workspace list {path} cannot be read ({type(exc).__name__})"
-    if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict) or not data["workspaces"]:
-        return f"the workspace list {path} has a wrong shape"
-    if not all(isinstance(v, dict) and v.get("data_dir") for v in data["workspaces"].values()):
-        return f"the workspace list {path} has an entry without a data folder"
-    if data.get("active") not in data["workspaces"]:
-        return f"the workspace list {path} names an active workspace ({data.get('active')!r}) that is not in it"
-    return None
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        return any(t in tables and conn.execute(q).fetchone() for t, q in _LOGIN_QUERIES)
+    finally:
+        conn.close()
 
 
-def _folder_login(folder: Path) -> str:
+def _stat_key(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+class _Unknown(Exception):
+    """The database cannot be read without changing something: counts as unknown."""
+
+
+SCAN_COPIES_DIRNAME = ".login-scan"
+_SCAN_PREFIX = "kompany-login-scan-"
+
+
+def _scan_copies_root(own: Path | None) -> Path:
+    """Fixed 0700 folder for the private copies, inside this process's own data folder (never /tmp)."""
+    if own is None:
+        raise _Unknown("there is no data folder of this process for a private copy")
+    root = own / SCAN_COPIES_DIRNAME
+    root.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
+    return root
+
+
+def _remove_old_scan_copies(root: Path) -> None:
+    """Remove copies that earlier scans left behind (a process stopped mid-scan).
+
+    A scan holds an exclusive lock on its folder's ``lock`` file while it
+    runs; a folder whose lock can be taken belongs to no running scan.
+    """
+    import fcntl
+    import shutil
+
+    for leftover in root.glob(_SCAN_PREFIX + "*"):
+        try:
+            fd = os.open(str(leftover / "lock"), os.O_RDONLY)
+        except FileNotFoundError:
+            fd = None  # made, but no lock yet: only a scan of this moment; leave it unless old
+            with contextlib.suppress(OSError):
+                if datetime.now(UTC).timestamp() - leftover.stat().st_mtime > 3600:
+                    shutil.rmtree(leftover, ignore_errors=True)
+            continue
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # another process is reading this copy right now
+        try:
+            shutil.rmtree(leftover, ignore_errors=True)
+        finally:
+            os.close(fd)
+
+
+def _login_in_private_copy(db: Path, wal: Path, copies_root: Path) -> bool:
+    """Read a database whose WAL file has content from a private copy (0700, removed at once).
+
+    Opening the original would write its ``-shm`` file (or make one); the
+    copy is taken only when neither file changed while it was copied.
+    """
+    import fcntl
+    import shutil
+    import tempfile
+
+    for _attempt in range(2):
+        before = (_stat_key(db), _stat_key(wal))
+        scratch = Path(tempfile.mkdtemp(prefix=_SCAN_PREFIX, dir=copies_root))  # 0700
+        fd = os.open(str(scratch / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            shutil.copyfile(db, scratch / "kompany.db")
+            if before[1] is not None:
+                shutil.copyfile(wal, scratch / "kompany.db-wal")
+            if (_stat_key(db), _stat_key(wal)) != before:
+                continue
+            return _login_rows((scratch / "kompany.db").as_uri())
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+            os.close(fd)
+    raise _Unknown("its database changed while it was read")
+
+
+def _db_login(db: Path, *, own: bool = False, copies_root: Path | None = None) -> bool:
+    """Whether the database ``db`` notes a login.
+
+    The folder of this process (``own``) is read with a plain read-only
+    connection: its ``-shm`` is this process's own, and a copy would change
+    under its own writes. In another workspace no file content and no
+    modification time is changed:
+
+    * WAL mode, no WAL file or an empty one: ``immutable=1`` (no lock, no ``-shm``, no ``-wal``).
+    * A WAL file with content (a program has it open, or one stopped): a private copy
+      in ``copies_root``, never the main file alone.
+    * Rollback mode: ``mode=ro`` (a shared lock only; a hot journal is an error, so unknown).
+    """
+    if own:
+        return _login_rows(db.absolute().as_uri() + "?mode=ro")
+    wal = db.with_name(db.name + "-wal")
+    with db.open("rb") as fh:
+        header = fh.read(100)
+    wal_mode = len(header) >= 20 and header[18] == 2 and header[19] == 2
+    wal_key = _stat_key(wal)
+    if wal_key is not None and wal_key[0] > 0:
+        return _login_in_private_copy(db, wal, _scan_copies_root(copies_root))
+    uri = db.absolute().as_uri() + ("?immutable=1" if wal_mode else "?mode=ro")
+    found = _login_rows(uri)
+    after = _stat_key(wal)
+    if after is not None and after[0] > 0 and wal_mode:  # a writer began meanwhile: read what it wrote
+        return found or _login_in_private_copy(db, wal, _scan_copies_root(copies_root))
+    return found
+
+
+def _folder_login(folder: Path, *, own: bool = False, copies_root: Path | None = None) -> str:
     """``seen``, ``none`` or ``unknown: <why>`` for one data folder; reads only, never migrates."""
     import sqlite3
 
@@ -271,39 +458,69 @@ def _folder_login(folder: Path) -> str:
     if not db.exists():
         return "none"
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
-        try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            if "company_config" in tables and conn.execute(
-                    "SELECT 1 FROM company_config WHERE key = 'dashboard_token_seen'").fetchone():
-                return "seen"
-            if "credential_vault" in tables and conn.execute(
-                    "SELECT 1 FROM credential_vault WHERE name = 'web_dashboard_token'").fetchone():
-                return "seen"
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return f"unknown: its database cannot be read ({exc})"
-    return "none"
+        return "seen" if _db_login(db, own=own, copies_root=copies_root) else "none"
+    except _Unknown as exc:
+        return f"unknown: {exc}"
+    except (sqlite3.Error, OSError) as exc:
+        return f"unknown: its database cannot be read ({type(exc).__name__}: {exc})"
 
 
-def machine_login_state() -> dict[str, Any]:
-    """Look at every registered workspace (both folders): where a login was seen, what cannot be read."""
-    state: dict[str, Any] = {"seen": [], "unknown": [], "problem": registry_problem()}
-    if os.environ.get("WEB_DASHBOARD_TOKEN", "").strip():
-        state["seen"].append("the start settings (WEB_DASHBOARD_TOKEN)")
-    if state["problem"] or not registry_path().exists():
-        return state
-    data = json.loads(registry_path().read_text())
+def _registered_folders(data: dict[str, Any]) -> list[tuple[str, Path]]:
+    """``(name, folder)`` for every registered folder and the folder its own ``config.yaml`` redirects to."""
+    out: list[tuple[str, Path]] = []
     for name, entry in sorted(data["workspaces"].items()):
         registered = Path(str(entry["data_dir"])).expanduser()
         for folder in dict.fromkeys([registered, effective_data_dir(registered)]):
-            verdict = _folder_login(folder)
-            if verdict == "seen":
-                state["seen"].append(name)
-            elif verdict.startswith("unknown"):
-                state["unknown"].append({"workspace": name, "folder": str(folder), "why": verdict[9:]})
+            out.append((name, folder))
+    return out
+
+
+def _same_folder_key(folder: Path) -> str:
+    try:
+        return str(folder.resolve())
+    except OSError:
+        return str(folder.absolute())
+
+
+def machine_login_state(current: str | Path | None = None,
+                        snapshot: tuple[dict[str, Any] | None, str | None] | None = None) -> dict[str, Any]:
+    """Look at every registered workspace (both folders) and the folder this engine uses.
+
+    ``seen``: where a login was seen; ``unknown``: what cannot be read;
+    ``marked``: workspaces whose folder carries the mark of a create or switch.
+    Each registered folder is worked out by its own ``config.yaml``, never by
+    the ``KOMPANY_DATA_DIR`` of this process.
+    """
+    data, problem = snapshot if snapshot is not None else _registry_snapshot()
+    state: dict[str, Any] = {"seen": [], "unknown": [], "marked": [], "problem": problem}
+    if os.environ.get("WEB_DASHBOARD_TOKEN", "").strip():
+        state["seen"].append("the start settings (WEB_DASHBOARD_TOKEN)")
+    if problem:
+        return state
+    if current is None:
+        try:
+            current = current_data_dir()
+        except Exception:  # noqa: BLE001 — the registered folders are still looked at
+            current = None
+    folders = _registered_folders(data) if data is not None else []
+    here = Path(str(current)).expanduser() if current is not None else None
+    if here is not None and here not in {f for _, f in folders}:
+        folders.append((f"the folder in use ({here})", here))
+    own = _same_folder_key(here) if here is not None else None
+    if here is not None and here.is_dir():
+        with contextlib.suppress(OSError):
+            _remove_old_scan_copies(_scan_copies_root(here))
+    for name, folder in folders:
+        is_own = own is not None and _same_folder_key(folder) == own
+        verdict = _folder_login(folder, own=is_own, copies_root=here)
+        if verdict == "seen":
+            state["seen"].append(name)
+        elif verdict.startswith("unknown"):
+            state["unknown"].append({"workspace": name, "folder": str(folder), "why": verdict[9:]})
+        if data is not None and name in data["workspaces"] and needs_login(folder):
+            state["marked"].append(name)
     state["seen"] = list(dict.fromkeys(state["seen"]))
+    state["marked"] = list(dict.fromkeys(state["marked"]))
     return state
 
 
@@ -341,13 +558,13 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
     here = Path(str(effective_dir)).expanduser()
     set_here = (f"Set a login in this workspace: {login_steps} "
                 f"(for this data folder run the command with KOMPANY_DATA_DIR={here}).")
-    problem = registry_problem()
+    snapshot = _registry_snapshot()
+    data, problem = snapshot
     if problem:
         return (f"{problem}; until it is repaired, nothing can be approved here without a login. Log in, "
                 f"or repair or remove the workspace list. {set_here}")
     folders = {here}
-    if registry_path().exists():
-        data = json.loads(registry_path().read_text())
+    if data is not None:
         active = data["workspaces"][data["active"]]["data_dir"]
         folders |= {Path(str(active)).expanduser(), effective_data_dir(active)}
     if any(needs_login(f) for f in folders):
@@ -357,7 +574,7 @@ def local_approval_blocker(effective_dir: str | Path, login_steps: str) -> str |
     if record is not None:
         return (f"a login has been set on this computer (in workspace {record.get('workspace')}), so nothing "
                 f"can be approved without a login in any workspace here. {set_here}")
-    state = machine_login_state()
+    state = machine_login_state(here, snapshot)
     if state["seen"]:
         record_login_seen(state["seen"][0])
         return (f"a login has been set on this computer (in workspace {state['seen'][0]}), so nothing can be "
@@ -376,7 +593,7 @@ def remove(name: str) -> dict[str, Any]:
     The active workspace cannot be removed (switch away first); the
     brand's vault/ledger/DB stay on disk for re-registration.
     """
-    data = load_registry()
+    data = _registry_for_write("removed")
     if name not in data["workspaces"]:
         known = ", ".join(sorted(data["workspaces"]))
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
@@ -393,20 +610,105 @@ def remove(name: str) -> dict[str, Any]:
     return payload
 
 
+def _missing_parents(path: Path) -> list[Path]:
+    """``path`` and its parents that do not exist yet, deepest first."""
+    missing = []
+    for p in [path, *path.parents]:
+        if os.path.lexists(p):
+            break
+        missing.append(p)
+    return missing
+
+
+def _check_reusable(target: Path) -> None:
+    """A folder that is already there is used only when a stopped create left it.
+
+    That is: a real folder (no symbolic link), owned by this user, mode 0700,
+    holding nothing or only the mark. Anything else may be somebody's data.
+    """
+    if not os.path.lexists(target):
+        return
+    if target.is_symlink():
+        raise WorkspaceError(f"The workspace folder {target} is a symbolic link. Nothing was created.")
+    if not target.is_dir():
+        raise WorkspaceError(f"{target} is there and is not a folder. Nothing was created.")
+    st = target.stat()
+    if st.st_uid != os.getuid():
+        raise WorkspaceError(f"The workspace folder {target} belongs to another user. Nothing was created.")
+    inside = sorted(p.name for p in target.iterdir())
+    if [n for n in inside if n != NEEDS_LOGIN_FILENAME]:
+        shown = ", ".join(inside[:10]) + (", ..." if len(inside) > 10 else "")
+        raise WorkspaceError(
+            f"The workspace folder {target} is already there and holds: {shown}. It may be data in use; "
+            "choose another name, or move the folder away. Nothing was created."
+        )
+    if st.st_mode & 0o777 != 0o700:
+        raise WorkspaceError(
+            f"The workspace folder {target} is already there with mode {oct(st.st_mode & 0o777)[2:]}, not 700. "
+            f"Run: chmod 700 {target}. Nothing was created."
+        )
+
+
+def marked_folders_not_in_list() -> list[str]:
+    """Folders under the workspaces root that carry the mark but are in no list entry (a stopped create)."""
+    root = Path(os.environ.get("KOMPANY_WORKSPACES_ROOT", DEFAULT_WORKSPACES_ROOT)).expanduser()
+    data, problem = _registry_snapshot()
+    if problem:
+        return []
+    known = {_same_folder_key(f) for _, f in _registered_folders(data or _seed_registry())}
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    return [str(c) for c in children
+            if c.is_dir() and not c.is_symlink() and needs_login(c) and _same_folder_key(c) not in known]
+
+
 def create(name: str, label: str = "") -> dict[str, Any]:
     """Create a fresh workspace dir under ``~/.kompany-workspaces/<name>``
-    and register it. Onboarding then runs against it after a switch."""
+    and register it. Onboarding then runs against it after a switch.
+
+    All or nothing: when any step fails, what this run made (the mark, the
+    folder, its parents, the list's temporary file and folders) is removed
+    again, and only that; a folder or file that was there before is never
+    touched. Every failure says "Nothing was created" with the reason.
+    """
     root = Path(
         os.environ.get("KOMPANY_WORKSPACES_ROOT", DEFAULT_WORKSPACES_ROOT)
     ).expanduser()
     target = root / name
     if not _NAME_RE.match(name):
         register(name, str(target), label=label)  # raises the plain name error
-    # The folder and its mark first; only then the list: all or nothing.
-    mark_needs_login(target, doing="created")
+    reg = registry_path()
+    reg_tmp = _registry_tmp_path(reg)
+    made_dirs = _missing_parents(target) + [p for p in _missing_parents(reg.parent) if p not in _missing_parents(target)]
+    mark = target / NEEDS_LOGIN_FILENAME
+    mark_was_there = os.path.lexists(mark)
+    tmp_was_there = os.path.lexists(reg_tmp)
     try:
+        if name in _registry_for_write("created")["workspaces"]:
+            raise WorkspaceError(f"Workspace {name!r} already exists. Nothing was created.")
+        _check_reusable(target)
+        # The folder and its mark first; only then the list.
+        mark_needs_login(target, doing="created")
         payload = register(name, str(target), label=label)
-    except WorkspaceError:
+    except BaseException as exc:
+        if not mark_was_there:
+            with contextlib.suppress(OSError):
+                mark.unlink()
+        if not tmp_was_there:
+            with contextlib.suppress(OSError):
+                reg_tmp.unlink()
+        for folder in sorted(made_dirs, key=lambda p: len(p.parts), reverse=True):
+            with contextlib.suppress(OSError):
+                folder.rmdir()  # only when empty: whatever else appeared there stays
+        if isinstance(exc, WorkspaceError):
+            text = str(exc)
+            raise WorkspaceError(text if "Nothing was created" in text else f"{text} Nothing was created.") from exc
+        if isinstance(exc, Exception):
+            raise WorkspaceError(
+                f"Could not create workspace {name!r}: {type(exc).__name__}: {exc}. Nothing was created."
+            ) from exc
         raise
     payload["created"] = True
     return payload

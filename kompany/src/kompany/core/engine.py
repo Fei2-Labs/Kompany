@@ -564,7 +564,7 @@ class KompanyEngine(
         try:
             from kompany.config.workspaces import machine_login_state, record_login_seen
 
-            state = machine_login_state()
+            state = machine_login_state(self.settings.data_dir)
             if state["seen"] and record_login_seen(state["seen"][0]):
                 self.audit.record(
                     "workspaces.login_required_everywhere",
