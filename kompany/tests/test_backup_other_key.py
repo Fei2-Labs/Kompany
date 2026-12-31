@@ -166,9 +166,8 @@ def test_the_command_line_says_it_in_plain_words(engine, monkeypatch):
 
 # --- second round: import, refusals, damaged and mixed rows ----------------------------
 
-def _bundle_from_env_only_key(tmp_path, monkeypatch, key):
-    """A bundle made where the key came only from the environment: no key file inside."""
-    from kompany.state.export_bundle import create_bundle
+def _bundle_from_env_only_key(tmp_path, key):
+    """A bundle of 0.1.40 made where the key came only from the environment: no key file inside."""
     from kompany.state.credentials import CredentialVaultStore
     from kompany.state.database import Database
 
@@ -176,16 +175,17 @@ def _bundle_from_env_only_key(tmp_path, monkeypatch, key):
     db = Database(src)
     CredentialVaultStore(db, key).set("openai_api_key", "example-source-value")
     db.close()
-    out = tmp_path / "bundle.kmp"
-    create_bundle(src, "example-passphrase", out)
-    return out
+    from tests.test_export_bundle_target import raw_bundle
+
+    return raw_bundle(tmp_path / "bundle.kmp", {"kompany.db": (src / "kompany.db").read_bytes()},
+                      "example-passphrase")
 
 
 def test_an_import_whose_key_would_not_open_the_stored_credentials_writes_nothing(engine, tmp_path, monkeypatch):
     from kompany.state.export_bundle import BundleKeyMismatch, import_bundle
 
     other_key = Fernet.generate_key().decode()
-    bundle = _bundle_from_env_only_key(tmp_path, monkeypatch, other_key)
+    bundle = _bundle_from_env_only_key(tmp_path, other_key)
     data = Path(os.environ["KOMPANY_DATA_DIR"])
     before = sorted(p.name for p in data.iterdir())
     db_before = _dump()
@@ -196,9 +196,9 @@ def test_an_import_whose_key_would_not_open_the_stored_credentials_writes_nothin
     assert _dump() == db_before
 
 
-def test_an_import_that_would_lose_the_folders_own_key_is_refused(tmp_path, monkeypatch):
+def test_an_import_into_a_folder_with_data_keeps_the_folders_own_key(tmp_path, monkeypatch):
     from kompany.state import vault_keys
-    from kompany.state.export_bundle import BundleKeyMismatch, create_bundle, import_bundle
+    from kompany.state.export_bundle import create_bundle, import_bundle
 
     monkeypatch.setattr(vault_keys, "_load_keyring", lambda: None)
     monkeypatch.delenv("KOMPANY_VAULT_KEY", raising=False)
@@ -215,9 +215,19 @@ def test_an_import_that_would_lose_the_folders_own_key_is_refused(tmp_path, monk
     t.credentials.set("anthropic_api_key", "example-target-value")
     t.db.close()
     own_key = (target / ".vault-master.key").read_text()
-    with pytest.raises(BundleKeyMismatch, match="would become unreadable"):
-        import_bundle(bundle, "example-passphrase", target, force=True)
+    import_bundle(bundle, "example-passphrase", target, force=True)
+    # The bundle's database is converted to the folder's key; the bundle's key is kept for older backups.
     assert (target / ".vault-master.key").read_text() == own_key
+    ring = kr.load_keyring(target)
+    assert kr.current(ring)["key"] == own_key
+    assert [e["key"] for e in ring["keys"] if e["status"] == "previous"] == [
+        (source / ".vault-master.key").read_text().strip()]
+    conn = sqlite3.connect(str(target / "kompany.db"))
+    try:
+        rows = dict(conn.execute("SELECT name, ciphertext FROM credential_vault").fetchall())
+    finally:
+        conn.close()
+    assert Fernet(own_key.encode()).decrypt(rows["openai_api_key"].encode()) == b"example-source-value"
 
 
 def test_an_import_into_an_empty_new_folder_takes_the_bundles_key(tmp_path, monkeypatch):

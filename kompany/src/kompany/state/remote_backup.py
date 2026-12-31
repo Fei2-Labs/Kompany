@@ -40,6 +40,7 @@ from kompany.core.restart_needed import refuse_outbound
 from kompany.state.export_bundle import (
     BundleKeyMismatch,
     BundlePassphraseError,
+    ExportRefused,
     create_bundle,
     import_bundle,
     read_bundle_header,
@@ -129,6 +130,10 @@ def upload_bundle(
 ) -> dict:
     """Create an encrypted bundle and upload it to remote storage.
 
+    ``create_bundle`` proves that the bundle's vault key opens its database before there is a
+    bundle. After the upload the stored size is compared; an incomplete object is deleted and
+    reported, never counted as a backup, and nothing old is pruned for it (E2).
+
     Returns metadata: ``{key, size_bytes, created_at, retained}``.
     Best-effort retention pruning runs after a successful upload.
     """
@@ -140,13 +145,22 @@ def upload_bundle(
     # Stage the bundle inside the (0700) data dir with a 0600 temp file —
     # never in world-readable /tmp (security audit 2026-09-04).
     import tempfile
+    import time
 
+    for left in Path(data_dir).glob("_remote_backup-*.kmp*"):   # of a run that was cut off
+        try:
+            if time.time() - left.stat().st_mtime > 3600:
+                left.unlink()
+        except OSError:
+            pass
     fd, tmp_name = tempfile.mkstemp(prefix="_remote_backup-", suffix=".kmp", dir=str(data_dir))
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
         meta = create_bundle(data_dir, cfg.passphrase, out_path=tmp_path)
         bundle_bytes = Path(meta["path"]).read_bytes()
+    except ExportRefused as exc:
+        raise RemoteBackupError(str(exc)) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
     key = _bundle_key(cfg, created_at)
@@ -156,14 +170,27 @@ def upload_bundle(
         Body=bundle_bytes,
         ContentType="application/octet-stream",
     )
+    _check_uploaded(cfg, client, key, len(bundle_bytes))
     pruned = _prune_old(cfg, client)
     return {
         "key": key,
         "size_bytes": len(bundle_bytes),
         "created_at": created_at.isoformat(),
         "files": meta.get("files", []),
+        "vault_key_fingerprint": meta.get("vault_key_fingerprint"),
         "pruned": pruned,
     }
+
+
+def _check_uploaded(cfg: RemoteBackupConfig, client, key: str, size: int) -> None:
+    listed = client.list_objects_v2(Bucket=cfg.bucket, Prefix=key).get("Contents", [])
+    stored = next((o["Size"] for o in listed if o["Key"] == key), None)
+    if stored == size:
+        return
+    if stored is not None:
+        client.delete_objects(Bucket=cfg.bucket, Delete={"Objects": [{"Key": key}]})
+    raise RemoteBackupError(f"the upload is not complete ({stored or 0} of {size} bytes stored); there is no new "
+                            "remote backup, older ones were kept. Run it again")
 
 
 def _prune_old(cfg: RemoteBackupConfig, client) -> int:
