@@ -423,3 +423,41 @@ def test_the_command_line_reports_the_sqlite_count(folder):
     data, backup = folder
     answer = _run({"data": str(data), "backup": backup["id"]})
     assert answer["ok"] and len(answer["result"]["sqlite_copies"]) == 1, answer
+
+
+@pytest.mark.parametrize("folder_name", ["data #1", "data ?2", "data %23"])
+def test_a_data_folder_with_hash_question_or_percent_uses_the_right_database_file(tmp_path, folder_name):
+    from kompany.core.executed_approvals import list_executed
+    from kompany.core.restore_cli import _read_live_state
+    from kompany.state.backup import verify_backup
+    from kompany.state.exclusive_check import hold_exclusive
+
+    data = tmp_path / folder_name
+    data.mkdir()
+    db = data / "kompany.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, timestamp TEXT, detail TEXT, event_type TEXT)")
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, plan TEXT, created_at TEXT)")
+    conn.execute("CREATE TABLE approval_requests (id TEXT PRIMARY KEY, action_type TEXT, summary TEXT, status TEXT, "
+                 "resolved_by TEXT, resolved_at TEXT, payload TEXT, created_at TEXT)")
+    conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT, updated_at TEXT)")
+    conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.commit()
+    conn.close()
+
+    assert verify_backup(db, None) == {"sha256": None, "integrity_check": True}
+    assert list_executed(db) == {"packets": [], "deliveries": []}
+    assert _read_live_state(data)[0] is True
+
+    hold = hold_exclusive(db, in_use_text="test", refuse_unknown=False)
+    try:
+        other = sqlite3.connect(str(db), timeout=0, isolation_level=None)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                other.execute("BEGIN EXCLUSIVE")
+        finally:
+            other.close()
+    finally:
+        hold.release()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [folder_name]

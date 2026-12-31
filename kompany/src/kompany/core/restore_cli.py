@@ -717,7 +717,8 @@ def _read_live_state(data_dir: Path, conn=None) -> tuple[bool, str | None, dict 
     own = conn is None
     try:
         if own:
-            conn = sqlite3.connect(f"file:{data_dir / 'kompany.db'}?mode=rw", uri=True, timeout=5)
+            uri = Path(data_dir / "kompany.db").absolute().as_uri() + "?mode=rw"
+            conn = sqlite3.connect(uri, uri=True, timeout=5)
         try:
             sound = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and _rows_open(conn, key)
             row = conn.execute("SELECT value FROM company_config WHERE key = ?", (RESTORE_ID_KEY,)).fetchone()
@@ -738,7 +739,8 @@ def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
         # A refusal goes to the log only, so the data files stay as they are.
         log.warning("Restore check at start refused: %s", text)
         raise RestoreUnverified(text)
-    conn = sqlite3.connect(f"file:{data_dir / 'kompany.db'}?mode=rw", uri=True, timeout=5)
+    uri = Path(data_dir / "kompany.db").absolute().as_uri() + "?mode=rw"
+    conn = sqlite3.connect(uri, uri=True, timeout=5)
     try:
         conn.execute("INSERT INTO audit_log (event_type, action, detail) VALUES (?, ?, ?)",
                      ("backup.restore_checked_at_start", text,

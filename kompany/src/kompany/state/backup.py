@@ -273,7 +273,8 @@ def verify_backup(source: Path, expected_sha256: str | None) -> dict:
         # An empty placeholder from a pre-db backup restores to an empty db.
         return {"sha256": digest_ok, "integrity_check": True}
     try:
-        conn = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+        uri = Path(source).absolute().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
         try:
             row = conn.execute("PRAGMA integrity_check").fetchone()
         finally:
