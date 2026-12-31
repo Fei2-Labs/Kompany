@@ -461,7 +461,7 @@ def test_a_live_database_of_another_folder_is_never_offered(data, tmp_path):
     other = tmp_path / "parent" / "other"
     out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; e = KompanyEngine(); "
                           "e.credentials.set('openai_api_key', 'example-other')"], capture_output=True, text=True,
-                         timeout=120, env=dict(os.environ, KOMPANY_DATA_DIR=str(other)))
+                         timeout=120, env=dict(os.environ, KOMPANY_DATA_DIR=str(other), KOMPANY_VAULT_KEY=k0))
     assert out.returncode == 0, out.stderr
     before = (other / "kompany.db").read_bytes()
     env = {"ALSO": json.dumps([str(tmp_path / "parent")])}

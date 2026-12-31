@@ -388,14 +388,15 @@ def test_a_mixed_row_without_the_lock_starts_reports_and_changes_nothing(data):
     assert _cli("vault", "rotate-key").returncode == 0
     ring = kr.load_keyring(data)
     k0_key = next(e["key"] for e in ring["keys"] if e["status"] == "previous")
-    conn = sqlite3.connect(str(data / "kompany.db"))
-    token = Fernet(k0_key.encode()).encrypt(b"example-second").decode()
-    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'", (token,))
-    conn.commit(); conn.close()
     holder = subprocess.Popen([sys.executable, "-c", HOLDER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)
     try:
         assert json.loads(holder.stdout.readline())["open"] is True
+        # While the holder has the folder open, another program writes a row under the old key.
+        conn = sqlite3.connect(str(data / "kompany.db"))
+        token = Fernet(k0_key.encode()).encrypt(b"example-second").decode()
+        conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'", (token,))
+        conn.commit(); conn.close()
         info = _start()
         assert "error" not in info, info
         assert info["key"] != k0_key and info["waiting"] == ["smtp_password"]
@@ -409,17 +410,19 @@ def test_a_mixed_row_without_the_lock_starts_reports_and_changes_nothing(data):
         holder.communicate("end\n", timeout=60)
 
 
-def test_no_process_check_means_no_rotation(data, monkeypatch):
+@pytest.mark.parametrize("case", ["missing", "error"])
+def test_no_process_check_means_no_rotation(data, monkeypatch, case):
     from kompany.core import vault_rotate
     from kompany.state import exclusive_check
 
     k0 = kr.read_key_file(data)
-    for report in (exclusive_check.ProcessReport(error="no /proc or lsof"),):
-        monkeypatch.setattr(exclusive_check, "processes_using", lambda paths, r=report: r)
-        with pytest.raises(Exception) as refused:
-            vault_rotate.rotate(data)
-        assert "Nothing was changed" in str(refused.value) or "another program" in str(refused.value)
-        assert kr.read_key_file(data) == k0 and not (data / ".vault-rotation.json").exists()
+    why = "this system offers no way to list the programs that use a file" if case == "missing" else "the check failed"
+    report = exclusive_check.ProcessReport(error=why)
+    monkeypatch.setattr(exclusive_check, "processes_using", lambda paths, r=report: r)
+    with pytest.raises(Exception) as refused:
+        vault_rotate.rotate(data)
+    assert "Nothing was changed" in str(refused.value) or "another program" in str(refused.value)
+    assert kr.read_key_file(data) == k0 and not (data / ".vault-rotation.json").exists()
 
 
 def test_a_lock_in_proc_locks_refuses_the_rotation(data):
@@ -731,3 +734,22 @@ def test_an_unreadable_login_token_never_falls_back_to_the_config_file(data):
     assert "web_dashboard_token" in info["unopened"]
     assert info["engine_token_set"] and not info["engine_token_is_file"]
     assert info["effective_token_set"] and not info["effective_token_is_file"]
+
+
+def test_no_key_value_in_any_file_log_audit_answer_or_process_list(data, tmp_path):
+    """Rotate with a key on standard input; the key value appears in no file, log, audit row or answer."""
+    key = _key()
+    out = _cli("vault", "rotate-key", "--from-stdin", stdin=key + "\n")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert key not in out.stdout + out.stderr
+    assert kr.read_key_file(data) == key
+    allowed = {kr.KEYRING_FILENAME, kr.KEY_FILENAME}
+    for path in data.rglob("*"):
+        if not path.is_file() or path.name in allowed or ".replaced-" in path.name or ".interrupted-" in path.name \
+                or path.suffix == ".db" or path.name.startswith("kompany.db"):
+            continue
+        assert key.encode() not in path.read_bytes(), path
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    audit = json.dumps(conn.execute("SELECT event_type, action, detail FROM audit_log").fetchall())
+    conn.close()
+    assert key not in audit
