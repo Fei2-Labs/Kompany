@@ -16,6 +16,9 @@ import time
 import pytest
 
 
+_PERSISTENT_BACKGROUND_THREADS: set[threading.Thread] = set()
+
+
 def _loopback_test_client() -> None:
     """Test HTTP clients talk to the engine on this machine by default.
 
@@ -67,29 +70,32 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _wait_for_boot_doctor_thread():
-    """Let the engine's boot doctor thread finish before the next test.
+def _wait_for_background_threads():
+    """Let background threads finish before the next test.
 
-    ``KompanyEngine.start()`` runs the boot doctor on a daemon thread named
-    ``kompany-doctor``, and ``stop()`` does not join it.  A following CLI test
-    inside the same pytest process can then see it via
-    ``threading.active_count()`` and refuse restore/vault commands with
-    "other threads run in this program".  Wait a bounded time for that
-    thread only; the guard itself stays unchanged.
+    Some tests start engine workers, a boot doctor thread, or small HTTP
+    servers. A following CLI test in the same pytest process can then see a
+    live thread via ``threading.active_count()`` and refuse restore or vault
+    commands with "other threads run in this program". Wait a bounded time
+    (15 s) for every non-main thread to exit; the guard itself is unchanged.
+    A thread that outlives the wait is remembered so later tests do not wait
+    on it again.
     """
     yield
     deadline = time.monotonic() + 15.0
     while True:
         alive = [
             t for t in threading.enumerate()
-            if t is not threading.main_thread() and t.is_alive() and t.name == "kompany-doctor"
+            if t is not threading.main_thread() and t.is_alive()
+            and t not in _PERSISTENT_BACKGROUND_THREADS
         ]
         if not alive:
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            _PERSISTENT_BACKGROUND_THREADS.update(alive)
             return
-        alive[0].join(min(remaining, 0.5))
+        alive[0].join(min(remaining, 0.25))
 
 
 @pytest.fixture(autouse=True)
