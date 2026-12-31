@@ -216,10 +216,13 @@ def remote_restore(
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
     """Download and import a remote backup bundle."""
+    from kompany.config.settings import KompanySettings
     from kompany.config.workspaces import resolve_data_dir
     from kompany.state.remote_backup import RemoteBackupConfig, RemoteBackupError, restore_from_remote
 
-    cfg_dict = _get_engine(None).settings.remote_backup
+    # Only the settings: starting an engine here would write a database, key ring, key file,
+    # backups/ and lock file into the target before the restore has checked anything.
+    cfg_dict = KompanySettings.load().remote_backup
     if not cfg_dict:
         console.print("[red]No remote_backup config in config.yaml[/red]")
         raise typer.Exit(1)
@@ -227,7 +230,7 @@ def remote_restore(
     try:
         cfg = RemoteBackupConfig.from_dict(cfg_dict)
         result = restore_from_remote(cfg, data_dir, key=key, force=force)
-    except RemoteBackupError as exc:
+    except (RemoteBackupError, FileExistsError, FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:

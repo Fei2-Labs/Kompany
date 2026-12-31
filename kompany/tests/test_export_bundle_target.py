@@ -157,3 +157,62 @@ def test_a_refused_remote_restore_leaves_no_target_and_no_downloaded_bundle(tmp_
     assert not (tmp_path / "new").exists()
     assert _listing(tmp_path) == before
     assert _leftovers("kompany-remote-restore-") == []
+
+
+@pytest.mark.parametrize("case", ["no-config", "incomplete-config", "wrong-passphrase", "other-key", "no-bundle",
+                                  "database-there"])
+def test_the_remote_restore_command_changes_nothing_when_it_refuses(tmp_path, monkeypatch, case):
+    """F11: the command read its settings through an engine, which filled the target first."""
+    import yaml
+    from typer.testing import CliRunner
+
+    from kompany.interfaces.cli import app
+    from kompany.state import remote_backup as rb
+    from tests.test_remote_backup import _mock_s3_client, _valid_cfg_dict
+
+    client = _mock_s3_client()
+    monkeypatch.setattr(rb, "_s3_client", lambda cfg: client)
+    key = _key()
+    if case != "no-bundle":
+        rb.upload_bundle(rb.RemoteBackupConfig.from_dict(_valid_cfg_dict()), _source(tmp_path, key), client=client)
+    remote = _valid_cfg_dict()
+    if case == "incomplete-config":
+        remote.pop("bucket")
+    if case == "wrong-passphrase":
+        remote["passphrase"] = "another invented passphrase"
+    target = Path(os.environ["KOMPANY_DATA_DIR"])
+    target.mkdir()
+    (target / "config.yaml").write_text(yaml.safe_dump({} if case == "no-config" else {"remote_backup": remote}))
+    if case == "database-there":
+        (target / "kompany.db").write_bytes(b"present")
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", _key() if case == "other-key" else key)
+    before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    args = ["remote-restore"] + ([] if case == "database-there" else ["--force"])
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.output   # no traceback
+    assert result.output.strip()
+    assert {p: p.read_bytes() for p in target.rglob("*") if p.is_file()} == before
+    assert _listing(target) == sorted(p.name for p in before)
+
+
+def test_the_remote_restore_command_restores_beside_the_config_file(tmp_path, monkeypatch):
+    import yaml
+    from typer.testing import CliRunner
+
+    from kompany.interfaces.cli import app
+    from kompany.state import remote_backup as rb
+    from tests.test_remote_backup import _mock_s3_client, _valid_cfg_dict
+
+    client = _mock_s3_client()
+    monkeypatch.setattr(rb, "_s3_client", lambda cfg: client)
+    key = _key()
+    rb.upload_bundle(rb.RemoteBackupConfig.from_dict(_valid_cfg_dict()), _source(tmp_path, key), client=client)
+    target = Path(os.environ["KOMPANY_DATA_DIR"])
+    target.mkdir()
+    (target / "config.yaml").write_text(yaml.safe_dump({"remote_backup": _valid_cfg_dict()}))
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", key)
+    result = CliRunner().invoke(app, ["remote-restore"])   # no --force: there is no database yet
+    assert result.exit_code == 0, result.output
+    assert (target / "kompany.db").exists()
