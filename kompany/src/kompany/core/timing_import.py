@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Iterable, Iterator
 
 from kompany.core.timing_scan import scan_hits
@@ -466,6 +468,54 @@ def read_timing_file(path: str) -> ParseReport:
 
 def _line_list(numbers: list[int]) -> str:
     return ", ".join(str(n) for n in numbers) if numbers else "none"
+
+
+_KNOWN_KEYS_CHUNK = 500
+
+
+def read_known_import_keys(db_path: str | Path, keys: Iterable[str]) -> set[str]:
+    """Keys already stored, read through a ``file:...?mode=ro`` URI.
+
+    The connection is read-only and never creates the file or its tables.
+    A missing ``timing_spans`` table counts as no stored keys.
+    """
+    wanted = [k for k in dict.fromkeys(keys) if k]
+    uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=0.25)
+    except sqlite3.Error:
+        raise TimingImportError("cannot open the timing database read-only") from None
+    try:
+        try:
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='timing_spans'"
+            ).fetchone()
+        except sqlite3.Error:
+            raise TimingImportError("cannot read the timing database") from None
+        if not wanted or not has_table:
+            return set()
+        found: set[str] = set()
+        for i in range(0, len(wanted), _KNOWN_KEYS_CHUNK):
+            chunk = wanted[i : i + _KNOWN_KEYS_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            try:
+                rows = conn.execute(
+                    f"SELECT import_key FROM timing_spans WHERE import_key IN ({marks})",
+                    chunk,
+                ).fetchall()
+            except sqlite3.Error:
+                raise TimingImportError("cannot read the timing database") from None
+            found.update(row[0] for row in rows if row[0])
+        return found
+    finally:
+        conn.close()
+
+
+def preview_timing_file(path: str, db_path: str | Path) -> list[str]:
+    """Parse ``path`` and compare with stored rows, reading the DB only."""
+    report = read_timing_file(path)
+    known = read_known_import_keys(db_path, (r.import_key for r in report.rows))
+    return preview_lines(report, known)
 
 
 def preview_lines(report: ParseReport, known_keys: set[str] | frozenset[str]) -> list[str]:
