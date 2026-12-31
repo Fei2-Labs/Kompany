@@ -126,7 +126,12 @@ def test_find_backups_tells_each_backup_by_fingerprint_or_by_trying_the_keys(fol
     assert found[in_db].opened_by == kr.key_id(key_fingerprint(k1))
     assert found[old].opened_by == kr.key_id(key_fingerprint(k0))
     assert found[old].fingerprint == key_fingerprint(k0)
-    assert found[unknown].opened_by is None and found[unknown].fingerprint is not None
+    assert found[unknown].opened_by is None and found[unknown].fingerprint is None
+    assert found[unknown].recorded is not None and found[unknown].problem == "no-known-key"
+    assert found[old].recorded is None and found[old].recorded_in is None      # "no fingerprint"
+    assert found[old].state == "no-fingerprint" and found[by_sidecar].state == "ok"
+    assert found[unknown].state == "no-known-key" and found[empty].state == "ok"
+    assert found[by_sidecar].recorded_in == "sidecar" and found[in_db].recorded_in == "database"
     assert found[unknown_old].opened_by is None and found[unknown_old].fingerprint is None
     assert found[empty].opened_by == "no-vault"
     assert found[nested].opened_by == kr.key_id(key_fingerprint(k0))
@@ -142,12 +147,11 @@ def test_find_backups_skips_the_live_database_the_work_folder_and_files_without_
     plain.execute("INSERT INTO t VALUES (1)")
     plain.commit()
     plain.close()
-    leftover = _make_db(data / "backups" / f"z.db{br.WORK_MARK}work-1-abc", k0)
 
     paths = {b.path for b in br.find_backups(data)}
 
     assert data / "kompany.db" not in paths
-    assert work not in paths and leftover not in paths
+    assert work not in paths
     assert data / "other.db" not in paths and data / "notes.txt" not in paths
 
 
@@ -175,7 +179,7 @@ def test_a_damaged_sqlite_file_is_listed_with_no_known_key(folder):
     raw[100:4096] = b"\xff" * (4096 - 100)
     db.write_bytes(bytes(raw))
     found = {b.path: b for b in br.find_backups(data)}
-    assert found[db].opened_by is None
+    assert found[db].opened_by is None and found[db].problem == "damaged" and found[db].needs_person
 
 
 def test_find_backups_refuses_without_a_readable_ring(folder):
@@ -184,6 +188,86 @@ def test_find_backups_refuses_without_a_readable_ring(folder):
     os.chmod(kr.keyring_path(data), 0o644)
     with pytest.raises(kr.KeyringError):
         br.find_backups(data)
+
+
+def _set_fingerprint(db: Path, key: str) -> None:
+    conn = sqlite3.connect(str(db))
+    kr.write_db_fingerprint(conn, key)
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("where", ["database", "sidecar"])
+def test_a_recorded_fingerprint_is_only_a_hint_the_rows_decide(folder, where):
+    """B3-1: fingerprint of key A, rows under key B: the backup belongs to B, never to A."""
+    data, k0, k1 = folder
+    if where == "database":
+        db = _backup(data, "a", k0, sidecar_fp=False)     # rows and fingerprint under K0 ...
+        _set_fingerprint(db, k1)                           # ... the database now claims K1
+    else:
+        db = _backup(data, "a", k0, fingerprint=False, sidecar_fp=False)
+        meta = json.loads((data / "backups" / "a.json").read_text())
+        meta["vault_key_fingerprint"] = key_fingerprint(k1)
+        (data / "backups" / "a.json").write_text(json.dumps(meta))
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.opened_by == kr.key_id(key_fingerprint(k0))
+    assert found.fingerprint == key_fingerprint(k0)
+    assert found.recorded == key_fingerprint(k1) and found.recorded_in == where
+
+
+def test_a_false_fingerprint_with_rows_under_an_unknown_key_is_listed_for_a_person(folder):
+    data, k0, k1 = folder
+    db = _backup(data, "a", _key(), sidecar_fp=False)
+    _set_fingerprint(db, k1)
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.opened_by is None and found.problem == "no-known-key" and found.needs_person
+
+
+def test_mixed_rows_are_listed_for_a_person(folder):
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    conn = sqlite3.connect(str(db))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'stripe'",
+                 (Fernet(k1.encode()).encrypt(b"value-three").decode(),))
+    conn.commit()
+    conn.close()
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.opened_by is None and found.fingerprint is None
+    assert found.problem == "mixed" and found.needs_person and found.rows == 3
+
+
+def test_a_retired_key_by_fingerprint_is_listed_for_a_person(folder):
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    ring = kr.load_keyring(data)
+    old = kr.find(ring, key_fingerprint(k0))
+    old["status"], old["key"] = "retired", None
+    kr.save_keyring(data, ring)
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.opened_by is None and found.problem == "retired-key"
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_a_log_beside_a_backup_is_reported_and_blocks_conversion(folder, suffix):
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    Path(str(db) + suffix).write_bytes(b"")          # empty: no matter
+    assert {b.path: b for b in br.find_backups(data)}[db].logs_beside == []
+    Path(str(db) + suffix).unlink()
+    if suffix == "-journal":
+        Path(str(db) + suffix).write_bytes(b"\x00" * 512)   # not a hot journal (no header): SQLite ignores it
+    else:
+        Path(str(db) + suffix).write_bytes(b"x" * 64)
+    before = _all_files(data)
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.logs_beside == [f"a.db{suffix}"] and found.needs_person
+    assert found.opened_by == kr.key_id(key_fingerprint(k0))
+    assert _all_files(data) == before
+    with pytest.raises(br.BackupRekeyRefused):
+        br.reencrypt_backup(db, k0, k1, lambda d: None)
+    with pytest.raises(br.BackupRekeyRefused):
+        br.converted_copy(db, k0, k1, data / ".kompany-restore")
+    assert _all_files(data) == before
 
 
 # -- re-encrypting -----------------------------------------------------------------------
@@ -298,13 +382,40 @@ def _cut_after_note(db: Path, k0: str, k1: str, monkeypatch) -> dict:
     return noted
 
 
-def test_cut_off_L6a_half_written_work_file_starts_again(folder):
+def test_cut_off_L6a_killed_before_the_note_starts_again_and_cleans_up(folder):
+    """F9: a kill during the conversion leaves a full work copy under the old key and no note at all."""
     data, k0, k1 = folder
     db = _backup(data, "a", k0)
-    left = db.with_name(f"a.db{br.WORK_MARK}new-99-dead")
-    left.write_bytes(b"half")
-    assert br.resume_reencrypt(db, {"old_sha256": _sha(db), "new_sha256": "1" * 64}) == "again"
-    assert not left.exists()
+    left = db.with_name(f"a.db{br.WORK_MARK}work-99-dead")
+    left.write_bytes(db.read_bytes())
+    half = db.with_name(f"a.db{br.WORK_MARK}new-99-dead")
+    half.write_bytes(b"half")
+    found = {b.path: b for b in br.find_backups(data)}
+    assert found[left].problem == "leftover" and found[left].leftover_of == db and found[left].kind == "leftover"
+    assert found[left].opened_by == kr.key_id(key_fingerprint(k0))
+    assert found[left].may_need(kr.key_id(key_fingerprint(k0)))
+    assert br.resume_reencrypt(db, {}) == "again"
+    assert not left.exists() and not half.exists()
+
+
+def test_a_new_reencryption_removes_work_files_of_a_killed_one(folder):
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    left = db.with_name(f"a.db{br.WORK_MARK}work-99-dead")
+    left.write_bytes(db.read_bytes())
+    br.reencrypt_backup(db, k0, k1, lambda d: None)
+    assert sorted(p.name for p in db.parent.iterdir()) == ["a.db", "a.json"]
+    assert not any(b.opened_by == kr.key_id(key_fingerprint(k0)) for b in br.find_backups(data))
+
+
+def test_resume_without_a_note_refuses_a_backup_that_no_longer_matches_its_sidecar(folder):
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    meta = json.loads((data / "backups" / "a.json").read_text())
+    meta["sha256"] = "0" * 64
+    (data / "backups" / "a.json").write_text(json.dumps(meta))
+    with pytest.raises(br.BackupChanged):
+        br.resume_reencrypt(db, {})
 
 
 def test_cut_off_L6b_noted_but_not_replaced_starts_again(folder, monkeypatch):
@@ -401,3 +512,158 @@ def test_a_check_that_fails_after_the_conversion_leaves_no_copy(folder, monkeypa
     with pytest.raises(br.BackupRekeyRefused):
         br.converted_copy(db, k0, k1, work)
     assert list(work.iterdir()) == []
+
+
+# -- live databases (review F8) ------------------------------------------------------------
+
+def _workspace(folder: Path, key: str) -> Path:
+    db = _make_db(folder / "kompany.db", key)
+    (folder / ".vault-master.key").write_text(key)
+    return db
+
+
+def test_another_workspace_s_live_database_is_never_listed(folder, tmp_path):
+    data, k0, _ = folder
+    parent = tmp_path / "workspaces"
+    other = _workspace(parent / "b", k0)
+    before = _all_files(parent)
+    found = {b.path: b for b in br.find_backups(data, also=[parent, data.parent])}
+    assert data / "kompany.db" not in found                       # this folder's own live database
+    assert found[other].kind == "other-data-folder" and found[other].state == "unknown"
+    assert found[other].opened_by is None and "run the flow there" in found[other].why
+    assert _all_files(parent) == before
+    with pytest.raises(br.BackupRekeyRefused):
+        br.reencrypt_backup(other, k0, _key(), lambda d: None)
+    with pytest.raises(br.BackupRekeyRefused):
+        br.delete_backup(other)
+    with pytest.raises(br.BackupRekeyRefused):
+        br.converted_copy(other, k0, _key(), data / ".kompany-restore")
+    assert _all_files(parent) == before
+
+
+def test_a_registered_workspace_is_recognised_without_its_folder_files(folder, tmp_path):
+    from kompany.config.workspaces import register
+
+    data, k0, _ = folder
+    bare = tmp_path / "bare-ws"
+    db = _make_db(bare / "kompany.db", k0)
+    register("bare", bare)
+    before = _all_files(bare)
+    found = {b.path: b for b in br.find_backups(data, also=[tmp_path / "bare-ws"])}
+    assert found[db].kind == "other-data-folder"
+    with pytest.raises(br.BackupRekeyRefused):
+        br.delete_backup(db)
+    with pytest.raises(br.BackupRekeyRefused):
+        br.reencrypt_backup(db, k0, _key(), lambda d: None)
+    assert _all_files(bare) == before
+
+
+def test_the_logs_of_another_data_folder_s_database_are_refused_too(folder, tmp_path):
+    data, k0, _ = folder
+    other = _workspace(tmp_path / "workspaces" / "b", k0)
+    wal = Path(str(other) + "-wal")
+    wal.write_bytes(b"x" * 64)
+    with pytest.raises(br.BackupRekeyRefused):
+        br.delete_backup(wal)
+    assert wal.exists() and other.exists()
+
+
+def test_stale_inspection_copies_are_removed_by_the_next_search(folder):
+    data, k0, _ = folder
+    work = data / ".kompany-restore"
+    work.mkdir(mode=0o700)
+    stale = work / "inspect-999999999-abc"          # a pid that does not run
+    stale.mkdir()
+    (stale / "copy.db").write_bytes(b"old key rows")
+    old_form = work / "inspect-xyz"
+    old_form.mkdir()
+    mine = work / f"inspect-{os.getpid()}-busy"
+    mine.mkdir()
+    br.find_backups(data)
+    assert not stale.exists() and not old_form.exists() and mine.exists()
+
+
+def test_a_database_that_may_be_live_is_named_for_a_person_and_never_touched(folder, tmp_path):
+    data, k0, k1 = folder
+    loose = _make_db(tmp_path / "loose" / "kompany.db", k0)            # named like a live one, no backups/
+    shm = _make_db(tmp_path / "shm" / "copy.db", k0)
+    Path(str(shm) + "-shm").write_bytes(b"")
+    before = _all_files(tmp_path / "loose") | _all_files(tmp_path / "shm")
+    found = {b.path: b for b in br.find_backups(data, also=[tmp_path / "loose", tmp_path / "shm"])}
+    for p in (loose, shm):
+        assert found[p].problem == "maybe-live" and found[p].needs_person and found[p].why
+        assert found[p].may_need(kr.key_id(key_fingerprint(k0)))
+        with pytest.raises(br.BackupRekeyRefused):
+            br.reencrypt_backup(p, k0, k1, lambda d: None)
+    assert (_all_files(tmp_path / "loose") | _all_files(tmp_path / "shm")) == before
+
+
+def test_a_database_locked_by_another_process_is_named_for_a_person(folder, tmp_path):
+    import subprocess
+    import sys
+    import time
+
+    data, k0, k1 = folder
+    db = _make_db(tmp_path / "held" / "copy.db", k0)
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl, os, sys, time\n"
+        f"fd = os.open({str(db)!r}, os.O_RDWR)\n"
+        "fcntl.lockf(fd, fcntl.LOCK_SH, 1, 0x40000000 + 2)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(60)\n")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        found = {b.path: b for b in br.find_backups(data, also=[tmp_path / "held"])}
+        assert found[db].problem == "maybe-live"
+        with pytest.raises(br.BackupRekeyRefused):
+            br.delete_backup(db)
+        assert db.exists()
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+# -- results for retiring a key (review F10) ------------------------------------------------
+
+def test_mixed_and_unknown_backups_are_told_apart_for_retiring(folder):
+    data, k0, k1 = folder
+    id0, id1 = kr.key_id(key_fingerprint(k0)), kr.key_id(key_fingerprint(k1))
+    mixed = _backup(data, "mixed", k1)                     # fingerprint K1, one row under K0 (CISO 6.3 point 7)
+    conn = sqlite3.connect(str(mixed))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'stripe'",
+                 (Fernet(k0.encode()).encrypt(b"value-three").decode(),))
+    conn.commit()
+    conn.close()
+    damaged = _backup(data, "damaged", k1)
+    raw = bytearray(damaged.read_bytes())
+    raw[100:4096] = b"\xff" * (4096 - 100)
+    damaged.write_bytes(bytes(raw))
+    sound = _backup(data, "sound", k1)
+    found = {b.path: b for b in br.find_backups(data)}
+    assert found[mixed].opened_by is None and found[mixed].problem == "mixed" and found[mixed].state == "mixed"
+    assert sorted(found[mixed].keys_in_rows) == sorted([id0, id1])
+    assert found[mixed].may_need(id0) and found[mixed].may_need(id1)
+    assert found[damaged].problem == "damaged" and found[damaged].state == "damaged" and found[damaged].may_need(id0)
+    assert found[sound].opened_by == id1 and not found[sound].may_need(id0) and found[sound].may_need(id1)
+
+
+def test_copies_of_a_killed_login_scan_are_removed_and_never_listed_as_backups(folder):
+    import fcntl
+
+    data, k0, _ = folder
+    scan = data / ".login-scan"
+    killed = _make_db(scan / "kompany-login-scan-dead" / "kompany.db", k0)
+    (killed.parent / "lock").write_bytes(b"")
+    running = _make_db(scan / "kompany-login-scan-busy" / "kompany.db", k0)
+    (running.parent / "lock").write_bytes(b"")
+    fd = os.open(str(running.parent / "lock"), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        found = {b.path: b for b in br.find_backups(data)}
+        assert not killed.parent.exists() and running.exists()
+        assert killed not in found and running not in found
+        assert found[running.parent].kind == "leftover"        # still there: a key is not retired over it
+    finally:
+        os.close(fd)
+    assert not any(".login-scan" in str(b.path) for b in br.find_backups(data))
+    assert not running.parent.exists()

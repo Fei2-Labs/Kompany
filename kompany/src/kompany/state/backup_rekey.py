@@ -7,10 +7,22 @@ original is never changed).
 
 A backup is any SQLite file in the data folder (sub-folders included, also
 ``backups/raw-*`` and ``backups/corrupt-*``) or in a folder given with
-``--also`` that has a ``credential_vault`` table. The live database (by device
-and inode, its header is never read), the restore work folder
-``.kompany-restore/``, log files (``-wal``, ``-shm``, ``-journal``) and this
-module's own temporary files are skipped. Symbolic links are not followed.
+``--also`` that has a ``credential_vault`` table. The restore work folder
+``.kompany-restore/``, the login scan's ``.login-scan/`` (copies that a killed program
+left in either are removed first), log files (``-wal``, ``-shm``, ``-journal``) and ``*.tmp-*``
+files are skipped; symbolic links are not followed.
+
+A live database is never listed, opened, converted or deleted (review F8): the
+database files of this folder and of every registered workspace (device and
+inode), and a ``kompany.db`` next to the files of a data folder. A file that may
+be live (a ``kompany.db`` outside ``backups/``, a ``-shm`` beside it, a lock held
+by another process) is listed as ``maybe-live`` for a person, without opening it.
+
+The key of a backup is proved by decrypting every row (CISO 7.3, B3-1); a
+recorded fingerprint (in the backup or its sidecar) is only a hint. Rows under
+more than one key are ``mixed``; see :class:`BackupFile` for every result.
+Work files of a killed re-encryption (``<name>.rekey-*``) are listed as
+``leftover`` and removed by the next re-encryption, resume or delete (review F9).
 
 Looking at a backup never changes it: a file alone is opened read-only and
 immutable; a file with a ``-wal`` or ``-shm`` next to it is first copied with
@@ -23,8 +35,8 @@ still hold the old ciphertext), check that file (``integrity_check``, every row
 opens with ``key_to`` and holds what it held before, same names). Then
 ``note({"old_sha256", "new_sha256"})``, replace the original, replace the
 sidecar (sha256, size, fingerprint). Both replacements: temporary file, fsync,
-``os.replace``, fsync of the folder. A backup with a non-empty ``-wal`` next to
-it is refused (see the notes of B3: open question).
+``os.replace``, fsync of the folder. A backup with a non-empty ``-wal`` or
+``-journal`` next to it is refused and reported (``logs_beside``): a person decides.
 
 Keys are passed as text in memory only; they never go into a file name, an
 error, a log line or the ``note`` callback. ``note`` receives sha256 values only.
@@ -41,7 +53,8 @@ import sqlite3
 import stat
 import tempfile
 import uuid
-from dataclasses import dataclass
+from glob import escape as glob_escape
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Callable
@@ -55,6 +68,7 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 LOG_SUFFIXES = ("-wal", "-shm", "-journal")
 WORK_MARK = ".rekey-"          # <name>.rekey-work-<pid>-<id>, <name>.rekey-new-<pid>-<id>
 RESTORE_DIRNAME = ".kompany-restore"
+SCAN_DIRNAME = ".login-scan"            # private copies of a login scan (config/workspaces.py)
 SKIP_NAMES = {kr.KEYRING_FILENAME, kr.KEY_FILENAME, ".vault-rotation.json", ".kompany.lock",
               ".kompany-restore-pending.json"}
 
@@ -69,9 +83,66 @@ class BackupRekeyRefused(RuntimeError):
 
 @dataclass
 class BackupFile:
+    """One backup as found. Only ``fingerprint``/``opened_by`` are proved; ``recorded`` is a hint (B3-1)."""
+
     path: Path
-    fingerprint: str | None   # recorded in the backup (or its sidecar), else of the key that opens every row
-    opened_by: str | None     # key id; None = no known key; "no-vault" = nothing stored
+    fingerprint: str | None   # of the key that opened every row (proved); empty vault: the recorded one
+    opened_by: str | None     # key id; None = no known key (listed for a person); "no-vault" = nothing stored
+    recorded: str | None = None          # fingerprint written in the backup or its sidecar; None = no fingerprint
+    recorded_in: str | None = None       # "database" | "sidecar" | None
+    problem: str | None = None           # None | "no-known-key" | "mixed" | "retired-key" | "damaged"
+    #   "no-known-key": no key in the ring opens a row;  "mixed": rows under more than one key (see keys_in_rows);
+    #   "retired-key": recorded under a retired key, nothing opens;  "damaged": SQLite cannot read it;
+    #   "maybe-live": it may be a live database (never opened, never changed: a person looks);
+    #   "other-data-folder": the main database of another data folder (never opened: run the flow there);
+    #   "leftover": a work file of a cut-off re-encryption (see leftover_of; removed by reencrypt/resume/delete)
+    logs_beside: list[str] = field(default_factory=list)   # non-empty -wal / -journal next to it: a person decides
+    rows: int = 0
+    keys_in_rows: list[str] = field(default_factory=list)  # key ids that open at least one row
+    leftover_of: Path | None = None
+    why: str | None = None               # for "maybe-live": the reason, for a person
+
+    @property
+    def kind(self) -> str:
+        """For B2 (vault_retire): ``backup`` | ``leftover`` | ``other-data-folder``."""
+        if self.problem in ("leftover", "other-data-folder"):
+            return self.problem
+        return "backup"
+
+    @property
+    def state(self) -> str:
+        """For B2 (vault_retire): ``ok`` | ``no-known-key`` | ``damaged`` | ``mixed`` | ``no-fingerprint`` | ``unknown``.
+
+        ``unknown``: not opened (``maybe-live``, ``other-data-folder``). ``no-fingerprint``: the key was proved by
+        trying, nothing is recorded in the file or a sidecar (CISO 7.3 (b) 2).
+        """
+        if self.problem in ("maybe-live", "other-data-folder"):
+            return "unknown"
+        if self.problem in ("no-known-key", "retired-key"):
+            return "no-known-key"
+        if self.problem in ("damaged", "mixed"):
+            return self.problem
+        if self.opened_by is None:
+            return "no-known-key"
+        if self.opened_by != "no-vault" and self.recorded is None:
+            return "no-fingerprint"
+        return "ok"
+
+    @property
+    def needs_person(self) -> bool:
+        """True when the flow cannot decide on its own: no proved key, a log beside it, or it may be live."""
+        return (self.opened_by is None and self.problem != "leftover") or bool(self.logs_beside) \
+            or self.problem in ("maybe-live", "other-data-folder")
+
+    def may_need(self, key_id: str) -> bool:
+        """For retiring a key: True unless it is proved that no row of this file needs ``key_id``."""
+        if self.opened_by == "no-vault":
+            return False
+        if self.opened_by is not None and self.problem != "leftover":
+            return self.opened_by == key_id or bool(self.logs_beside)
+        if self.problem in ("mixed", "leftover") and self.keys_in_rows and self.rows:
+            return key_id in self.keys_in_rows or self.problem == "mixed"
+        return True   # not known: damaged, no known key, retired key, maybe live
 
 
 # -- small helpers ----------------------------------------------------------------------
@@ -105,9 +176,19 @@ def _sidecar_meta(path: Path) -> dict | None:
     return json.loads(side.read_text())
 
 
+def _logs_beside(path: Path) -> list[str]:
+    """Names of a non-empty ``-wal`` or ``-journal`` next to ``path`` (old ciphertext may be in them)."""
+    out = []
+    for suffix in ("-wal", "-journal"):
+        log = Path(str(path) + suffix)
+        with contextlib.suppress(OSError):
+            if log.stat().st_size > 0:
+                out.append(log.name)
+    return out
+
+
 def _has_log(path: Path) -> bool:
-    log = Path(str(path) + "-wal")
-    return log.exists() and log.stat().st_size > 0
+    return bool(_logs_beside(path))
 
 
 def _fernet(key: str) -> Fernet:
@@ -178,7 +259,7 @@ def _copy_private(src: Path, dst: Path) -> None:
 def _opened(path: Path, work_root: Path):
     """A read-only connection that cannot change ``path`` or its log files."""
     path = Path(path)
-    logs = [Path(str(path) + s) for s in ("-wal", "-shm") if Path(str(path) + s).exists()]
+    logs = [Path(str(path) + s) for s in ("-wal", "-shm", "-journal") if Path(str(path) + s).exists()]
     if not logs:
         conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
         try:
@@ -188,7 +269,7 @@ def _opened(path: Path, work_root: Path):
         return
     work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(work_root, 0o700)
-    tmp = Path(tempfile.mkdtemp(prefix="inspect-", dir=work_root))
+    tmp = Path(tempfile.mkdtemp(prefix=f"inspect-{os.getpid()}-", dir=work_root))
     try:
         copy = tmp / "copy.db"
         _copy_private(path, copy)
@@ -217,9 +298,9 @@ def _live_identities(data_dir: Path) -> set[tuple[int, int]]:
 def _candidates(root: Path, live: set[tuple[int, int]]) -> list[Path]:
     found = []
     for folder, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d != RESTORE_DIRNAME)
+        dirs[:] = sorted(d for d in dirs if d not in (RESTORE_DIRNAME, SCAN_DIRNAME))
         for name in sorted(files):
-            if name in SKIP_NAMES or name.endswith(LOG_SUFFIXES) or WORK_MARK in name or ".tmp-" in name:
+            if name in SKIP_NAMES or name.endswith(LOG_SUFFIXES) or ".tmp-" in name:
                 continue
             p = Path(folder) / name
             try:
@@ -246,24 +327,213 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     """
     data_dir = Path(data_dir)
     ring = kr.load_keyring(data_dir) or {"keys": []}
-    live = _live_identities(data_dir)
+    own = _live_identities(data_dir)
+    live = own | _registered_live_identities()
+    _remove_stale_inspect_copies(data_dir / RESTORE_DIRNAME)
     seen: set[tuple[int, int]] = set()
-    out = []
+    # A copy that a scan still holds is named as a leftover, so a key is not retired over it.
+    out = [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
+           for p in _remove_stale_scan_copies(data_dir / SCAN_DIRNAME)]
     for root in [data_dir, *[Path(a) for a in also]]:
         if not root.is_dir():
             continue
-        for path in _candidates(root, live):
+        for path in _candidates(root, own):
             st = os.stat(path)
             if (st.st_dev, st.st_ino) in seen:
                 continue
             seen.add((st.st_dev, st.st_ino))
+            if (st.st_dev, st.st_ino) in own:
+                continue   # this folder's own live database
+            why = live_reason(path, live)
+            if why is not None:   # never opened, converted or deleted; listed apart for a person
+                if why.startswith("doubt: "):
+                    out.append(BackupFile(path, None, None, problem="maybe-live", why=why[len("doubt: "):]))
+                else:
+                    out.append(BackupFile(path, None, None, problem="other-data-folder",
+                                          why=f"another data folder ({why}); run the flow there on its own"))
+                continue
             item = _describe(path, ring, data_dir / RESTORE_DIRNAME)
             if item is not None:
+                if WORK_MARK in path.name:
+                    item.problem = "leftover"
+                    item.leftover_of = path.with_name(path.name.split(WORK_MARK, 1)[0])
                 out.append(item)
     return out
 
 
+def _remove_stale_inspect_copies(work_root: Path) -> None:
+    """Inspection copies left by a killed program (``inspect-<pid>-*`` of a pid that no longer runs, or of the
+    old form without a pid) are removed (CISO 7.3 supplement, F9)."""
+    if not work_root.is_dir():
+        return
+    removed = False
+    for left in work_root.glob("inspect-*"):
+        part = left.name.split("-")[1] if left.name.count("-") >= 2 else ""
+        if part.isdigit():
+            pid = int(part)
+            if pid == os.getpid():
+                continue
+            try:
+                os.kill(pid, 0)
+                continue   # still running: its own copy
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                continue
+        shutil.rmtree(left, ignore_errors=True)
+        removed = True
+    if removed:
+        kr._fsync_folder(work_root)
+
+
+def _remove_stale_scan_copies(root: Path) -> list[Path]:
+    """Remove copies of another workspace's database that a killed login scan left (CISO 7.7, point 7).
+
+    A running scan holds an exclusive ``flock`` on ``lock`` in its folder: such a copy stays. A folder
+    without a lock file stays too while it is younger than an hour (a scan of this moment). Returns
+    the folders that stay.
+    """
+    import fcntl
+    import time
+
+    if root.is_symlink() or not root.is_dir():
+        return []
+    stay, removed = [], False
+    for left in sorted(root.iterdir()):
+        if left.is_symlink() or not left.is_dir():
+            continue
+        fd = None
+        try:
+            fd = os.open(str(left / "lock"), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            with contextlib.suppress(OSError):
+                if time.time() - left.stat().st_mtime <= 3600:
+                    stay.append(left)
+                    continue
+        except OSError:
+            stay.append(left)
+            if fd is not None:
+                os.close(fd)
+            continue
+        shutil.rmtree(left, ignore_errors=True)
+        removed = True
+        if fd is not None:
+            os.close(fd)
+        if left.exists():
+            stay.append(left)
+    if removed:
+        kr._fsync_folder(root)
+    return stay
+
+
+# -- live databases are never touched (review F8) ----------------------------------------
+
+DATA_FOLDER_FILES = (".kompany.lock", kr.KEY_FILENAME, kr.KEYRING_FILENAME, ".vault-rotation.json",
+                     "config.yaml", ".kompany-restore-pending.json")
+
+
+def _registered_live_identities() -> set[tuple[int, int]]:
+    """Device and inode of the database files of every registered workspace (its own folder and the
+    folder it really uses)."""
+    out: set[tuple[int, int]] = set()
+    try:
+        from kompany.config.workspaces import effective_data_dir, load_registry
+
+        entries = list(load_registry()["workspaces"].values())
+    except Exception:  # noqa: BLE001 - no list: the other rules still hold
+        return out
+    folders = []
+    for entry in entries:
+        try:
+            folder = Path(str(entry["data_dir"])).expanduser()
+        except Exception:  # noqa: BLE001
+            continue
+        folders.append(folder)
+        try:
+            folders.append(effective_data_dir(folder))
+        except Exception:  # noqa: BLE001 - its own folder is still known
+            pass
+    for folder in folders:
+        out |= _live_identities(folder)
+    return out
+
+
+def _in_copy_folder(path: Path) -> bool:
+    """``backups/raw-*/`` or ``backups/corrupt-*/``: copies made before a restore, not live."""
+    parent = path.parent
+    return parent.parent.name == "backups" and parent.name.startswith(("raw-", "corrupt-"))
+
+
+def _locked_by_someone(path: Path) -> bool | None:
+    """Does another process hold a lock on ``path`` (whole file)? ``None``: cannot tell. Never takes a lock."""
+    import fcntl
+    import struct
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        probe = struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+        answer = fcntl.fcntl(fd, fcntl.F_GETLK, probe)
+        return struct.unpack("hhqqi4x", answer)[0] != fcntl.F_UNLCK
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def live_reason(path: Path, live: set[tuple[int, int]] | None = None) -> str | None:
+    """Why ``path`` is (or may be) a live database; ``None`` when it is a backup.
+
+    Sure: a registered workspace's database (by device and inode), or a file next to data folder files.
+    ``"doubt: …"``: named like a live database outside ``backups/``, a ``-shm`` beside it, or a lock held.
+    """
+    path = Path(path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        if path.name.endswith(suffix):   # a log file: judged by its database
+            base = path.with_name(path.name[:-len(suffix)])
+            return live_reason(base, live) if base.exists() else (
+                "doubt: a log file without its database" if base.name == "kompany.db" else None)
+    if live is None:
+        live = _registered_live_identities()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if (st.st_dev, st.st_ino) in live:
+        return "the database of a registered workspace"
+    if _in_copy_folder(path):
+        return None
+    beside = [n for n in DATA_FOLDER_FILES if (path.parent / n).exists()]
+    if beside and path.name == "kompany.db":
+        return f"it lies next to the files of a data folder ({', '.join(beside)})"
+    if Path(str(path) + "-shm").exists():
+        return "doubt: a -shm file beside it: a program may have it open"
+    for p in (path, Path(str(path) + "-wal")):
+        if p.exists():
+            held = _locked_by_someone(p)
+            if held:
+                return f"doubt: a program holds a lock on {p.name}"
+    if path.name == "kompany.db" and "backups" not in path.parts:
+        return "doubt: it is named like a live database and is not in a backups folder"
+    return None
+
+
+def _refuse_live(path: Path) -> None:
+    why = live_reason(path)
+    if why is not None:
+        raise BackupRekeyRefused(f"{path} may be a live database ({why.removeprefix('doubt: ')}); it is never "
+                                 "converted or deleted here. A person must look at it. Nothing was changed")
+
+
 def _describe(path: Path, ring: dict, work_root: Path) -> BackupFile | None:
+    """Tell the key by decrypting every row; a recorded fingerprint is only a hint (CISO 7.3, B3-1)."""
+    logs = _logs_beside(path)
     try:
         with _opened(path, work_root) as conn:
             if not _has_vault(conn):
@@ -271,22 +541,52 @@ def _describe(path: Path, ring: dict, work_root: Path) -> BackupFile | None:
             recorded = kr.db_fingerprint(conn)
             rows = _rows(conn)
     except sqlite3.DatabaseError:
-        # A damaged SQLite file: it may hold the old key's rows, so it is listed for the owner.
-        return BackupFile(path, None, None)
+        # A damaged SQLite file: it may hold the old key's rows, so it is listed for a person.
+        return BackupFile(path, None, None, problem="damaged", logs_beside=logs)
+    recorded_in = "database" if recorded else None
     if not recorded:
         meta = None
         with contextlib.suppress(OSError, ValueError):
             meta = _sidecar_meta(path)
         recorded = (meta or {}).get("vault_key_fingerprint") or None
-    if recorded:
-        known = kr.find(ring, recorded) if ring["keys"] else None
-        return BackupFile(path, recorded, kr.key_id(recorded) if known else None)
+        recorded_in = "sidecar" if recorded else None
+    known = kr.find(ring, recorded) if recorded else None
+    base = {"recorded": recorded, "recorded_in": recorded_in, "logs_beside": logs, "rows": len(rows)}
     if not rows:
-        return BackupFile(path, None, "no-vault")
-    for e in kr.usable(ring):
+        if recorded:   # nothing to decrypt: the fingerprint is all there is
+            return BackupFile(path, recorded, kr.key_id(recorded) if known else None,
+                              problem=None if known else "no-known-key", **base)
+        return BackupFile(path, None, "no-vault", **base)
+    usable = kr.usable(ring)
+    if known is not None and known.get("key"):   # the hint first, then every other key
+        usable = [known] + [e for e in usable if e["fingerprint"] != known["fingerprint"]]
+    for e in usable:
         if _digests(rows, e["key"]) is not None:
-            return BackupFile(path, e["fingerprint"], kr.key_id(e["fingerprint"]))
-    return BackupFile(path, None, None)
+            return BackupFile(path, e["fingerprint"], kr.key_id(e["fingerprint"]),
+                              keys_in_rows=[kr.key_id(e["fingerprint"])], **base)
+    in_rows = [e for e in usable if any(_opens_one(e["key"], value) for _, value in rows)]
+    base["keys_in_rows"] = [kr.key_id(e["fingerprint"]) for e in in_rows]
+    opened_somehow = [any(_opens_one(e["key"], value) for e in in_rows) for _, value in rows]
+    if usable and all(opened_somehow):
+        problem = "mixed"
+    elif known is not None and known["status"] == "retired":
+        problem = "retired-key"
+    elif usable and any(opened_somehow):
+        problem = "mixed"
+    else:
+        problem = "no-known-key"
+    return BackupFile(path, None, None, problem=problem, **base)
+
+
+def _opens_one(key: str, value) -> bool:
+    token = _token(value)
+    if token is None:
+        return False
+    try:
+        _fernet(key).decrypt(token)
+    except (InvalidToken, ValueError, TypeError):
+        return False
+    return True
 
 
 # -- converting -------------------------------------------------------------------------
@@ -368,8 +668,10 @@ def reencrypt_backup(path: Path, key_from: str, key_to: str, note: Callable[[dic
     path = Path(path)
     if not path.is_file():
         raise BackupChanged(f"{path} is not there any more; nothing was changed")
+    _refuse_live(path)
+    _remove_leftovers(path)   # work files of an earlier, killed run of this backup (L6a)
     if _has_log(path):
-        raise BackupRekeyRefused(f"{path.name} has a write-ahead log next to it; it is not converted on its own. "
+        raise BackupRekeyRefused(f"{path.name} has a non-empty log file next to it (-wal or -journal; old ciphertext may be in it); it is not converted on its own. "
                                  "List it for the owner, or delete it. Nothing was changed")
     side = sidecar_of(path)
     old_sha = sha256_of(path)
@@ -402,13 +704,21 @@ def resume_reencrypt(path: Path, noted: dict) -> str:
     anything else, or gone -> :class:`BackupChanged`, nothing changed.
     """
     path = Path(path)
+    noted = noted or {}
     old, new = noted.get("old_sha256"), noted.get("new_sha256")
     if not path.is_file():
         raise BackupChanged(f"{path} is not there any more; nothing was changed")
     now = sha256_of(path)
+    if not old and not new:
+        # L6a: cut off before the note. The original is only replaced after the note, so it was not
+        # replaced; only its sidecar can tell whether someone else changed it.
+        recorded = (_sidecar_meta(path) or {}).get("sha256")
+        if recorded and recorded != now:
+            raise BackupChanged(f"{path.name} does not match the checksum in its sidecar; nothing was changed")
+        _remove_leftovers(path)
+        return "again"
     if now == old:
-        for left in path.parent.glob(f"{path.name}{WORK_MARK}*"):
-            _unlink_quiet(left)
+        _remove_leftovers(path)
         return "again"
     if now != new:
         raise BackupChanged(f"{path.name} is neither the backup noted before the conversion nor the converted one; "
@@ -425,6 +735,18 @@ def resume_reencrypt(path: Path, noted: dict) -> str:
     return "checksum-only"
 
 
+def _remove_leftovers(path: Path) -> None:
+    """Remove the work files of an earlier, cut-off re-encryption of ``path`` (they hold the old key's rows)."""
+    removed = False
+    for left in path.parent.glob(f"{glob_escape(path.name)}{WORK_MARK}*"):
+        for p in (left, *(Path(str(left) + s) for s in LOG_SUFFIXES)):
+            if p.exists():
+                _unlink_quiet(p)
+                removed = True
+    if removed:
+        kr._fsync_folder(path.parent)
+
+
 def _file_fingerprint(path: Path) -> str | None:
     conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
     try:
@@ -439,9 +761,9 @@ def delete_backup(path: Path) -> None:
     side = sidecar_of(path)
     if not path.exists() and side is None:
         return
+    _refuse_live(path)
     _unlink_quiet(path, *(Path(str(path) + s) for s in LOG_SUFFIXES))
-    for left in path.parent.glob(f"{path.name}{WORK_MARK}*"):
-        _unlink_quiet(left)
+    _remove_leftovers(path)
     kr._fsync_folder(path.parent)
     if side is not None:
         _unlink_quiet(side)
@@ -460,8 +782,9 @@ def converted_copy(path: Path, key_from: str, key_to: str, folder: Path) -> Path
     os.chmod(folder, 0o700)
     if not path.is_file():
         raise BackupRekeyRefused(f"{path} is not there; nothing was changed")
+    _refuse_live(path)
     if _has_log(path):
-        raise BackupRekeyRefused(f"{path.name} has a write-ahead log next to it; refusing to convert it. "
+        raise BackupRekeyRefused(f"{path.name} has a non-empty log file next to it (-wal or -journal); refusing to convert it. "
                                  "Nothing was changed")
     first = sha256_of(path)
     meta = _sidecar_meta(path)
