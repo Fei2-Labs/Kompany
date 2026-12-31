@@ -439,6 +439,8 @@ kompany ledger --limit 25
 
 Each entry shows: timestamp, amount, balance after, description, and category (income, expense, ai_cost, allocation, refund, founder_advance).
 
+Amounts are whole cents. A date more than one day ahead is refused (`--occurred-at`), also for `revenue` and `paid-expense`.
+
 #### `kompany paid-expense`
 
 Book an expense that is **already paid**. The command files an approval; the ledger changes only when the founder approves it. The booking may pass the project envelope and take the balance below zero. For money that is not spent yet, use `kompany spend`, which keeps the envelope limit.
@@ -450,9 +452,48 @@ kompany paid-expense abc12345 19.90 "Domain renewal" --receipt INV-2 --by-founde
 
 | Option | Description |
 |---|---|
-| `--receipt` | Receipt or invoice id. One receipt is booked only once per project |
+| `--receipt` | Receipt or invoice id. One receipt is booked only once, on any project. Leading `paid:` is dropped; a receipt booked under an old `paid:paid:` key still counts |
 | `--by-founder` | The founder paid privately. The company owes the amount back; `kompany budgets` shows the total |
-| `--occurred-at` | ISO 8601 time of the payment |
+| `--occurred-at` | ISO 8601 time of the payment; more than one day ahead is refused |
+
+A receipt can be booked again only after its booking was reversed to zero. The new row points at the reversed one (`rebooks_id`). The amount must be in whole cents.
+
+#### `kompany reverse`
+
+Reverse a ledger row in full or in part. The original row stays; a reversal row of the opposite sign, the same category and project, points at it. The command files a founder approval; the ledger changes only when the founder approves it.
+
+```bash
+kompany reverse 42 --reason "Booked on the wrong project"
+kompany reverse 42 10.00 --reason "Part of the invoice was cancelled"
+kompany reverse 42 --reason "Real receipt replaces the estimate" --replaced-by INV-1
+```
+
+| Argument / Option | Description |
+|---|---|
+| `ledger_id` | Ledger row to reverse |
+| `amount` | Part to reverse; omit to reverse everything still open |
+| `--reason` | Why the row is reversed (required) |
+| `--replaced-by` | Receipt that replaces the row; repeat for several. Book it first with `paid-expense`; it must stand on its own, on any project |
+
+Several reversals of one row add up to at most the original amount; cards still waiting for approval count. A reversal is never reversed itself. An expense the founder paid is reversed together with the debt for it, by the same amount, and the debt never falls below 0. A reversal counts in the month of the row it reverses; the founder report and the diary list it on its own booking date. A partial amount must be in whole cents; the whole rest of a row may carry a fraction of a cent (AI costs do).
+
+If an approval books nothing, the approval ends in an error with the reason, and the card goes back to the inbox.
+
+#### `kompany repay-founder`
+
+Book cash paid back to the founder. The command files a founder approval; when approved, a negative `founder_advance` row without a project lowers both the company balance and the debt. It never touches a project envelope.
+
+```bash
+kompany repay-founder 120.00 --reference SEPA-2026-001
+```
+
+| Argument / Option | Description |
+|---|---|
+| `amount` | Cash paid back to the founder; must be in whole cents |
+| `--reference` | Bank transfer reference. One reference is booked only once; spaces around it, letter case and a leading `repay:` are ignored |
+| `--occurred-at` | ISO 8601 time of the payment; more than one day ahead is refused |
+
+Never more than the open debt; repayments still waiting for approval count.
 
 #### `kompany execute`
 

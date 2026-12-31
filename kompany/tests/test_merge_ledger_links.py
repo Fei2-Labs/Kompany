@@ -174,3 +174,55 @@ def test_an_approved_card_names_the_new_ids(sides):
     assert payload["ledger_id"] == _by_text(local, "server spend")["id"]
     assert payload["rows"][0]["id"] == payload["ledger_id"]
     assert payload["reversal_ledger_ids"] == [_by_text(local, "undo")["id"]]
+
+
+def test_waiting_paid_expense_card_names_the_new_id(sides):
+    local, other, _ = sides
+    first = _row(other, -30.0, "first", "2031-01-03 09:00:00",
+                 external_id="paid:x", project_id="p")
+    _undo(other, first, 30.0, "a")
+    other.execute(
+        "INSERT INTO approval_requests(id, status, action_type, summary, payload) "
+        "VALUES ('card', 'pending', 'paid_expense', 's', ?)",
+        (json.dumps({"project_id": "p", "amount": 30.0, "receipt": "x",
+                     "rebooks_id": first}),))
+    _merge(sides)
+    payload = json.loads(local.execute(
+        "SELECT payload FROM approval_requests WHERE id = 'card'").fetchone()["payload"])
+    new = _by_text(local, "first")["id"]
+    assert new != first
+    assert payload["rebooks_id"] == new
+
+
+def test_both_sides_reversed_and_refunded_more_than_the_row_refuses(sides):
+    local, other, _ = sides
+    lid = _row(local, 40.0, "order", "2031-01-03 09:00:00", category=C.INCOME,
+               project_id="p", external_id="order-1")
+    _row(other, 40.0, "order", "2031-01-03 09:00:00", category=C.INCOME,
+         project_id="p", external_id="order-1")
+    _undo(local, lid, 10.0, "a")
+    _row(other, -35.0, "refund", "2031-01-04 09:00:00", category=C.INCOME,
+         project_id="p", external_id="order-1:refund:r1", refund_of="order-1")
+    before = local.execute("SELECT COUNT(*) AS n FROM ledger").fetchone()["n"]
+    with pytest.raises(MergeRefused, match="more than its amount"):
+        _merge(sides)
+    assert local.execute("SELECT COUNT(*) AS n FROM ledger").fetchone()["n"] == before
+
+
+def test_both_sides_booked_the_same_receipt_again_refuses(sides):
+    local, other, _ = sides
+    lid_l = _row(local, -30.0, "first", "2031-01-03 09:00:00",
+                 external_id="paid:x", project_id="p")
+    lid_o = _row(other, -30.0, "first", "2031-01-03 09:00:00",
+                 external_id="paid:x", project_id="p")
+    # One reversal card, copied to both sides: counted once.
+    _undo(local, lid_l, 30.0, "a")
+    _undo(other, lid_o, 30.0, "a")
+    _row(local, -30.0, "again local", "2031-01-04 09:00:00",
+         external_id="paid:x:rebook:r1", project_id="p", rebooks_id=lid_l)
+    _row(other, -30.0, "again other", "2031-01-04 09:00:00",
+         external_id="paid:x:rebook:r2", project_id="p", rebooks_id=lid_o)
+    before = local.execute("SELECT COUNT(*) AS n FROM ledger").fetchone()["n"]
+    with pytest.raises(MergeRefused, match="same receipt again"):
+        _merge(sides)
+    assert local.execute("SELECT COUNT(*) AS n FROM ledger").fetchone()["n"] == before

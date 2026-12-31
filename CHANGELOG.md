@@ -2,6 +2,27 @@
 
 All notable changes to Kompany are documented here.
 
+## [Unreleased]
+
+### Added
+- **Reverse a ledger row in full or in part: `kompany reverse <ledger_id> [amount] --reason "<why>" [--replaced-by <receipt> ...]`.** The original row stays; a reversal row of the opposite sign, the same category and project, points at it (`reverses_id`). Several reversals of one row add up to at most the original amount, and cards still waiting for approval count. A reversal is never reversed itself. The card needs a founder approval; approving checks every limit again inside the write transaction, and one card books at most once. Receipts named with `--replaced-by` must already be booked with `paid-expense`, on any project, and must stand on their own; repeat the option for several. A founder-paid expense is reversed together with its `founder_advance` row by the same amount, and the debt never falls below 0. A reversal counts in the month of the row it reverses; the founder report and the diary list it on its own booking date. A partial amount must be in whole cents; the whole rest of a row may carry a fraction of a cent (AI costs do). The command line shows exact amounts.
+- **Pay the founder back in cash: `kompany repay-founder <amount> --reference <bank transfer reference> [--occurred-at <iso time>]`.** The command files a founder approval; when approved, a negative `founder_advance` row without a project lowers both the company balance and the debt, and never touches a project envelope. A repayment is never more than the open debt; repayments still waiting for approval count. One reference is booked only once; spaces around it, letter case and a leading `repay:` are ignored. The amount must be in whole cents and `--occurred-at` more than one day ahead is refused. Repayments never count as spending or burn rate.
+- **A receipt can be booked again only after its booking was reversed to zero.** `kompany paid-expense` then writes a new row that points at the reversed one (`rebooks_id`). A refund reversed to zero can likewise be booked again under the same key.
+- **The ledger stores reversal and rebooking links.** New columns `reverses_id` and `rebooks_id` with unique indexes; the migration runs automatically at start, can run twice, and leaves existing rows unchanged.
+- **`kompany merge` keeps ledger links on their rows.** `reverses_id` and `rebooks_id` follow their row to its new id; waiting reversal and paid-expense cards, and resolved card payloads, name the new ids. The merge refuses and changes nothing when the original of a reversal is not in the merge, when both sides together reversed or refunded more than the row, or when both sides booked the same receipt again. Ledger rows that differ only by project or external id, and identical twin rows, keep their own links.
+
+### Changed
+- **`kompany paid-expense --receipt` books one receipt at most once, on any project.** Every leading `paid:` is dropped (any letter case), and a receipt already booked on another project or under an old `paid:paid:` key is refused, as is a waiting card for the same receipt. Amounts must be in whole cents; a card filed before this change with a fraction of a cent is refused in plain words and books nothing.
+- **Amounts are whole cents.** `paid-expense`, `repay-founder` and partial reversals refuse a fraction of a cent. A date more than one day ahead is refused with `--occurred-at` for `revenue`, `paid-expense` and `repay-founder`.
+- **An approval that books nothing ends in an error, and the card goes back to the inbox.** The reason is written in the card's thread; the card keeps its work and waits again as pending, without old snooze fields. The dashboard and API answer HTTP 409 with the reason (`Nothing was booked: ...`), and the command line exits non-zero. This covers paid expenses, ledger reversals and founder repayments.
+- **The dashboard shows the engine's reason for a 409 approval** instead of a bare status line.
+
+### Fixed
+- A malformed paid-expense card with a bad amount books nothing, leaves the card pending with the reason and writes the `approval_effect.nothing_booked` audit row, instead of raising an error and staying approved.
+- Two simultaneous `paid-expense` requests for one receipt, also under different spellings or projects, file one card.
+- Negative income refunds and their reversals stay on the income side in spend, burn rate and project summaries; activity replay nets a partial reversal and hides a fully reversed AI-cost line.
+- Old receipt keys written with another letter case or spaces after `paid:` (`paid:PAID:<id>`, `paid:paid: <id>`, tripled keys) are recognised when checking whether a receipt is already booked.
+
 ## [0.1.41] - 2026-12-31
 
 ### Changed

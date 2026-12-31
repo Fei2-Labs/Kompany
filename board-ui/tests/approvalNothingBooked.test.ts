@@ -33,6 +33,12 @@ describe('an approval that booked nothing', () => {
     expect(errMessage(err)).toBe(text);
   });
 
+  it('shows why an approval booked nothing', async () => {
+    const why = 'Nothing was booked: (example). The card is back in the inbox.';
+    vi.stubGlobal('fetch', vi.fn(async () => answer(409, 'Conflict', { detail: why })));
+    await expect(approveApproval('a1', {})).rejects.toThrow(why);
+  });
+
   it('falls back to the status line when a 409 has no detail', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => answer(409, 'Conflict', {})));
     await expect(approveApproval('card-1')).rejects.toThrow(

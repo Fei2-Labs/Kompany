@@ -499,9 +499,41 @@ Categories:
 - `ai_cost` — LLM API calls (automatically tracked)
 - `allocation` — Funds reserved for projects
 - `refund` — Returned funds
-- `founder_advance` — Money the founder paid privately; the rows add up to what the company owes the founder. Not income
+- `founder_advance` — Money the founder paid privately; the rows add up to what the company owes the founder (a negative row is a repayment made with `kompany repay-founder`). Not income
 
-An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP, the SDK or automatic approval. Paying the founder back is not booked yet.
+Amounts on the ledger are whole cents. A date more than one day ahead is refused (`--occurred-at`), also for `revenue` and `paid-expense`.
+
+### Paid expenses
+
+An expense that is already paid is booked with `kompany paid-expense <project> <amount> "<what>" --receipt <id>`, plus `--by-founder` when the founder paid privately. It needs a founder approval, may take the envelope and the balance below zero, and cannot be approved through MCP, the SDK or automatic approval.
+
+One receipt is booked only once, on any project. `--receipt` drops a leading `paid:`, and a receipt booked under an old `paid:paid:` key still counts. A receipt can be booked again only after its booking was reversed to zero; the new row points at the reversed one (`rebooks_id`).
+
+### Reversing a ledger row
+
+A row booked by mistake, or an estimate that a real receipt replaces, is reversed with `kompany reverse` and a founder approval:
+
+```bash
+kompany reverse <ledger_id> [amount] --reason "<why>" [--replaced-by <receipt> ...]
+```
+
+The original row stays; a reversal row of the opposite sign, the same category and project, points at it. Without `amount`, everything still open is reversed. Several reversals of one row add up to at most the original amount, and cards still waiting for approval count. A reversal is never reversed itself.
+
+Receipts named with `--replaced-by` must already be booked, on any project, with `paid-expense`, and must stand on their own; repeat the option for several. One receipt can be booked again only after its booking was reversed to zero, and the new row points at the reversed one.
+
+An expense the founder paid is reversed together with the debt for it, by the same amount; the debt never falls below 0. A reversal counts in the month of the row it reverses. The founder report and the diary list it on its own booking date.
+
+If an approval books nothing, the approval ends in an error with the reason, and the card goes back to the inbox.
+
+### Paying the founder back
+
+Cash paid back to the founder is booked with:
+
+```bash
+kompany repay-founder <amount> --reference <bank transfer reference> [--occurred-at <iso time>]
+```
+
+It files a founder approval; when approved, a negative `founder_advance` row without a project lowers both the company balance and the debt, and never touches a project envelope. It is never more than the open debt; repayments still waiting for approval count. One reference is booked only once; spaces around it, letter case and a leading `repay:` are ignored. The amount must be in whole cents, and `--occurred-at` more than one day ahead is refused.
 
 ---
 
