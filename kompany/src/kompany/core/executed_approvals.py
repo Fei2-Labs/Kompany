@@ -49,7 +49,7 @@ def _audit_by_approval(conn: sqlite3.Connection, event_type: str) -> dict[str, l
 
 def list_executed(db_path: str | Path) -> dict[str, list[dict]]:
     """Executed packets and released deliveries, from a read-only connection."""
-    uri = f"file:{Path(db_path)}?mode=ro"
+    uri = Path(db_path).absolute().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
