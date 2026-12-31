@@ -286,8 +286,11 @@ def channel_run_cost(run_id: str) -> dict[str, Any]:
     """
     engine = get_engine()
     row = engine.db.execute(
-        "SELECT COALESCE(SUM(ABS(amount)), 0.0) AS total "
-        "FROM ledger WHERE run_id = ? AND category = 'ai_cost'",
+        # A reversal (#210) lowers the cost of the run it corrects.
+        "SELECT COALESCE(SUM(-l.amount), 0.0) AS total "
+        "FROM ledger l LEFT JOIN ledger o ON o.id = l.reverses_id "
+        "WHERE CASE WHEN o.id IS NULL THEN l.run_id ELSE o.run_id END = ? "
+        "AND l.category = 'ai_cost'",
         (run_id,),
     ).fetchone()
     total = float(row["total"]) if row and row["total"] is not None else 0.0

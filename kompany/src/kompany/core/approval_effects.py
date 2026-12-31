@@ -70,7 +70,7 @@ from kompany.core.tool_actions import (
     execute_approved_tool_action,
     reject_tool_action,
 )
-from kompany.state.models import ApprovalRequest, TaskStatus
+from kompany.state.models import ApprovalRequest, ApprovalStatus, TaskStatus
 
 # Action types whose approve/reject triggers an engine-side effect here.
 HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
@@ -100,6 +100,66 @@ MONEY_EFFECT_ACTIONS: frozenset[str] = frozenset({
 })
 
 
+# Cards whose approval writes ledger rows.
+_BOOKINGS = {
+    ACTION_PAID_EXPENSE: approve_paid_expense,
+    ACTION_LEDGER_REVERSAL: approve_ledger_reversal,
+    ACTION_FOUNDER_REPAYMENT: approve_founder_repayment,
+}
+
+
+def nothing_booked(result: dict[str, Any] | None) -> str | None:
+    """For every entrance: why an approval booked nothing, else ``None``.
+
+    ``result`` is what ``engine.approve_request`` returned."""
+    effect = (result or {}).get("effect")
+    return effect.get("nothing_booked") if isinstance(effect, dict) else None
+
+
+def _why_not_booked(request: ApprovalRequest, result: dict[str, Any]) -> str | None:
+    status = result.get("status")
+    if status == "refused":
+        return f"{result.get('detail')}. Correct that and approve the card again, or reject it."
+    if status == "exceeds_debt":
+        return (
+            f"the repayment of {result['amount']:.2f} is more than the "
+            f"{result['owed_to_founder']:.2f} still owed to the founder. "
+            "Reject the card and file the right amount."
+        )
+    if status == "already_booked":
+        what = "receipt" if request.action_type == ACTION_PAID_EXPENSE else "repayment"
+        return f"this {what} is already on the ledger as row {result['ledger_id']}. Reject the card."
+    if status == "invalid_payload":
+        return "the card is incomplete or its project is gone. Reject it and file it again."
+    return None
+
+
+def _back_to_inbox(engine: Any, request: ApprovalRequest, why: str) -> str:
+    """Nothing was written, so the approval is not used up: the card waits
+    again, with the reason in its thread. Nothing retries it by itself."""
+    message = f"Nothing was booked: {why} The card is back in the inbox."
+    engine.db.execute(
+        "UPDATE approval_requests SET status = 'pending', resolved_by = NULL, "
+        "resolved_at = NULL, resolution_reason = NULL, "
+        "payload = json_remove(payload, '$.approval_identity') "
+        "WHERE id = ? AND status = 'approved'",
+        (request.id,),
+    )
+    _comment(engine, request.id, message)
+    engine.audit.record(
+        "approval_effect.nothing_booked",
+        "Approved card booked nothing and waits again",
+        detail={"approval_id": request.id, "action_type": request.action_type, "reason": why},
+        project_id=request.project_id,
+    )
+    # The caller reports this object.
+    request.status = ApprovalStatus.PENDING
+    request.resolved_by = None
+    request.resolved_at = None
+    request.payload = {k: v for k, v in (request.payload or {}).items() if k != "approval_identity"}
+    return message
+
+
 def apply_post_approve_effect(
     engine: Any, request: ApprovalRequest
 ) -> dict[str, Any]:
@@ -116,11 +176,15 @@ def apply_post_approve_effect(
                 return _approve_envelope_topup(engine, current)
             if current.action_type == ACTION_BUDGET_INCREASE:
                 return _approve_budget_increase(engine, current)
-            if current.action_type == ACTION_LEDGER_REVERSAL:
-                return approve_ledger_reversal(engine, current)
-            if current.action_type == ACTION_FOUNDER_REPAYMENT:
-                return approve_founder_repayment(engine, current)
-            return approve_paid_expense(engine, current)
+            result = _BOOKINGS[current.action_type](engine, current)
+            why = _why_not_booked(current, result)
+            if why:
+                result["nothing_booked"] = _back_to_inbox(engine, request, why)
+        if why:
+            from kompany.state.approvals_parts._shared import _publish_inbox_updated
+
+            _publish_inbox_updated("reopened", request.id)
+        return result
     payload = request.payload or {}
     if payload.get("effect_applied"):
         return {"status": "already_applied"}
@@ -149,9 +213,6 @@ def apply_post_approve_effect(
     if request.action_type == ACTION_PROJECT_CREATE:
         # Issue #142: the founder's yes creates the ledger-only project.
         return approve_project_create(engine, request)
-    if request.action_type == ACTION_PAID_EXPENSE:
-        # Issue #183: the founder's yes books money that is already gone.
-        return approve_paid_expense(engine, request)
     return {"status": "no_effect"}
 
 
@@ -379,4 +440,5 @@ __all__ = [
     "HARNESS_EFFECT_ACTIONS",
     "apply_post_approve_effect",
     "apply_post_reject_effect",
+    "nothing_booked",
 ]

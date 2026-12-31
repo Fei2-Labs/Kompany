@@ -298,6 +298,13 @@ class RuntimeOpsMixin:
                     command=command,
                     message=f"Approval refused: {exc}. Approve it in the dashboard.",
                 ).model_dump(mode="json")
+            from kompany.core.approval_effects import nothing_booked
+
+            if message := nothing_booked(approval):
+                return RemoteCommandResult(
+                    source=source, status="failed", command=command,
+                    message=message, result=approval,
+                ).model_dump(mode="json")
             return RemoteCommandResult(
                 source=source,
                 status="executed" if approval else "unknown_command",

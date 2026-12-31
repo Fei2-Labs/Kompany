@@ -89,6 +89,16 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_reversal "
         "ON ledger(reverses_id, external_id) WHERE reverses_id IS NOT NULL"
     )
+    # A receipt whose booking was reversed to zero may be booked again; the
+    # new row points at the reversed one, and each row is rebooked once.
+    try:
+        conn.execute("ALTER TABLE ledger ADD COLUMN rebooks_id INTEGER")
+    except sqlite3.OperationalError:
+        pass  # column already exists
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_rebooks "
+        "ON ledger(rebooks_id) WHERE rebooks_id IS NOT NULL"
+    )
 
     # Daemon ticks (06-12-daemon-tick-loop PR1): one row per autonomous
     # ticker pass (PRD D3 step 5). Retention = last 500 rows, pruned by

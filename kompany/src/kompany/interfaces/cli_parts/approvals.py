@@ -10,6 +10,7 @@ import time  # noqa: F401
 
 import typer
 from rich.console import Console  # noqa: F401
+from rich.markup import escape
 from rich.panel import Panel  # noqa: F401
 from rich.table import Table  # noqa: F401
 
@@ -37,6 +38,20 @@ def _approve(engine, approval_id: str, comment: str | None, actor):
     except ApprovalRefused as exc:
         console.print(f"[red]Approval refused: {exc}[/red]")
         raise typer.Exit(1) from exc
+
+
+def _exit_if_nothing_booked(payload: dict, as_json: bool) -> None:
+    """An approval that booked nothing is an error, with the reason."""
+    from kompany.core.approval_effects import nothing_booked
+
+    message = nothing_booked(payload)
+    if message is None:
+        return
+    if as_json:
+        _emit_json(payload)
+    else:
+        console.print(f"[red]{escape(message)}[/red]")
+    raise typer.Exit(1)
 
 
 @app.command()
@@ -89,6 +104,7 @@ def approve(
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
+    _exit_if_nothing_booked(payload, as_json)
     if as_json:
         _emit_json(payload)
         return
@@ -268,6 +284,7 @@ def approval_approve(
     if not payload:
         console.print(f"[red]Approval '{approval_id}' not found.[/red]")
         raise typer.Exit(1)
+    _exit_if_nothing_booked(payload, as_json)
     if as_json:
         _emit_json(payload)
         return

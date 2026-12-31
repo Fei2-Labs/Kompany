@@ -207,7 +207,7 @@ def paid_expense(
 
 @app.command("reverse")
 def reverse(
-    ledger_id: int = typer.Argument(..., help="Ledger row to reverse"),
+    ledger_id: str = typer.Argument(..., help="Ledger row to reverse"),
     amount: float = typer.Argument(
         None, help="Part to reverse; default: everything not reversed yet"
     ),
@@ -222,7 +222,8 @@ def reverse(
     """Ask to reverse a ledger row, in full or in part (founder approval).
 
     The row stays as it is; a new row of the opposite sign points at it.
-    Several reversals may split one row; together they never exceed it."""
+    Several reversals may split one row; together they never exceed it. An
+    expense the founder paid is reversed together with the debt for it."""
     from kompany.core.ledger_reversal import request_ledger_reversal
 
     engine = _get_engine(config)
@@ -238,9 +239,11 @@ def reverse(
         return
     console.print(Panel(
         f"Approval {result['approval_id']} filed: reverse {result['amount']:.2f} "
-        f"of ledger row {ledger_id}\n"
+        f"of ledger row {' and '.join(str(r['id']) for r in result['rows'])}\n"
         f"After approval: balance {result['balance_after']:.2f}, "
-        f"{result['left_after']:.2f} of the row left to reverse"
+        f"owed to the founder {result['owed_after']:.2f}, "
+        f"{result['left_after']:.2f} of the row left to reverse\n"
+        + "\n".join(result["notes"])
         + f"\nApprove with: kompany approve {result['approval_id']}",
         title="Ledger reversal",
     ))

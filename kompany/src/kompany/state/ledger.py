@@ -10,6 +10,16 @@ from kompany.state.database import Database
 from kompany.state.models import LedgerCategory, LedgerEntry
 
 
+# Sums over a period, a sign, a category or an approver read each row ``l``
+# together with ``o``, the row it reverses (NULL for ordinary rows). A
+# reversal (#210) corrects its original, so it counts where the original
+# counts: in the original's period, on the original's side. Reversing an old
+# expense therefore never lowers this week's spend, and reversing a sale is
+# not a refund. Listings of what was booked in a period (founder report,
+# diary) are journals: there a reversal appears on its own booking date.
+_WITH_ORIGINAL = "ledger l LEFT JOIN ledger o ON o.id = l.reverses_id"
+
+
 class Ledger:
     """Financial ledger backed by SQLite."""
 
@@ -55,6 +65,7 @@ class Ledger:
         timestamp: str | None = None,
         commit: bool = True,
         reverses_id: int | None = None,
+        rebooks_id: int | None = None,
     ) -> LedgerEntry:
         """Append one row. ``external_id`` / ``source`` / ``currency`` /
         ``original_amount`` / ``refund_of`` are the sales-revenue metadata
@@ -62,7 +73,8 @@ class Ledger:
         booking to when the sale happened. ``commit=False`` leaves the
         transaction open for a caller that writes several rows at once.
         ``reverses_id`` marks a reversal of that row (#210); use
-        :meth:`book_reversal`, which checks the limits."""
+        :meth:`book_reversal`, which checks the limits. ``rebooks_id`` points
+        at the fully reversed row whose receipt this row books again."""
         rid = run_id if run_id is not None else current_run_id()
         # The new balance is computed inside the INSERT itself. Reading the
         # balance first and inserting second let two writers (two threads,
@@ -74,15 +86,15 @@ class Ledger:
                    (amount, balance_after, description, category,
                     directive_id, project_id, approved_by, run_id,
                     external_id, source, currency, original_amount,
-                    refund_of, timestamp, reverses_id)
+                    refund_of, timestamp, reverses_id, rebooks_id)
                    VALUES (?, COALESCE((SELECT balance_after FROM ledger
                                         ORDER BY id DESC LIMIT 1), 0.0) + ?,
                            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                           COALESCE(?, datetime('now')), ?)""",
+                           COALESCE(?, datetime('now')), ?, ?)""",
                 (amount, amount, description, category.value,
                  directive_id, project_id, approved_by, rid,
                  external_id, source, currency, original_amount,
-                 refund_of, timestamp, reverses_id),
+                 refund_of, timestamp, reverses_id, rebooks_id),
             )
             if commit:
                 self.db.commit()
@@ -110,18 +122,6 @@ class Ledger:
         ).fetchone()
         return dict(row) if row else None
 
-    def find_any_external_id(self, external_ids: list[str]) -> dict[str, Any] | None:
-        """The first row carrying any of ``external_ids``, on any project or
-        on none. ``find_by_external_id`` cannot see rows without a project."""
-        if not external_ids:
-            return None
-        marks = ", ".join("?" for _ in external_ids)
-        row = self.db.execute(
-            f"SELECT * FROM ledger WHERE external_id IN ({marks}) ORDER BY id LIMIT 1",
-            tuple(external_ids),
-        ).fetchone()
-        return dict(row) if row else None
-
     def get_row(self, ledger_id: int) -> dict[str, Any] | None:
         row = self.db.execute(
             "SELECT * FROM ledger WHERE id = ?", (int(ledger_id),)
@@ -136,6 +136,66 @@ class Ledger:
             (int(ledger_id),),
         ).fetchone()
         return float(row["total"] or 0.0)
+
+    def rows_by_reversal_key(self, external_id: str) -> list[dict[str, Any]]:
+        """The reversal rows one approval card has booked."""
+        rows = self.db.execute(
+            "SELECT * FROM ledger WHERE reverses_id IS NOT NULL AND external_id = ? "
+            "ORDER BY id",
+            (external_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def open_amount(self, row: dict[str, Any]) -> float:
+        """What is left of ``row`` after its reversals and, for a sale, its
+        refunds (net of reversed refunds). Never counted twice: a refunded
+        part cannot be reversed and a reversed part cannot be refunded."""
+        left = abs(float(row["amount"] or 0.0)) - self.reversed_total(row["id"])
+        if row["category"] == LedgerCategory.INCOME.value and row.get("external_id"):
+            refunds = self.db.execute(
+                f"SELECT COALESCE(SUM(-l.amount), 0.0) AS n FROM {_WITH_ORIGINAL} "
+                "WHERE l.project_id = ? AND COALESCE(o.refund_of, l.refund_of) = ?",
+                (row["project_id"], row["external_id"]),
+            ).fetchone()
+            left -= float(refunds["n"] or 0.0)
+        return left
+
+    def paired_rows(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """``row`` with the row booked together with it: a privately paid
+        expense first, then its ``founder_advance`` (see
+        :meth:`book_paid_expense`). Just ``[row]`` when it stands alone."""
+        if row["category"] == LedgerCategory.EXPENSE.value and row.get("project_id") \
+                and row.get("external_id"):
+            debt = self.db.execute(
+                "SELECT * FROM ledger WHERE project_id IS NULL AND category = ? "
+                "AND external_id = ? AND reverses_id IS NULL",
+                (LedgerCategory.FOUNDER_ADVANCE.value,
+                 f"{row['project_id']}:{row['external_id']}"),
+            ).fetchone()
+            return [row, dict(debt)] if debt else [row]
+        if row["category"] == LedgerCategory.FOUNDER_ADVANCE.value and row.get("external_id"):
+            expense = self.db.execute(
+                "SELECT * FROM ledger WHERE category = ? AND reverses_id IS NULL "
+                "AND project_id || ':' || external_id = ?",
+                (LedgerCategory.EXPENSE.value, row["external_id"]),
+            ).fetchone()
+            return [dict(expense), row] if expense else [row]
+        return [row]
+
+    def receipt_rows(self, external_ids: list[str]) -> list[dict[str, Any]]:
+        """Every booking of one receipt, on any project: the rows under
+        ``external_ids`` and the rows that book them again (``rebooks_id``)."""
+        marks = ", ".join("?" for _ in external_ids)
+        rows = self.db.execute(
+            f"""WITH RECURSIVE r(id) AS (
+                    SELECT id FROM ledger
+                    WHERE external_id IN ({marks}) AND reverses_id IS NULL
+                    UNION
+                    SELECT l.id FROM ledger l JOIN r ON l.rebooks_id = r.id)
+                SELECT * FROM ledger WHERE id IN (SELECT id FROM r) ORDER BY id""",
+            tuple(external_ids),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def book_reversal(
         self,
@@ -171,14 +231,17 @@ class Ledger:
                 raise ValueError(f"ledger row {ledger_id} is itself a reversal")
             base = float(original["amount"] or 0.0)
             amount = abs(float(amount))
-            open_amount = abs(base) - self.reversed_total(ledger_id)
+            open_amount = self.open_amount(original)
             if amount <= 0 or amount > open_amount + 1e-9:
                 raise ValueError(
                     f"ledger row {ledger_id} has {max(open_amount, 0.0):.2f} left "
                     f"to reverse, asked for {amount:.2f}"
                 )
+            change = amount if base < 0 else -amount
+            if original["category"] == LedgerCategory.FOUNDER_ADVANCE.value:
+                self.check_debt(change)
             self.record(
-                amount=amount if base < 0 else -amount,
+                amount=change,
                 description=description,
                 category=LedgerCategory(original["category"]),
                 project_id=original.get("project_id"),
@@ -235,6 +298,7 @@ class Ledger:
         approved_by: str,
         owed_to_founder: bool = False,
         timestamp: str | None = None,
+        rebooks_id: int | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Book money that is already spent, at most once per ``external_id``.
 
@@ -258,6 +322,7 @@ class Ledger:
                     external_id=external_id,
                     timestamp=timestamp,
                     commit=False,
+                    rebooks_id=rebooks_id,
                 )
                 if owed_to_founder:
                     self.record(
@@ -286,17 +351,33 @@ class Ledger:
         ).fetchone()
         return float(row["total"] or 0.0)
 
+    def check_debt(self, change: float) -> None:
+        """Refuse a reversal that would take the debt to the founder below 0.
+
+        The debt is one total: repayments are booked against it, not against
+        single receipts."""
+        owed = self.owed_to_founder()
+        if change < 0 and owed + change < -1e-9:
+            raise ValueError(
+                f"the founder has already been repaid: {owed:.2f} is still owed and this "
+                f"reversal takes back {-change:.2f}, so the debt would go "
+                f"{-(owed + change):.2f} below 0. Deal with the repayment first"
+            )
+
     def revenue_for_project(self, project_id: str) -> dict[str, float]:
         """Sales revenue booked against a project: ``gross`` (positive
         income rows), ``refunded`` (negative income rows, positive number)
-        and ``net``. Founder capital (``approved_by='master'``) is excluded."""
+        and ``net``. Founder capital (``approved_by='master'``) is excluded.
+        A reversed sale lowers ``gross``; a reversed refund ``refunded``."""
         row = self.db.execute(
-            """SELECT
-                 COALESCE(SUM(CASE WHEN amount > 0 THEN amount END), 0.0) AS gross,
-                 COALESCE(SUM(CASE WHEN amount < 0 THEN -amount END), 0.0) AS refunded
-               FROM ledger
-               WHERE project_id = ? AND category = 'income'
-                 AND COALESCE(approved_by, '') != 'master'""",
+            f"""SELECT
+                 COALESCE(SUM(CASE WHEN COALESCE(o.amount, l.amount) > 0
+                                   THEN l.amount END), 0.0) AS gross,
+                 COALESCE(SUM(CASE WHEN COALESCE(o.amount, l.amount) < 0
+                                   THEN -l.amount END), 0.0) AS refunded
+               FROM {_WITH_ORIGINAL}
+               WHERE l.project_id = ? AND l.category = 'income'
+                 AND COALESCE(o.approved_by, l.approved_by, '') != 'master'""",
             (project_id,),
         ).fetchone()
         gross = float(row["gross"] or 0.0)
@@ -353,20 +434,19 @@ class Ledger:
 
         Burn is computed from negative ``amount`` rows (expenses) inside
         the window, divided by the window length. Paying the founder back
-        (a negative ``founder_advance`` row) and reversals (#210) are not
-        spending. Returns ``0.0`` when no
+        (a negative ``founder_advance`` row) is not spending; a reversed
+        expense counts only for what is left of it. Returns ``0.0`` when no
         expenses are recorded — callers (e.g. the watchdog's runway
         scanner) treat ``0.0`` as "not enough signal yet".
         """
         if window_hours <= 0:
             raise ValueError("window_hours must be > 0")
         row = self.db.execute(
-            """SELECT COALESCE(SUM(amount), 0.0) AS total
-               FROM ledger
-               WHERE amount < 0
-                 AND category != 'founder_advance'
-                 AND reverses_id IS NULL
-                 AND timestamp >= datetime('now', ?)""",
+            f"""SELECT COALESCE(SUM(l.amount), 0.0) AS total
+               FROM {_WITH_ORIGINAL}
+               WHERE COALESCE(o.amount, l.amount) < 0
+                 AND l.category != 'founder_advance'
+                 AND COALESCE(o.timestamp, l.timestamp) >= datetime('now', ?)""",
             (f"-{int(window_hours)} hours",),
         ).fetchone()
         total_expense = float(row["total"] or 0.0) if row else 0.0
@@ -375,17 +455,17 @@ class Ledger:
 
     def spent_in_window(self, days: int = 7) -> float:
         """Total expenses (positive magnitude, USD) booked in the last
-        ``days`` days — every negative ``amount`` row except paying the
-        founder back (``founder_advance``) and reversals (#210). ``0.0`` when nothing was spent."""
+        ``days`` days, less what of them was reversed since — every negative
+        ``amount`` row except paying the founder back (``founder_advance``).
+        ``0.0`` when nothing was spent."""
         if days <= 0:
             raise ValueError("days must be > 0")
         row = self.db.execute(
-            """SELECT COALESCE(SUM(amount), 0.0) AS total
-               FROM ledger
-               WHERE amount < 0
-                 AND category != 'founder_advance'
-                 AND reverses_id IS NULL
-                 AND timestamp >= datetime('now', ?)""",
+            f"""SELECT COALESCE(SUM(l.amount), 0.0) AS total
+               FROM {_WITH_ORIGINAL}
+               WHERE COALESCE(o.amount, l.amount) < 0
+                 AND l.category != 'founder_advance'
+                 AND COALESCE(o.timestamp, l.timestamp) >= datetime('now', ?)""",
             (f"-{int(days)} days",),
         ).fetchone()
         return abs(float(row["total"] or 0.0)) if row else 0.0
@@ -399,11 +479,11 @@ class Ledger:
         if days <= 0:
             raise ValueError("days must be > 0")
         row = self.db.execute(
-            """SELECT COALESCE(SUM(amount), 0.0) AS total
-               FROM ledger
-               WHERE category = ?
-                 AND COALESCE(approved_by, '') != 'master'
-                 AND timestamp >= datetime('now', ?)""",
+            f"""SELECT COALESCE(SUM(l.amount), 0.0) AS total
+               FROM {_WITH_ORIGINAL}
+               WHERE l.category = ?
+                 AND COALESCE(o.approved_by, l.approved_by, '') != 'master'
+                 AND COALESCE(o.timestamp, l.timestamp) >= datetime('now', ?)""",
             (LedgerCategory.INCOME.value, f"-{int(days)} days"),
         ).fetchone()
         return max(0.0, float(row["total"] or 0.0)) if row else 0.0

@@ -78,7 +78,7 @@ def recent_activity(engine: Any, role: str, limit: int = 200) -> dict[str, Any]:
     # (BaseAgent.call) so a case-insensitive match on the role is the join.
     spend_rows = db.execute(
         """SELECT id, timestamp, amount, description, project_id FROM ledger
-           WHERE category = 'ai_cost' AND lower(description) LIKE ? ORDER BY id DESC LIMIT ?""",
+           WHERE category = 'ai_cost' AND reverses_id IS NULL AND lower(description) LIKE ? ORDER BY id DESC LIMIT ?""",
         (f"%{role_l}%", limit),
     ).fetchall()
     for r in spend_rows:

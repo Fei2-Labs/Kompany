@@ -266,7 +266,10 @@ def approve_request(
     request: Request,
     req: ApproveApprovalRequest | None = None,
 ) -> dict[str, Any]:
-    """Approve a pending request (the engine decides per entrance)."""
+    """Approve a pending request (the engine decides per entrance).
+
+    409 when the approval booked nothing; the card waits again."""
+    from kompany.core.approval_effects import nothing_booked
     from kompany.interfaces.api_guard import request_actor
 
     engine = get_engine()
@@ -274,6 +277,8 @@ def approve_request(
     result = engine.approve_request(approval_id, actor=request_actor(request), comment_body=comment)
     if not result:
         raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found")
+    if message := nothing_booked(result):
+        raise HTTPException(status_code=409, detail=message)
     return result
 
 

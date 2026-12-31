@@ -215,6 +215,10 @@ def dashboard_action(
         approval = engine.approve_request(req.approval_id, actor=request_actor(request))
         if approval is None:
             raise HTTPException(status_code=404, detail="approval not found")
+        from kompany.core.approval_effects import nothing_booked
+
+        if message := nothing_booked(approval):
+            raise HTTPException(status_code=409, detail=message)
         result = {"approval": approval}
     elif action == "reject":
         if not req.approval_id:

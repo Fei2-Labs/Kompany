@@ -6,24 +6,29 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 from __future__ import annotations
 
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from kompany.state.models import LedgerCategory
 
 
 def ledger_stamp(occurred_at: str | None) -> str | None:
-    """ISO 8601 time to the ledger's UTC ``timestamp`` format."""
+    """ISO 8601 time to the ledger's UTC ``timestamp`` format.
+
+    Money on the ledger has already moved, so a time in the future is
+    refused; one day is left for time zones."""
     if not occurred_at:
         return None
     try:
         parsed = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
-    except ValueError as exc:
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    except (ValueError, OverflowError) as exc:
         raise ValueError(
             f"occurred_at {occurred_at!r} is not a valid ISO 8601 timestamp"
         ) from exc
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(UTC)
-    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    if parsed > datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1):
+        raise ValueError(f"occurred_at {occurred_at!r} is in the future")
+    return parsed.isoformat(sep=" ", timespec="seconds")
 
 
 class CompanyLifecycleMixin:
@@ -243,36 +248,36 @@ class CompanyLifecycleMixin:
         ``<order>:refund`` or ``<order>:refund:<refund_id>`` (use
         ``refund_id`` for partial refunds of one order).
         """
-        original = self.ledger.find_by_external_id(project_id, external_id)
-        if original is None or original["category"] != LedgerCategory.INCOME.value \
-                or original["amount"] <= 0:
-            raise ValueError(
-                f"No booked order {external_id!r} on project {project_id!r}"
+        # Limit and booking in one transaction, so no other refund or reversal
+        # of this order lands in between.
+        with self.db.write_transaction():
+            original = self.ledger.find_by_external_id(project_id, external_id)
+            if original is None or original["category"] != LedgerCategory.INCOME.value \
+                    or original["amount"] <= 0:
+                raise ValueError(
+                    f"No booked order {external_id!r} on project {project_id!r}"
+                )
+            key = f"{external_id}:refund" + (f":{refund_id}" if refund_id else "")
+            existing = self.ledger.find_by_external_id(project_id, key)
+            if existing:
+                return {"created": False, "entry": existing,
+                        "budget": self.project_budget(project_id)}
+            # Less earlier refunds and reversals (#210) of this order.
+            remaining = self.ledger.open_amount(original)
+            value = remaining if amount is None else amount
+            if value > remaining + 0.005:
+                raise ValueError(
+                    f"Refund €{value:.2f} exceeds the unrefunded €{remaining:.2f} "
+                    f"of order {external_id}"
+                )
+            value = min(value, remaining)
+            if value <= 1e-9:
+                raise ValueError("refund amount must be > 0 (order already fully refunded or reversed)")
+            return self._book_income(
+                project_id, -abs(value), description or f"Refund of order {external_id}",
+                key, source, currency, original_amount, occurred_at,
+                refund_of=external_id,
             )
-        key = f"{external_id}:refund" + (f":{refund_id}" if refund_id else "")
-        existing = self.ledger.find_by_external_id(project_id, key)
-        if existing:
-            return {"created": False, "entry": existing,
-                    "budget": self.project_budget(project_id)}
-        row = self.db.execute(
-            "SELECT COALESCE(SUM(-amount), 0.0) AS n FROM ledger "
-            "WHERE project_id = ? AND refund_of = ?",
-            (project_id, external_id),
-        ).fetchone()
-        remaining = float(original["amount"]) - float(row["n"] or 0.0)
-        value = remaining if amount is None else amount
-        if value <= 0:
-            raise ValueError("refund amount must be > 0 (order already fully refunded)")
-        if value > remaining + 0.005:
-            raise ValueError(
-                f"Refund €{value:.2f} exceeds the unrefunded €{remaining:.2f} "
-                f"of order {external_id}"
-            )
-        return self._book_income(
-            project_id, -abs(value), description or f"Refund of order {external_id}",
-            key, source, currency, original_amount, occurred_at,
-            refund_of=external_id,
-        )
 
     def _book_income(
         self, project_id, amount, description, external_id, source,

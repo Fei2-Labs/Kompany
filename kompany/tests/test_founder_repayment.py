@@ -112,6 +112,65 @@ def test_bad_date_refused_on_request(engine):
         request_founder_repayment(engine, 5.0, "t1", occurred_at="yesterday")
 
 
+@pytest.mark.parametrize("amount", [10.004, 0.001, 9.999])
+def test_only_whole_cents(engine, amount):
+    with pytest.raises(ValueError, match="whole cents"):
+        request_founder_repayment(engine, amount, "t1")
+    assert engine.approvals.list_pending() == []
+    # Binary noise around a cent amount is fine.
+    assert request_founder_repayment(engine, 0.1 + 0.2, "t2")["amount"] == 0.3
+
+
+@pytest.mark.parametrize(
+    "when,match",
+    [
+        ("2099-01-01", "in the future"),
+        ("9999-12-31T23:59:59-05:00", "ISO 8601"),
+        ("0001-01-01T00:00:00+05:00", "ISO 8601"),
+    ],
+)
+def test_impossible_dates_are_plain_refusals(engine, when, match):
+    with pytest.raises(ValueError, match=match):
+        request_founder_repayment(engine, 5.0, "t1", occurred_at=when)
+    assert engine.approvals.list_pending() == []
+
+
+def test_a_day_ahead_is_left_for_time_zones(engine):
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    request_founder_repayment(engine, 5.0, "t1", occurred_at=(now + timedelta(hours=23)).isoformat())
+    with pytest.raises(ValueError, match="in the future"):
+        request_founder_repayment(
+            engine, 5.0, "t2", occurred_at=(now + timedelta(hours=25)).isoformat())
+
+
+@pytest.mark.parametrize("case", ["exceeds_debt", "already_booked", "invalid_payload"])
+def test_refused_booking_leaves_an_audit_entry_with_the_reason(engine, case):
+    import json
+
+    aid = _file(engine, 10.0, "t1")
+    if case == "exceeds_debt":
+        engine.ledger.record(amount=-25.0, description="x", category=LedgerCategory.FOUNDER_ADVANCE)
+        why = "more than the 5.00 still owed"
+    elif case == "already_booked":
+        engine.ledger.record(amount=-1.0, description="x", category=LedgerCategory.FOUNDER_ADVANCE,
+                             external_id="repay:t1")
+        why = "already on the ledger as row"
+    else:
+        engine.approvals.update_payload(aid, {"amount": "abc"})
+        why = "incomplete"
+    rows = len(_rows(engine))
+    out = engine.approve_request(aid, actor=Actor("dashboard"))
+    assert out["effect"]["status"] == case and out["status"] == "pending"
+    assert len(_rows(engine)) == rows
+    (row,) = engine.db.execute(
+        "SELECT detail FROM audit_log WHERE event_type = 'approval_effect.nothing_booked'"
+    ).fetchall()
+    detail = json.loads(row["detail"])
+    assert detail["approval_id"] == aid and why in detail["reason"]
+
+
 def test_more_than_the_debt_refused(engine):
     with pytest.raises(ValueError, match="open debt"):
         request_founder_repayment(engine, 30.01, "t1")

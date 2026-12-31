@@ -116,7 +116,7 @@ class Anima:
 
         income = self._count(
             "SELECT COUNT(*) AS n FROM ledger "
-            "WHERE category = 'income' AND amount > 0 "
+            "WHERE category = 'income' AND amount > 0 AND reverses_id IS NULL "
             "AND replace(timestamp, 'T', ' ') > ?",
             (since,),
         )

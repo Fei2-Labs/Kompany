@@ -85,10 +85,12 @@ def request_founder_repayment(
 ) -> dict[str, Any]:
     """File a founder approval to book a cash repayment of the founder's advances."""
     from kompany.core.engine_parts.company import ledger_stamp
+    from kompany.core.paid_expense import whole_cents
 
     value = _valid_amount(amount)
     if value is None:
         raise ValueError("repayment amount must be > 0")
+    value = whole_cents(value)
     reference = (reference or "").strip()
     if not _normalize(reference):
         raise ValueError("reference (bank transfer or payment id) is required")

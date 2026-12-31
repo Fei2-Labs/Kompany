@@ -50,9 +50,30 @@ def receipt_keys(receipt: str) -> list[str]:
     return [_key(receipt), _key(_key(receipt))]
 
 
-def find_booked_receipt(engine: Any, receipt: str) -> dict[str, Any] | None:
-    """The ledger row of ``receipt`` on any project, under either key."""
-    return engine.ledger.find_any_external_id(receipt_keys(receipt))
+def receipt_state(
+    engine: Any, receipt: str
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """``(booked, reversed)`` for one receipt over every project and key.
+
+    ``booked`` is a row of the receipt that is not reversed to zero; as long
+    as there is one, the receipt may not be booked again. Otherwise
+    ``reversed`` is its last booking, which a new row has to point at.
+    Both are ``None`` for a receipt the ledger has never seen.
+    """
+    rows = engine.ledger.receipt_rows(receipt_keys(receipt))
+    for row in rows:
+        if engine.ledger.open_amount(row) > 1e-9:
+            return row, None
+    return None, rows[-1] if rows else None
+
+
+def whole_cents(amount: float) -> float:
+    """``amount`` rounded to cents, refused when that changes it: the card
+    would show another amount than the ledger gets."""
+    cents = round(amount, 2)
+    if abs(cents - amount) > 1e-9:
+        raise ValueError(f"the amount {amount!r} is not in whole cents")
+    return cents
 
 
 def waiting_cards(engine: Any, action_type: str) -> list[ApprovalRequest]:
@@ -79,6 +100,7 @@ def request_paid_expense(
 
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError("expense amount must be > 0")
+    amount = whole_cents(float(amount))
     description = (description or "").strip()
     if not description:
         raise ValueError("description is required")
@@ -87,7 +109,7 @@ def request_paid_expense(
         raise ValueError("receipt (receipt or invoice id) is required")
     budget = engine.project_budget(project_id)
     ledger_stamp(occurred_at)  # refuse a bad date now, not on approval
-    booked = find_booked_receipt(engine, receipt)
+    booked, reversed_row = receipt_state(engine, receipt)
     if booked:
         where = booked.get("project_id") or "the company"
         raise ValueError(f"receipt {receipt!r} is already booked on {where}")
@@ -104,6 +126,10 @@ def request_paid_expense(
         "paid_by_founder": bool(paid_by_founder),
         "occurred_at": occurred_at,
     }
+    again = ""
+    if reversed_row:
+        payload["rebooks_id"] = reversed_row["id"]
+        again = f"Books receipt {receipt!r} again after ledger row {reversed_row['id']} was reversed. "
     # Envelope and balance after approval, so the founder sees any overdraw.
     remaining = budget["remaining"] - amount
     balance = engine.ledger.get_balance() - (0.0 if paid_by_founder else amount)
@@ -116,7 +142,7 @@ def request_paid_expense(
         ApprovalRequest(
             action_type=ACTION_PAID_EXPENSE,
             summary=(
-                f"Book €{amount:.2f} on {budget['name']!r}: {description} ({who}). "
+                f"Book €{amount:.2f} on {budget['name']!r}: {description} ({who}). {again}"
                 f"After: envelope €{remaining:.2f}, balance €{balance:.2f}"
             ),
             payload=payload,
@@ -150,24 +176,21 @@ def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any
     if not math.isfinite(amount) or amount <= 0 or not receipt \
             or engine.projects.get(project_id) is None:
         return {"status": "invalid_payload"}
-    booked = find_booked_receipt(engine, receipt)
-    if booked and (booked.get("project_id") != project_id
-                   or booked.get("external_id") != _key(receipt)):
-        # Booked on another project, or under the old doubled key: the
-        # receipt is on the ledger already, so this card books nothing.
-        engine.approvals.update_payload(
-            request.id, {"effect_applied": True, "ledger_id": booked["id"]}
-        )
+    booked, reversed_row = receipt_state(engine, receipt)
+    if booked:
+        # On any project and under any key: this card books nothing.
         return {"status": "already_booked", "ledger_id": booked["id"]}
     by_founder = bool(payload.get("paid_by_founder"))
     entry, created = engine.ledger.book_paid_expense(
         project_id=project_id,
-        external_id=_key(receipt),
+        # The plain key belongs to the first booking; its row stays.
+        external_id=f"{_key(receipt)}:rebook:{request.id}" if reversed_row else _key(receipt),
         amount=amount,
         description=str(payload.get("description") or ""),
         approved_by=FOUNDER,
         owed_to_founder=by_founder,
         timestamp=ledger_stamp(payload.get("occurred_at")),
+        rebooks_id=reversed_row["id"] if reversed_row else None,
     )
     engine.approvals.update_payload(
         request.id, {"effect_applied": True, "ledger_id": entry["id"]}
@@ -184,6 +207,7 @@ def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any
                 "receipt": receipt,
                 "paid_by_founder": by_founder,
                 "ledger_id": entry["id"],
+                "rebooks_id": entry.get("rebooks_id"),
             },
             project_id=project_id,
         )
@@ -209,11 +233,12 @@ def reject_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any]
 
 __all__ = [
     "ACTION_PAID_EXPENSE",
-    "find_booked_receipt",
     "normalize_receipt",
     "receipt_keys",
+    "receipt_state",
     "approve_paid_expense",
     "reject_paid_expense",
     "request_paid_expense",
     "waiting_cards",
+    "whole_cents",
 ]

@@ -20,7 +20,7 @@ class RemoteCommandRequest(BaseModel):
 
 class RemoteCommandResult(BaseModel):
     source: str
-    status: str  # "denied" | "executed" | "unknown_command"
+    status: str  # "denied" | "executed" | "failed" | "unknown_command"
     command: str = ""
     message: str = ""
     result: dict[str, Any] | list[dict[str, Any]] | None = None
