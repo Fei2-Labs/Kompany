@@ -20,6 +20,7 @@ Audit rows hold ids only.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -67,37 +68,127 @@ def _pick(ring: dict, wanted: str) -> dict:
 
 
 CONVERSION_MARK = ".rekey-"  # leftovers of an interrupted backup conversion (state/backup_rekey.py)
+NEEDS_A_PERSON = ("no-known-key", "unknown", "not known", "damaged", "mixed", "no-fingerprint")
 
 
-def _backups_using(data_dir: Path, also: list[Path], kid: str) -> list[str]:
-    """Every backup that keeps the key alive, with the reason; empty = none.
+@dataclass
+class BackupCheck:
+    """What keeps a key alive before it is retired (CISO 7.3 supplement, review F8 to F10).
 
-    Not only backups opened by this key: a backup no known key opens (damaged
-    or unknown), a mixed one (rows under more than one key), one without a
-    fingerprint, and the leftover copies of an interrupted conversion may all
-    still hold rows under it (review F9, F10; CISO 7.3 point 2).
+    ``hard``: refused, nothing to confirm (a backup opened by the key, a
+    leftover copy of an interrupted conversion or restore check).
+    ``to_confirm``: backups that may hold rows under the key (no known key
+    opens them, damaged, mixed, no fingerprint); each must be deleted or
+    confirmed in writing by a person, and the choice goes into the audit.
+    ``other_folders``: other data folders that still use the key; an
+    ordinary retirement refuses, the compromised one says it plainly.
     """
-    found = _find_backups(data_dir, also)
+
+    hard: list[str] = field(default_factory=list)
+    to_confirm: list[str] = field(default_factory=list)
+    other_folders: list[str] = field(default_factory=list)
+
+
+def _state_of(b) -> str:
+    """The state of a found backup: B3's ``state``/``kind`` when given, else read from ``opened_by``/``fingerprint``."""
+    state = str(getattr(b, "state", "") or "")
+    if getattr(b, "mixed", False):
+        return "mixed"
+    if state:
+        return state
+    if b.opened_by is None:
+        return "no-known-key"
+    if b.fingerprint is None and b.opened_by != "no-vault":
+        return "no-fingerprint"
+    return "ok"
+
+
+def _other_folders_using(data_dir: Path, key: str, fp: str) -> list[str]:
+    """Other data folders (registered, the default one) whose key file, key ring or database use this key."""
+    import sqlite3
+
+    from kompany.core.keychain_cleanup import checked_folders
+
+    here = Path(data_dir).resolve()
+    folders, _problems = checked_folders(data_dir)
     out = []
-    for b in found:
-        state = str(getattr(b, "state", "") or "")
-        if b.opened_by == kid:
-            out.append(f"{b.path} (uses it)")
-        elif b.opened_by == "no-vault":
+    for folder in folders:
+        if not folder.exists() or folder.resolve() == here:
             continue
-        elif b.opened_by is None or state in ("unknown", "not known"):
-            out.append(f"{b.path} (no known key opens it; it may hold rows under this key)")
-        elif state == "mixed" or getattr(b, "mixed", False):
-            out.append(f"{b.path} (mixed: rows under more than one key)")
-        elif b.fingerprint is None or state == "no-fingerprint":
-            out.append(f"{b.path} (no fingerprint; which keys its rows need is not recorded)")
+        why = []
+        if kr.read_key_file(folder) == key:
+            why.append("its key file")
+        try:
+            ring = kr.load_keyring(folder)
+            e = kr.find(ring, fp) if ring else None
+            if e is not None and e["status"] != "retired":
+                why.append(f"its key ring ({e['status']})")
+        except kr.KeyringError:
+            pass
+        db = folder / "kompany.db"
+        if db.exists():
+            try:
+                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+                try:
+                    if kr.db_fingerprint(conn) == fp:
+                        why.append("its database")
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
+        if why:
+            out.append(f"{folder} ({', '.join(why)})")
+    return out
+
+
+def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
+    """Every backup, leftover and other data folder that may still need ``key`` (shared with the compromised flow)."""
+    from kompany.state.vault_check import key_fingerprint
+
+    fp = key_fingerprint(key)
+    kid = kr.key_id(fp)
+    check = BackupCheck()
+    found = _find_backups(data_dir, also)
+    for b in found:
+        kind = str(getattr(b, "kind", "") or "backup")
+        state = _state_of(b)
+        if kind == "other-data-folder":
+            if b.opened_by == kid or b.fingerprint == fp or state in NEEDS_A_PERSON:
+                check.other_folders.append(f"{b.path} (another data folder; run the flow there on its own)")
+            continue
+        if kind == "leftover":
+            check.hard.append(f"{b.path} (left over from an interrupted conversion)")
+        elif b.opened_by == kid or b.fingerprint == fp:
+            check.hard.append(f"{b.path} (uses it)")
+        elif state in NEEDS_A_PERSON:
+            check.to_confirm.append(str(b.path))
     folders = {Path(b.path).parent for b in found} | {Path(data_dir) / "backups"} | {Path(f) for f in also}
     leftovers = set()
     for folder in folders:
         if folder.is_dir():
-            leftovers |= {p for p in folder.rglob(f"*{CONVERSION_MARK}*") if p.is_file()}
-    out += [f"{p} (left over from an interrupted conversion)" for p in sorted(leftovers)]
-    return out
+            leftovers |= {q for q in folder.rglob(f"*{CONVERSION_MARK}*") if q.is_file()}
+    restore = Path(data_dir) / ".kompany-restore"
+    if restore.is_dir():
+        leftovers |= {q for q in restore.glob("inspect-*")}
+    known = " ".join(check.hard)
+    check.hard += [f"{q} (left over from an interrupted conversion or restore check)" for q in sorted(leftovers)
+                   if str(q) not in known]
+    check.other_folders += [f for f in _other_folders_using(data_dir, key, fp) if f not in check.other_folders]
+    return check
+
+
+def confirm_unneeded(paths: list[str], ask: Callable[[str], str]) -> list[str]:
+    """Each backup that may hold rows under the key, confirmed one by one in writing; raises when one is not."""
+    confirmed = []
+    for path in paths:
+        sentence = f"{path} is not needed"
+        answer = (ask(f"No known key opens all of {path} (damaged, mixed or without a fingerprint); it may hold "
+                      "rows under the key that is retired, and they will never open again. Delete it, or type "
+                      f"exactly: {sentence}") or "").strip()
+        if answer != sentence:
+            raise _refused(f"{path} was neither deleted nor confirmed as not needed; nothing was changed")
+        confirmed.append(path)
+    return confirmed
 
 
 def _ask_exact(ask: Callable[[str], str], prompt: str, expected: str, what: str) -> None:
@@ -126,10 +217,9 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
         raise _refused(f"key {kid} is the compromised key; it is retired as the last step of `kompany vault "
                        "rotate-key --compromised --resume`, which first finishes the earlier steps and checks the "
                        "backups, the keychain and older programs. Nothing was changed")
-    using = _backups_using(data_dir, also, kid)
-    if using:
-        raise _refused(f"key {kid} may still be needed by these backups: {'; '.join(using)}. Re-encrypt or delete "
-                       "them (or finish the interrupted conversion), or keep the key. Nothing was changed")
+    check = check_backups(data_dir, also, entry["key"])
+    _refuse_for(check, kid)
+    confirmed = confirm_unneeded(check.to_confirm, ask)
     _ask_exact(ask, f"Retiring key {kid} deletes it for good; {UNSEEN_WARNING}.", kid, "the key id")
     with _folder_alone(data_dir) as held_folder:
         conn = held_folder.conn
@@ -142,17 +232,30 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
             raise _refused("the database does not use the current key of the ring; start Kompany once (it settles "
                            "that) and try again. Nothing was changed")
         _no_row_needs(conn, entry["key"], current["key"], kid)
-        using = _backups_using(data_dir, also, kid)
-        if using:
-            raise _refused(f"key {kid} may still be needed by these backups: {'; '.join(using)}. Nothing was "
-                           "changed")
+        again = check_backups(data_dir, also, entry["key"])
+        _refuse_for(again, kid)
+        new = [q for q in again.to_confirm if q not in confirmed]
+        if new:
+            raise _refused(f"more backups appeared meanwhile: {', '.join(new)}; nothing was changed")
         entry.pop("key", None)
         entry["status"] = "retired"
         entry["retired_at"] = kr.now()
         kr.save_keyring(data_dir, ring)
         _audit(conn, "credential_vault.key_retired", "A vault key was retired and deleted",
-               {"id": kid, "was": status, "current": kr.key_id(key_fingerprint(current["key"]))})
+               {"id": kid, "was": status, "current": kr.key_id(key_fingerprint(current["key"])),
+                "confirmed_not_needed": confirmed})
     return [f"key {kid} is retired and deleted from the key ring", f"Note: {UNSEEN_WARNING}"]
+
+
+def _refuse_for(check: BackupCheck, kid: str) -> None:
+    problems = []
+    if check.hard:
+        problems.append("these files may still need it: " + "; ".join(check.hard)
+                        + " (re-encrypt or delete them, or let the interrupted conversion finish)")
+    if check.other_folders:
+        problems.append("these other data folders still use it: " + "; ".join(check.other_folders))
+    if problems:
+        raise _refused(f"key {kid} is not retired: " + ". ".join(problems) + ". Nothing was changed")
 
 
 def _no_row_needs(conn, key: str, current_key: str, kid: str) -> None:

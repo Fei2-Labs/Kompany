@@ -125,7 +125,8 @@ def test_retire_key_needs_a_typed_id_and_no_backup(data, backups, tmp_path):
     entry = kr.find(ring, key_fingerprint(d.k0))
     assert entry["status"] == "retired" and "key" not in entry and entry["retired_at"]
     assert d.k0 not in kr.keyring_path(d.dir).read_text()
-    assert _audit_rows(d) == [{"id": d.id0, "was": "previous", "current": kr.key_id(key_fingerprint(d.k1))}]
+    assert _audit_rows(d) == [{"id": d.id0, "was": "previous", "current": kr.key_id(key_fingerprint(d.k1)),
+                               "confirmed_not_needed": []}]
     joined = " ".join(texts + ask.prompts)
     assert d.k0 not in joined and d.k1 not in joined
 
@@ -308,35 +309,98 @@ def test_a_key_retired_meanwhile_is_not_written_back(data, backups, monkeypatch)
 @dataclass
 class StateBackupFile(BackupFile):  # stand-in until B3 hands over its exact result fields
     state: str | None = None
+    kind: str | None = None
 
 
-@pytest.mark.parametrize("case", ["not-known", "mixed", "no-fingerprint", "conversion-leftover",
-                                  "conversion-leftover-in-also"])
-def test_retire_key_refuses_on_unknown_mixed_unfingerprinted_or_half_converted_backups(data, backups, tmp_path, case):
-    """Review F9, F10: a backup that may still hold rows under the key keeps it, and is named."""
+@pytest.mark.parametrize("case", ["P11-damaged-no-known-key", "P7-mixed", "no-fingerprint"])
+def test_a_damaged_or_mixed_backup_needs_a_written_confirmation_and_is_audited(data, backups, case):
+    """CISO 7.3 supplement F10: refused until a person deleted or confirmed each one; the choice is audited."""
+    d = data
+    id1 = kr.key_id(key_fingerprint(d.k1))
+    named = d.dir / "backups" / "b.db"
+    if case == "P11-damaged-no-known-key":
+        backups.files = [StateBackupFile(named, None, None, "damaged")]
+    elif case == "P7-mixed":
+        backups.files = [StateBackupFile(named, key_fingerprint(d.k1), id1, "mixed")]
+    else:
+        backups.files = [BackupFile(named, None, id1)]
+    ring_before = kr.keyring_path(d.dir).read_bytes()
+    ask = Answers("yes", d.id0)
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [], ask)
+    assert str(named) in str(refused.value) and "Nothing was changed".lower() in str(refused.value).lower()
+    assert str(named) in ask.prompts[0] and kr.keyring_path(d.dir).read_bytes() == ring_before
+    ask = Answers(f"{named} is not needed", d.id0)
+    vault_retire.retire_key(d.dir, d.id0, [], ask)
+    assert _status(d) == "retired"
+    assert _audit_rows(d)[-1]["confirmed_not_needed"] == [str(named)]
+
+
+@pytest.mark.parametrize("case", ["conversion-leftover", "conversion-leftover-in-also", "restore-inspect-copy",
+                                  "leftover-listed-by-b3"])
+def test_leftover_copies_refuse_the_retirement_and_are_named(data, backups, tmp_path, case):
+    """Review F9: a copy left by an interrupted conversion or restore check refuses, nothing to confirm."""
     d = data
     id1 = kr.key_id(key_fingerprint(d.k1))
     (d.dir / "backups").mkdir(exist_ok=True)
     also = tmp_path / "copies"
     also.mkdir()
-    named = d.dir / "backups" / "b.db"
-    if case == "not-known":
-        backups.files = [BackupFile(named, None, None)]
-    elif case == "mixed":
-        backups.files = [StateBackupFile(named, key_fingerprint(d.k1), id1, "mixed")]
-    elif case == "no-fingerprint":
-        backups.files = [BackupFile(named, None, id1)]
-    elif case == "conversion-leftover":
-        backups.files = [BackupFile(named, key_fingerprint(d.k1), id1)]
+    if case == "conversion-leftover":
+        backups.files = [BackupFile(d.dir / "backups" / "b.db", key_fingerprint(d.k1), id1)]
         named = d.dir / "backups" / "b.db.rekey-work-99-dead"
         named.write_bytes(b"x")
-    else:
+    elif case == "conversion-leftover-in-also":
         named = also / "nested" / "c.db.rekey-new-12-beef"
         named.parent.mkdir()
         named.write_bytes(b"x")
+    elif case == "restore-inspect-copy":
+        named = d.dir / ".kompany-restore" / "inspect-1234"
+        named.parent.mkdir(exist_ok=True)
+        named.write_bytes(b"x")
+    else:
+        named = d.dir / "backups" / "listed"
+        backups.files = [StateBackupFile(named, None, None, None, "leftover")]
     ring_before = kr.keyring_path(d.dir).read_bytes()
     ask = Answers(d.id0)
     with pytest.raises(VaultCommandRefused) as refused:
         vault_retire.retire_key(d.dir, d.id0, [also], ask)
     assert str(named) in str(refused.value) and "Nothing was changed" in str(refused.value)
     assert kr.keyring_path(d.dir).read_bytes() == ring_before and ask.prompts == []
+
+
+@pytest.mark.parametrize("how", ["registered-key-file", "registered-ring", "listed-by-b3"])
+def test_another_data_folder_that_uses_the_key_refuses_and_is_named(data, backups, tmp_path, how, monkeypatch):
+    """Review F8: another data folder still using the key: the ordinary retirement refuses and names it."""
+    d = data
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    if how == "registered-key-file":
+        kr.write_private_atomic(kr.key_file_path(other), d.k0.encode())
+    elif how == "registered-ring":
+        ring = kr.new_ring(Fernet.generate_key().decode(), "test")
+        ring["keys"].append(kr.entry(d.k0, "test", "previous"))
+        kr.save_keyring(other, ring)
+    else:
+        backups.files = [StateBackupFile(other / "kompany.db", key_fingerprint(d.k0), d.id0, None, "other-data-folder")]
+    if how != "listed-by-b3":
+        reg = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+        reg.parent.mkdir(parents=True, exist_ok=True)
+        reg.write_text(json.dumps({"workspaces": {"a": {"data_dir": str(d.dir)}, "b": {"data_dir": str(other)}},
+                                   "active": "a"}))
+    ring_before = kr.keyring_path(d.dir).read_bytes()
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    assert str(other) in str(refused.value) and "other data folder" in str(refused.value)
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before
+
+
+def test_the_shared_check_lists_every_kind_for_the_compromised_flow(data, backups, tmp_path):
+    """check_backups() is the one gate; the compromised flow can call it with the key."""
+    d = data
+    backups.files = [BackupFile(d.dir / "backups" / "a.db", key_fingerprint(d.k0), d.id0),
+                     StateBackupFile(d.dir / "backups" / "b.db", None, None, "damaged"),
+                     BackupFile(d.dir / "backups" / "c.db", key_fingerprint(d.k1), kr.key_id(key_fingerprint(d.k1)))]
+    check = vault_retire.check_backups(d.dir, [], d.k0)
+    assert [h.split(" ")[0] for h in check.hard] == [str(d.dir / "backups" / "a.db")]
+    assert check.to_confirm == [str(d.dir / "backups" / "b.db")] and check.other_folders == []
