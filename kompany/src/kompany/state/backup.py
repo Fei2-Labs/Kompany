@@ -51,13 +51,17 @@ class BackupManager:
         """
         ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
         slug = _slug(label)
-        backup_id = f"{ts}-{slug}"
+        base_id = f"{ts}-{slug}"
+        backup_id = base_id
         target = self.backups_dir / f"{backup_id}.db"
         sidecar = self.backups_dir / f"{backup_id}.json"
-
-        if target.exists() or sidecar.exists():
-            # Never write over another backup that happens to have the same name.
-            raise FileExistsError(f"a backup named {backup_id} already exists")
+        n = 1
+        while target.exists() or sidecar.exists():
+            # Never write over another backup: a second one in the same second gets a suffix.
+            n += 1
+            backup_id = f"{base_id}-{n}"
+            target = self.backups_dir / f"{backup_id}.db"
+            sidecar = self.backups_dir / f"{backup_id}.json"
         if source is not None:
             dest = sqlite3.connect(str(target))
             try:
