@@ -64,6 +64,14 @@ REGISTRY = {
     # Programs on this machine that do not reach the network:
     "core/artifact_evolution/workspace.py": LOCAL + "git in the local artifact workspace (init, add, commit)",
     "core/build_info.py": LOCAL + "git rev-parse of the source checkout",
+    "core/keychain_cleanup.py": LOCAL + "child Python process (`sys.executable -I -m "
+                                 "kompany.core.keychain_cleanup`, or `keychain-delete` in the frozen app) reads and "
+                                 "deletes the macOS keychain entry (`security delete-generic-password` through "
+                                 "keyring); no network",
+    "core/process_age.py": LOCAL + "`sysctl -n kern.boottime` and `ps -axww -o pid=,lstart=,command=` on macOS "
+                            "(Linux reads /proc); process listing only, no network",
+    "core/vault_compromised.py": LOCAL + "`ps -o ppid= -p <pid>` on macOS to walk its parent process chain "
+                                 "(Linux reads /proc/<pid>/stat); process listing only, no network",
     "core/harness/offline.py": LOCAL + "re-executes the command given to it inside the network-less sandbox",
     "core/harness/workspace.py": LOCAL + "git in the task workspace (status, diff, init)",
     "core/model_source_ops.py": LOCAL + "version and login probes of the installed agent programs",

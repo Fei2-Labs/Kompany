@@ -364,7 +364,9 @@ def test_engine_configures_external_broker_from_environment(
     )
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setenv("KOMPANY_VAULT_KEY", "test-vault-key")
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", Fernet.generate_key().decode())
 
     from kompany.core.engine import KompanyEngine
 

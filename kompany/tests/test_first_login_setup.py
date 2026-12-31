@@ -158,7 +158,8 @@ def test_rotate_key_route_refuses_without_a_dashboard_login(engine, state, calle
     assert _vault_value(engine, "telegram_bot_token") == OLD_VALUE
     assert new_key not in _audit_text(engine)
     if r.status_code == 403:
-        assert _refusals(engine)[-1]["setting"] == "vault_key"
+        rows = [d for d in audit_rows(engine, "approval.refused") if d.get("action") == "vault_key.rotate"]
+        assert rows and "kompany vault rotate-key" in rows[-1]["reason"]
 
 
 def test_without_a_login_no_caller_reaches_the_route_unrefused(engine):
@@ -630,11 +631,12 @@ def test_a_restore_through_an_outdated_engine_is_refused(engine):
 
     with pytest.raises(EngineOutdated):
         second._restore_for_dashboard(first_backup["id"], actor=Actor(CLI))
+    from kompany.core.approval_identity import VaultKeyRotationRefused
     from kompany.core.restart_needed import RestartRequired
 
-    # The rotation checks the entrance first, and this process waits for a
-    # restart: either refusal is right here (item 1 rebuilds the rotation).
-    with pytest.raises((EngineOutdated, RestartRequired)):
+    # The rotation checks the entrance first and refuses in the engine: either
+    # refusal is right here (item 1 rebuilds the rotation).
+    with pytest.raises((EngineOutdated, RestartRequired, VaultKeyRotationRefused)):
         second.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
     # The engine that restored refuses until the restart, then works.
 
