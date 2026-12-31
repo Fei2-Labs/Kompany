@@ -72,7 +72,7 @@ def _backup(data: Path, name: str, key: str | None, *, fingerprint: bool = True,
 
 
 def _values(path: Path, key: str) -> dict[str, str]:
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(br._readonly_uri(path), uri=True)
     try:
         f = Fernet(key.encode())
         return {n: f.decrypt(c.encode()).decode() for n, c in conn.execute("SELECT name, ciphertext FROM credential_vault")}
@@ -667,3 +667,371 @@ def test_copies_of_a_killed_login_scan_are_removed_and_never_listed_as_backups(f
         os.close(fd)
     assert not any(".login-scan" in str(b.path) for b in br.find_backups(data))
     assert not running.parent.exists()
+
+
+# -- review findings: backups path in a live folder's own path, -shm of a backup, --also redirects -----------
+
+def test_a_live_folder_under_a_directory_called_backups_is_still_maybe_live(folder, tmp_path):
+    data, k0, k1 = folder
+    live = _make_db(tmp_path / "mnt" / "backups" / "company" / "kompany.db", k0)
+    before = _all_files(tmp_path / "mnt")
+    found = {b.path: b for b in br.find_backups(data, also=[live.parent])}
+    assert found[live].problem == "maybe-live" and found[live].kind == "backup"
+    assert "not in a backups folder" in found[live].why
+    for call in (lambda: br.reencrypt_backup(live, k0, k1, lambda d: None),
+                 lambda: br.delete_backup(live),
+                 lambda: br.converted_copy(live, k0, k1, data / ".kompany-restore")):
+        with pytest.raises(br.BackupRekeyRefused):
+            call()
+    assert _all_files(tmp_path / "mnt") == before
+
+
+def test_a_backup_under_a_data_folder_whose_own_path_says_backups_is_a_backup(folder, tmp_path):
+    data, k0, k1 = folder
+    root = tmp_path / "mnt" / "backups" / "company"
+    root.mkdir(parents=True, mode=0o700)
+    kr.save_keyring(root, kr.load_keyring(data))
+    db = _backup(root, "a", k0)
+    found = {b.path: b for b in br.find_backups(root)}
+    assert found[db].opened_by == kr.key_id(key_fingerprint(k0)) and found[db].problem is None
+    br.reencrypt_backup(db, k0, k1, lambda d: None)
+    assert _values(db, k1) == SECRETS
+
+
+def test_a_shm_beside_a_backup_is_its_own_log_and_delete_removes_it_with_wal(folder):
+    data, k0, _ = folder
+    db = _backup(data, "a", k0)
+    Path(str(db) + "-wal").write_bytes(b"x" * 64)
+    Path(str(db) + "-shm").write_bytes(b"y" * 64)
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.problem is None and found.opened_by == kr.key_id(key_fingerprint(k0))
+    br.delete_backup(db)
+    assert sorted(p.name for p in (data / "backups").iterdir()) == []
+
+
+def test_a_leftover_with_shm_is_classified_as_leftover_and_its_key_is_tried(folder):
+    data, k0, _ = folder
+    db = _backup(data, "a", k0)
+    leftover = db.with_name("a.db.rekey-work-42-abcd")
+    leftover.write_bytes(db.read_bytes())
+    Path(str(leftover) + "-shm").write_bytes(b"z" * 64)
+    Path(str(leftover) + "-wal").write_bytes(b"w" * 64)
+    found = {b.path: b for b in br.find_backups(data)}
+    item = found[leftover]
+    assert item.kind == "leftover" and item.problem == "leftover"
+    assert item.opened_by == kr.key_id(key_fingerprint(k0)) and item.state != "unknown"
+    assert item.leftover_of == db
+
+
+def test_a_registered_workspace_is_followed_through_its_own_config_even_with_the_env_override(folder, tmp_path,
+                                                                                                 monkeypatch):
+    from kompany.config.workspaces import register
+
+    data, k0, _ = folder
+    registered = tmp_path / "registered"
+    registered.mkdir()
+    redirected = tmp_path / "redirected"
+    redirected.mkdir()
+    db = _make_db(redirected / "kompany.db", k0)
+    (registered / "config.yaml").write_text(f"data_dir: {redirected}\n")
+    register("b", registered)
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(data))
+    found = {b.path: b for b in br.find_backups(data, also=[redirected])}
+    assert found[db].kind == "other-data-folder"
+
+
+# -- review recheck on 65368a8: --also roots, damaged/short/missing, .rekey-* short, login-scan, URI escaping ------
+
+def _sidecar_for(db: Path) -> None:
+    meta = {"id": db.stem, "path": str(db), "sha256": _sha(db), "size_bytes": db.stat().st_size}
+    db.with_suffix(".json").write_text(json.dumps(meta))
+
+
+def test_an_also_root_holding_a_live_folder_under_backups_is_not_opened(folder, tmp_path):
+    data, k0, k1 = folder
+    parent = tmp_path / "parent"
+    live = _make_db(parent / "backups" / "company" / "kompany.db", k0)
+    before = _all_files(parent)
+    found = {b.path: b for b in br.find_backups(data, also=[parent])}
+    item = found[live]
+    assert item.problem == "maybe-live" and item.opened_by is None
+    assert item.kind == "backup" and item.state == "unknown" and item.needs_person
+    for call in (lambda: br.reencrypt_backup(live, k0, k1, lambda d: None),
+                 lambda: br.delete_backup(live),
+                 lambda: br.converted_copy(live, k0, k1, data / ".kompany-restore")):
+        with pytest.raises(br.BackupRekeyRefused):
+            call()
+    assert _all_files(parent) == before
+
+
+def test_a_backup_in_an_also_root_with_wal_and_shm_is_a_backup_and_deleted_with_its_logs(folder, tmp_path):
+    data, k0, _ = folder
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    db = _make_db(usb / "old.db", k0)
+    Path(str(db) + "-wal").write_bytes(b"x" * 64)
+    Path(str(db) + "-shm").write_bytes(b"y" * 64)
+    found = {b.path: b for b in br.find_backups(data, also=[usb])}
+    item = found[db]
+    assert item.problem is None and item.opened_by == kr.key_id(key_fingerprint(k0))
+    assert item.logs_beside == ["old.db-wal"]
+    br.delete_backup(db)
+    assert sorted(p.name for p in usb.iterdir()) == []
+
+
+def test_damaged_short_and_missing_backups_are_listed_for_a_person(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    bad = ext / "a.db"
+    bad.write_bytes(b"\x00" * 16 + b"x" * 200)
+    _sidecar_for(bad)
+    short = ext / "short.db"
+    short.write_bytes(b"short")
+    _sidecar_for(short)
+    missing = tmp_path / "not-mounted"
+    found = {b.path: b for b in br.find_backups(data, also=[ext, missing])}
+    assert found[bad].problem == "damaged" and found[bad].state == "damaged" and found[bad].needs_person
+    assert found[short].problem == "damaged" and found[short].state == "damaged"
+    assert found[missing].problem == "unseen" and found[missing].state == "unknown" and found[missing].needs_person
+    check = vault_retire.check_backups(data, [ext, missing], k0)
+    assert str(bad) in check.to_confirm and str(short) in check.to_confirm and str(missing) in check.to_confirm
+
+
+def test_an_unreadable_backup_file_is_listed_as_unseen(folder, tmp_path):
+    data, k0, _ = folder
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    db = _make_db(ext / "u.db", k0)
+    db.chmod(0)
+    try:
+        found = {b.path: b for b in br.find_backups(data, also=[ext])}
+        assert found[db].problem == "unseen" and found[db].state == "unknown"
+    finally:
+        db.chmod(0o600)
+
+
+def test_a_half_written_rekey_new_file_under_100_bytes_is_listed(folder):
+    data, _k0, _ = folder
+    (data / "backups").mkdir(exist_ok=True)
+    left = data / "backups" / "a.db.rekey-new-9-dead"
+    left.write_bytes(b"half")
+    found = {b.path: b for b in br.find_backups(data)}
+    assert found[left].kind == "leftover" and found[left].problem == "leftover"
+
+
+def test_scan_copies_under_another_root_and_direct_files_are_cleaned_or_listed(folder, tmp_path):
+    import time
+
+    data, _k0, _ = folder
+    other = tmp_path / "other"
+    scan = other / ".login-scan"
+    scan.mkdir(parents=True)
+    dead = scan / "kompany-login-scan-dead"
+    dead.mkdir()
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    old_file = scan / "old-direct.db"
+    old_file.write_bytes(b"old direct")
+    os.utime(old_file, (old, old))
+    fresh_file = scan / "fresh-direct.db"
+    fresh_file.write_bytes(b"fresh")
+    found = {b.path: b for b in br.find_backups(data, also=[other])}
+    assert not dead.exists() and not old_file.exists()
+    assert found[fresh_file].kind == "leftover"
+
+
+@pytest.mark.parametrize("bad_name", ["q?.db", "p#1.db", "p%23.db"])
+def test_backup_paths_with_hash_question_and_percent_open_and_convert(folder, tmp_path, bad_name):
+    data, k0, k1 = folder
+    ext = tmp_path / "backup #2"
+    db = _make_db(ext / bad_name, k0)
+    _sidecar_for(db)
+    found = {b.path: b for b in br.find_backups(data, also=[ext])}
+    assert found[db].opened_by == kr.key_id(key_fingerprint(k0))
+    br.reencrypt_backup(db, k0, k1, lambda d: None)
+    assert _values(db, k1) == SECRETS
+    assert br._file_fingerprint(db) == key_fingerprint(k1)
+
+
+def test_a_backups_symlink_directory_is_listed_as_unseen(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    _data, k0, _ = folder
+    other = tmp_path / "data2"
+    other.mkdir(mode=0o700)
+    target = tmp_path / "other-disk"
+    target.mkdir()
+    _make_db(target / "bk.db", k0)
+    (other / "backups").symlink_to(target, target_is_directory=True)
+    found = br.find_backups(other)
+    items = [b for b in found if b.path == other / "backups"]
+    assert items and items[0].problem == "unseen" and items[0].state == "unknown"
+    assert not any(b.path == target / "bk.db" for b in found)
+    check = vault_retire.check_backups(other, [], k0)
+    assert str(other / "backups") in check.to_confirm
+
+
+def test_a_missing_also_folder_appears_once_in_check_backups(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    missing = tmp_path / "unmounted" / "copies"
+    found = {b.path: b for b in br.find_backups(data, also=[missing])}
+    assert found[missing].problem == "unseen"
+    check = vault_retire.check_backups(data, [missing], k0)
+    hits = [x for x in check.to_confirm + check.other_folders + check.hard if str(missing) in x]
+    assert len(hits) == 1
+
+
+def test_nested_login_scan_and_restore_under_an_also_root_are_cleaned_or_listed(folder, tmp_path):
+    import time
+
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    parent = tmp_path / "parent"
+    scan = parent / "ws-b" / ".login-scan"
+    scan.mkdir(parents=True)
+    dead = scan / "kompany-login-scan-dead"
+    dead.mkdir()
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    restore = parent / "ws-c" / ".kompany-restore"
+    restore.mkdir(parents=True)
+    stale = restore / "inspect-999999999-abc"
+    stale.mkdir()
+    (stale / "copy.db").write_bytes(b"old")
+    live = restore / f"inspect-{os.getpid()}-busy"
+    live.mkdir()
+    found = {b.path: b for b in br.find_backups(data, also=[parent])}
+    assert not dead.exists() and not stale.exists() and live.exists()
+    assert found[live].kind == "leftover"
+    check = vault_retire.check_backups(data, [parent], k0)
+    assert str(live) in " ".join(check.hard)
+
+
+# -- symlink edges (review: broken backups/, symlinked scan/restore folders, non-backup links) -----------------
+
+def test_a_broken_backups_symlink_is_listed_as_unseen(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    (data2 / "backups").symlink_to(tmp_path / "not-mounted", target_is_directory=True)
+    found = br.find_backups(data2)
+    items = [b for b in found if b.path == data2 / "backups"]
+    assert items and items[0].problem == "unseen" and items[0].state == "unknown"
+    check = vault_retire.check_backups(data2, [], k0)
+    assert str(data2 / "backups") in check.to_confirm
+
+
+def test_a_symlinked_login_scan_and_restore_are_cleaned_and_listed(folder, tmp_path):
+    import time
+
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    scan_target = tmp_path / "scan-target"
+    dead = scan_target / "kompany-login-scan-dead"
+    dead.mkdir(parents=True)
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    fresh = scan_target / "kompany-login-scan-fresh"
+    fresh.mkdir()
+    (fresh / "kompany.db").write_bytes(b"fresh copy")
+    (data2 / ".login-scan").symlink_to(scan_target, target_is_directory=True)
+    restore_target = tmp_path / "restore-target"
+    stale = restore_target / "inspect-999999999-abc"
+    stale.mkdir(parents=True)
+    (stale / "copy.db").write_bytes(b"old")
+    (data2 / ".kompany-restore").symlink_to(restore_target, target_is_directory=True)
+    found = {b.path: b for b in br.find_backups(data2)}
+    assert not dead.exists() and not stale.exists()
+    assert found[data2 / ".login-scan" / "kompany-login-scan-fresh"].kind == "leftover"
+    assert not any(str(p).startswith(str(restore_target)) for p in found)
+
+
+def test_a_non_backup_symlinked_directory_is_not_listed_as_unseen(folder, tmp_path):
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    target = tmp_path / "extras-target"
+    target.mkdir()
+    (target / "note.txt").write_text("not a backup")
+    (data2 / "extras").symlink_to(target, target_is_directory=True)
+    found = br.find_backups(data2)
+    assert [b for b in found if b.path == data2 / "extras"] == []
+
+
+# -- real SIGKILL at the four conversion moments (CISO 7.3) ---------------------------------
+
+@pytest.mark.parametrize("stage", ["after-work", "after-clean", "after-note", "after-replace"])
+def test_real_sigkill_at_the_four_conversion_moments(folder, tmp_path, stage):
+    import signal
+
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    old_sha = _sha(db)
+    noted_path = tmp_path / "noted.json"
+    pid = os.fork()
+    if pid == 0:
+        try:
+            def write_note(d):
+                noted_path.write_text(json.dumps(d))
+
+            if stage == "after-work":
+                real = br._copy_private
+
+                def copy(src, dst):
+                    real(src, dst)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                br._copy_private = copy
+            elif stage == "after-clean":
+                real = br._convert
+
+                def convert(*a, **kw):
+                    real(*a, **kw)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                br._convert = convert
+            elif stage == "after-note":
+                br._replace_synced = lambda *a, **kw: os.kill(os.getpid(), signal.SIGKILL)
+            else:
+                br._write_sidecar = lambda *a, **kw: os.kill(os.getpid(), signal.SIGKILL)
+            br.reencrypt_backup(db, k0, k1, write_note)
+        except BaseException:
+            os._exit(97)
+        os._exit(98)
+    _pid, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    side = db.with_suffix(".json")
+    leftovers = [p for p in db.parent.iterdir() if br.WORK_MARK in p.name]
+    found = {b.path: b for b in br.find_backups(data)}
+    for p in leftovers:
+        assert found[p].kind == "leftover"
+    if stage == "after-replace":
+        assert _values(db, k1) == SECRETS and _sha(db) != old_sha
+        assert json.loads(side.read_text())["sha256"] == old_sha and not leftovers
+        noted = json.loads(noted_path.read_text())
+        assert br.resume_reencrypt(db, noted) == "checksum-only"
+        assert json.loads(side.read_text())["sha256"] == _sha(db)
+        assert br.resume_reencrypt(db, noted) == "done"
+    else:
+        assert _values(db, k0) == SECRETS and _sha(db) == old_sha
+        assert json.loads(side.read_text())["sha256"] == old_sha
+        if stage in ("after-work", "after-clean"):
+            assert leftovers
+        noted = json.loads(noted_path.read_text()) if noted_path.exists() else {}
+        assert br.resume_reencrypt(db, noted) == "again"
+        assert not any(p.exists() for p in leftovers)
+        br.reencrypt_backup(db, k0, k1, lambda d: None)
+        assert _values(db, k1) == SECRETS and json.loads(side.read_text())["sha256"] == _sha(db)
+    assert sorted(p.name for p in db.parent.iterdir()) == ["a.db", "a.json"]
