@@ -21,6 +21,9 @@ class ProjectExecutionMixin:
         return self._execute_project_inner(project_id)
 
     def _execute_project_inner(self, project_id: str) -> dict:
+        from kompany.core.task_timing import timing_sync
+
+        timing_sync(self)
         rt = self.runtime.get()
         if rt["state"] == "suspended":
             self.audit.record(
@@ -48,6 +51,9 @@ class ProjectExecutionMixin:
         return self._resume_project_inner(project_id)
 
     def _resume_project_inner(self, project_id: str) -> dict:
+        from kompany.core.task_timing import timing_sync
+
+        timing_sync(self)
         latest = self.checkpoints.latest(project_id)
         rt = self.runtime.get()
         if rt["state"] == "suspended":
@@ -116,6 +122,9 @@ class ProjectExecutionMixin:
         raw_input: str,
         target_amount: float | None,
     ) -> dict:
+        from kompany.core.task_timing import timing_sync
+
+        timing_sync(self)
         balance = self.ledger.get_balance()
         # No funding target means no shortfall, even on a negative balance.
         shortfall = max(0.0, target_amount - balance) if target_amount else 0.0
@@ -358,6 +367,9 @@ class ProjectExecutionMixin:
         return won
 
     def _run_claimed_packet(self, approval_id: str, request, packet) -> dict:
+        from kompany.core.task_timing import timing_sync
+
+        timing_sync(self)
         from kompany.core.runner import ProjectRunner
 
         project = self._materialize_packet_project(packet, request)

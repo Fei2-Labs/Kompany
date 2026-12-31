@@ -399,6 +399,75 @@ class TimingStore:
             )
             return bool(cur.rowcount and cur.rowcount > 0)
 
+    def upsert_wait(
+        self,
+        span_id: int | None,
+        wait_kind: str,
+        started_at: str,
+        ended_at: str | None = None,
+        *,
+        ref_id: str | None = None,
+        project_id: str | None = None,
+    ) -> bool:
+        """Insert one wait or update its end, keyed by ``(kind, ref_id, span)``.
+
+        Existing waits are found by the same key as the unique index, so
+        syncing the same approval or pause twice never adds a second row.
+        """
+        if wait_kind not in WAIT_KINDS:
+            raise ValueError(f"unknown wait_kind: {wait_kind}")
+        with self._tx() as conn:
+            if ref_id is not None:
+                row = conn.execute(
+                    """SELECT id, started_at, ended_at FROM timing_waits
+                       WHERE wait_kind = ? AND ref_id = ? AND COALESCE(span_id, 0) = COALESCE(?, 0)""",
+                    (wait_kind, ref_id, span_id),
+                ).fetchone()
+                if row is not None:
+                    if ended_at is not None and row["ended_at"] is None:
+                        conn.execute(
+                            "UPDATE timing_waits SET ended_at = ?, started_at = COALESCE(started_at, ?) WHERE id = ?",
+                            (ended_at, started_at, row["id"]),
+                        )
+                        return True
+                    return False
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO timing_waits
+                   (span_id, project_id, wait_kind, ref_id, started_at, ended_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (span_id, project_id, wait_kind, ref_id, started_at, ended_at),
+            )
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    def update_task_columns(
+        self,
+        task_id: str,
+        *,
+        started_at: str | None = None,
+        task_type: str | None = None,
+        size_class: str | None = None,
+    ) -> None:
+        """Fill the optional timing columns on ``tasks``; existing values stay."""
+        try:
+            with self._tx() as conn:
+                if started_at is not None:
+                    conn.execute(
+                        "UPDATE tasks SET started_at = COALESCE(started_at, ?) WHERE id = ?",
+                        (started_at, task_id),
+                    )
+                if task_type in TASK_TYPES:
+                    conn.execute(
+                        "UPDATE tasks SET task_type = COALESCE(task_type, ?) WHERE id = ?",
+                        (task_type, task_id),
+                    )
+                if size_class in SIZE_CLASSES:
+                    conn.execute(
+                        "UPDATE tasks SET size_class = COALESCE(size_class, ?) WHERE id = ?",
+                        (size_class, task_id),
+                    )
+        except sqlite3.Error:
+            pass  # a pre-migration or crashed-owner DB still records the span
+
     def close_open_waits(self, span_id: int, wait_kind: str, ended_at: str | None = None) -> int:
         with self._tx() as conn:
             cur = conn.execute(
