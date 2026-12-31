@@ -130,6 +130,8 @@ def check_workspace_logins(engine: Any) -> dict[str, Any]:
                      + ": every workspace needs a login for approvals")
     if state["unknown"]:
         parts.append("could not be checked: " + ", ".join(f"{u['workspace']} ({u['why']})" for u in state["unknown"]))
+    if state.get("marked"):
+        parts.append("marked after a create or switch (a login is needed there): " + ", ".join(state["marked"]))
     if not parts:
         return node("workspace_logins", "Workspace logins", "ok",
                     "no login was ever set on this computer; set one before you approve anything important")

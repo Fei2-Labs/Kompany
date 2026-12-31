@@ -563,7 +563,8 @@ class KompanyEngine(
                 self.audit.record(
                     "workspaces.login_required_everywhere",
                     "A login was set on this computer: local approval without login is off in every workspace",
-                    detail={"seen_in": state["seen"], "could_not_check": [u["workspace"] for u in state["unknown"]]},
+                    detail={"seen_in": state["seen"], "marked": state.get("marked", []),
+                            "could_not_check": [u["workspace"] for u in state["unknown"]]},
                 )
         except Exception:  # noqa: BLE001 — the approval check itself looks again and fails closed
             import logging
