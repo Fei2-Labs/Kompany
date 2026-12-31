@@ -315,11 +315,19 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
         raise _refused(f"key {kid} is the compromised key; it is retired as the last step of `kompany vault "
                        "rotate-key --compromised --resume`, which first finishes the earlier steps and checks the "
                        "backups, the keychain and older programs. Nothing was changed")
+    from kompany.core.vault_admin import unfinished_import_text
+
+    refused = unfinished_import_text(data_dir)
+    if refused:
+        raise _refused(refused)
     check = check_backups(data_dir, also, entry["key"])
     _refuse_for(check, kid)
     confirmed = confirm_unneeded(check.to_confirm, ask, check.reasons)
     _ask_exact(ask, f"Retiring key {kid} deletes it for good; {UNSEEN_WARNING}.", kid, "the key id")
     with _folder_alone(data_dir) as held_folder:
+        refused = unfinished_import_text(data_dir)
+        if refused:
+            raise _refused(refused)
         conn = held_folder.conn
         ring = kr.load_keyring(data_dir)
         entry = kr.find(ring, fp)
@@ -350,9 +358,6 @@ def _refuse_for(check: BackupCheck, kid: str) -> None:
     if check.hard:
         problems.append("these files may still need it: " + "; ".join(check.hard)
                         + " (re-encrypt or delete them, or let the interrupted conversion finish)")
-    if check.unseen:
-        problems.append("these backup places could not be checked: " + "; ".join(check.unseen)
-                        + " (mount the disk or remove `--also`, then try again)")
     if check.other_folders:
         problems.append("these other data folders may use it: " + "; ".join(check.other_folders))
     if problems:

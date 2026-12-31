@@ -623,3 +623,27 @@ def test_an_unknown_keychain_answer_counts_as_not_known(monkeypatch):
     monkeypatch.setattr(keychain_probe.subprocess, "run", lambda *a, **k: Out())
     assert keychain_probe.read_keychain()["answer"] == "unknown"
     assert "-I" in keychain_probe.probe_command()
+
+
+def test_a_vault_status_with_an_unreadable_progress_file_reports_it_and_repair_moves_it_aside(data):
+    e = _open()
+    _close(e)
+    e._data_folder().release()
+    bad = data / ".vault-rotation.json"
+    bad.write_bytes(b"\xff\xfe{")
+    before = bad.read_bytes()
+    out = _cli("vault", "status", "--json")
+    assert out.returncode == 0 and "Traceback" not in out.stdout + out.stderr, out.stdout + out.stderr
+    result = json.loads(out.stdout)
+    assert result["unfinished"] == "unreadable"
+    assert any("progress file unreadable" in p for p in result["problems"]), result["problems"]
+    text = _cli("vault", "status")
+    assert text.returncode == 0 and "progress file unreadable" in text.stdout.lower().replace("\n", " ")
+    repaired = _cli("vault", "repair")
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    assert not bad.exists()
+    aside = list(data.glob(".vault-rotation.json.unreadable-*"))
+    assert aside and aside[0].read_bytes() == before
+    again = _open()
+    assert again.settings.vault_key == kr.read_key_file(data)
+    _close(again)
