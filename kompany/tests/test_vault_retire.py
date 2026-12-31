@@ -580,3 +580,46 @@ def test_the_shared_check_lists_every_kind_for_the_compromised_flow(data, backup
     check = vault_retire.check_backups(d.dir, [], d.k0)
     assert [h.split(" ")[0] for h in check.hard] == [str(d.dir / "backups" / "a.db")]
     assert check.to_confirm == [str(d.dir / "backups" / "b.db")] and check.other_folders == []
+
+
+def test_routine_retire_with_a_missing_also_folder_is_confirmed_in_writing(data, tmp_path):
+    """B1-C7: routine retirement asks the person (with the reason) for an unseen --also folder; it does not refuse it."""
+    d = data
+    missing = (tmp_path / "unmounted" / "copies").resolve()
+    with pytest.raises(VaultCommandRefused):
+        vault_retire.retire_key(d.dir, d.id0, [missing], Answers())
+    assert _status(d) == "previous"
+    ask = Answers(f"{missing} is not needed", d.id0)
+    texts = vault_retire.retire_key(d.dir, d.id0, [missing], ask)
+    assert _status(d) == "retired"
+    assert any(str(missing) in p and "The reason:" in p for p in ask.prompts), ask.prompts
+    assert _audit_rows(d)[-1]["confirmed_not_needed"] == [str(missing)]
+    assert "is retired" in " ".join(texts)
+
+
+def test_retire_and_repair_refuse_while_an_import_is_unfinished(data):
+    """S5-3: an unfinished import keeps the key ring unchanged; one start puts things back."""
+    d = data
+    from kompany.core import vault_admin
+    from kompany.state import import_state
+
+    import_state.begin(d.dir, "imp-1", [("one.txt", b"new")], target="existing")
+    ring_before = kr.keyring_path(d.dir).read_bytes()
+    progress = d.dir / ".vault-rotation.json"
+    progress_before = progress.read_bytes()
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    text = str(refused.value)
+    assert "start Kompany once" in text and "import into an empty folder" in text, text
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before and progress.read_bytes() == progress_before
+    with pytest.raises(VaultCommandRefused) as refused2:
+        vault_admin.repair(d.dir, confirm=lambda s: s)
+    text2 = str(refused2.value)
+    assert "start Kompany once" in text2 and "import into an empty folder" in text2, text2
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before and progress.read_bytes() == progress_before
+    out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],
+                         capture_output=True, text=True, timeout=120,
+                         env=dict(os.environ, KOMPANY_DATA_DIR=str(d.dir)))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not progress.exists() and not (d.dir / "one.txt").exists()
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before

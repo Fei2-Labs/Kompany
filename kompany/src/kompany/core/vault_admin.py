@@ -177,8 +177,17 @@ def status(data_dir: Path) -> dict:
     out["environment_key"] = kr.key_id(key_fingerprint(env)) if env and kr.is_valid_key(env) else (
         "not a key" if env else None)
     out["unknown_backups"] = used.get("unknown", 0)
-    progress = data_dir / ".vault-rotation.json"
-    out["unfinished"] = json.loads(progress.read_text()).get("flow") if progress.exists() else None
+    from kompany.state import import_state
+
+    progress = import_state.read_progress(data_dir)
+    if progress is None:
+        out["unfinished"] = None
+    elif progress.get("flow") == "unreadable":
+        out["unfinished"] = "unreadable"
+        out["problems"].append("progress file unreadable: the progress file .vault-rotation.json cannot be read; "
+                               "run `kompany vault repair` (it keeps the file aside and connects the keys again)")
+    else:
+        out["unfinished"] = progress.get("flow")
     out["restore_mark"] = read_mark(data_dir) is not None
     try:
         from kompany.core.keychain_cleanup import keychain_info
@@ -203,9 +212,23 @@ def _given_key(from_stdin: bool, from_file: str | None) -> str | None:
     return None
 
 
+def unfinished_import_text(data_dir: Path) -> str | None:
+    """Refusal text while an import (or a restore) is unfinished; ``None`` when the ring may be changed."""
+    from kompany.core.restore_cli import read_mark
+    from kompany.state import import_state
+
+    progress = import_state.read_progress(Path(data_dir))
+    flow = progress.get("flow") if isinstance(progress, dict) else None
+    if flow == "import" or read_mark(Path(data_dir)) is not None:
+        return ("an import or a restore in this folder has not finished: start Kompany once (it finishes or puts the "
+                "files back); if it is an import into an empty folder, run `kompany import` again. Nothing was changed")
+    return None
+
+
 def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = None, confirm=None) -> dict:
     """Connect key ring, key file and database again (design section 6, ``kompany vault repair``)."""
     from kompany.core.engine_parts.ops import _HeldConnection
+    from kompany.state import import_state
     from kompany.state.audit import AuditLog
     from kompany.state.backup import BackupManager
 
@@ -213,6 +236,9 @@ def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = 
     given = _given_key(from_stdin, from_file)
     if given is not None and not kr.is_valid_key(given):
         raise VaultCommandRefused("the key that was given is not a valid vault key; nothing was changed")
+    refused = unfinished_import_text(data_dir)
+    if refused:
+        raise VaultCommandRefused(refused)
     try:
         old_ring = kr.load_keyring(data_dir)
         ring_state = "sound" if old_ring is not None else "missing"
@@ -227,6 +253,9 @@ def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = 
             raise VaultCommandRefused("the key ring cannot be read, so which keys were retired is not known any "
                                       "more. Run the repair at a terminal and confirm; nothing was changed")
     with folder_alone(data_dir) as held:
+        refused = unfinished_import_text(data_dir)
+        if refused:
+            raise VaultCommandRefused(refused)
         conn = held.conn
         rows = _rows(conn)
         fp = kr.db_fingerprint(conn)
@@ -278,11 +307,22 @@ def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = 
         kr.save_keyring(data_dir, ring)
         kr.set_key_file(data_dir, key)
         kr.write_db_fingerprint(conn, key)
+        moved_progress = None
+        progress_path = data_dir / ".vault-rotation.json"
+        progress = import_state.read_progress(data_dir)
+        if isinstance(progress, dict) and progress.get("flow") == "unreadable":
+            aside = data_dir / (".vault-rotation.json.unreadable-"
+                                + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f"))
+            os.replace(progress_path, aside)
+            kr._fsync_folder(data_dir)
+            moved_progress = aside.name
         AuditLog(_HeldConnection(conn)).record(
             "credential_vault.repaired", "The key ring was connected to the data again",
-            detail={"current": kr.key_id(key_fingerprint(key)), "source": source, "ring_was": ring_state})
+            detail={"current": kr.key_id(key_fingerprint(key)), "source": source, "ring_was": ring_state,
+                    "progress_file_aside": moved_progress})
     return {"current": kr.key_id(key_fingerprint(key)), "source": source, "ring_was": ring_state,
-            "previous": [kr.key_id(e["fingerprint"]) for e in ring["keys"] if e["status"] == "previous"]}
+            "previous": [kr.key_id(e["fingerprint"]) for e in ring["keys"] if e["status"] == "previous"],
+            "progress_file_aside": moved_progress}
 
 
 def _opens_one(key: str, token) -> bool:

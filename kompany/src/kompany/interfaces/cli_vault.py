@@ -64,6 +64,9 @@ def vault_status(
         console.print(f"[yellow]Unfinished: {result['unfinished']}[/yellow]")
         if result["unfinished"] == "compromised":
             console.print("[yellow]Continue with: kompany vault rotate-key --compromised --resume[/yellow]")
+        elif result["unfinished"] == "unreadable":
+            console.print("[yellow]Progress file unreadable: run `kompany vault repair` (it keeps the file aside and "
+                          "connects the keys again)[/yellow]")
 
 
 @vault_app.command("repair")
