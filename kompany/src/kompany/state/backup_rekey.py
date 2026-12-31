@@ -344,7 +344,14 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
             seen.add((st.st_dev, st.st_ino))
             if (st.st_dev, st.st_ino) in own:
                 continue   # this folder's own live database
-            why = live_reason(path, live)
+            if WORK_MARK in path.name:   # a work file of a cut-off conversion: never a live database
+                item = _describe(path, ring, data_dir / RESTORE_DIRNAME)
+                if item is not None:
+                    item.problem = "leftover"
+                    item.leftover_of = path.with_name(path.name.split(WORK_MARK, 1)[0])
+                    out.append(item)
+                continue
+            why = live_reason(path, live, data_dir=root)
             if why is not None:   # never opened, converted or deleted; listed apart for a person
                 if why.startswith("doubt: "):
                     out.append(BackupFile(path, None, None, problem="maybe-live", why=why[len("doubt: "):]))
@@ -354,9 +361,6 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
                 continue
             item = _describe(path, ring, data_dir / RESTORE_DIRNAME)
             if item is not None:
-                if WORK_MARK in path.name:
-                    item.problem = "leftover"
-                    item.leftover_of = path.with_name(path.name.split(WORK_MARK, 1)[0])
                 out.append(item)
     return out
 
@@ -433,12 +437,52 @@ DATA_FOLDER_FILES = (".kompany.lock", kr.KEY_FILENAME, kr.KEYRING_FILENAME, ".va
                      "config.yaml", ".kompany-restore-pending.json")
 
 
+def _inside_backups(path: Path, data_dir: Path | None = None) -> bool:
+    """True when ``path`` lies under the ``backups/`` folder of its scanned data folder.
+
+    Never judged by any directory named ``backups`` in the absolute path: a live data
+    folder may itself live under one (e.g. ``/mnt/backups/company/kompany.db``).
+    """
+    path = Path(os.path.abspath(path))
+    if data_dir is not None:
+        root = Path(os.path.abspath(data_dir))
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            return False
+        return len(rel.parts) > 1 and rel.parts[0] == "backups"
+    for ancestor in (path.parent, *path.parent.parents):
+        if any((ancestor / name).exists() for name in DATA_FOLDER_FILES):
+            try:
+                rel = path.relative_to(ancestor)
+            except ValueError:
+                return False
+            return len(rel.parts) > 1 and rel.parts[0] == "backups"
+    if path.name == "kompany.db":
+        return False   # without a known data folder, a file named kompany.db is judged live
+    return any(part.name == "backups" for part in path.parents)
+
+
+def _other_folder(folder: Path) -> Path:
+    """A registered folder's own data folder from its ``config.yaml``, ignoring this process's override."""
+    config = Path(folder) / "config.yaml"
+    try:
+        import yaml
+
+        data = yaml.safe_load(config.read_text()) if config.is_file() else None
+    except Exception:  # noqa: BLE001 - an unreadable config: the folder itself
+        data = None
+    if isinstance(data, dict) and data.get("data_dir"):
+        return Path(str(data["data_dir"])).expanduser()
+    return Path(folder)
+
+
 def _registered_live_identities() -> set[tuple[int, int]]:
     """Device and inode of the database files of every registered workspace (its own folder and the
-    folder it really uses)."""
+    folder its own config.yaml names, never this process's ``KOMPANY_DATA_DIR`` override)."""
     out: set[tuple[int, int]] = set()
     try:
-        from kompany.config.workspaces import effective_data_dir, load_registry
+        from kompany.config.workspaces import load_registry
 
         entries = list(load_registry()["workspaces"].values())
     except Exception:  # noqa: BLE001 - no list: the other rules still hold
@@ -451,7 +495,7 @@ def _registered_live_identities() -> set[tuple[int, int]]:
             continue
         folders.append(folder)
         try:
-            folders.append(effective_data_dir(folder))
+            folders.append(_other_folder(folder))
         except Exception:  # noqa: BLE001 - its own folder is still known
             pass
     for folder in folders:
@@ -487,17 +531,19 @@ def _locked_by_someone(path: Path) -> bool | None:
         os.close(fd)
 
 
-def live_reason(path: Path, live: set[tuple[int, int]] | None = None) -> str | None:
+def live_reason(path: Path, live: set[tuple[int, int]] | None = None, *,
+                data_dir: Path | None = None) -> str | None:
     """Why ``path`` is (or may be) a live database; ``None`` when it is a backup.
 
     Sure: a registered workspace's database (by device and inode), or a file next to data folder files.
-    ``"doubt: …"``: named like a live database outside ``backups/``, a ``-shm`` beside it, or a lock held.
+    ``"doubt: …"``: named like a live database outside the scanned folder's ``backups/``, a ``-shm``
+    beside a file that is not a known backup or leftover, or a lock held.
     """
     path = Path(path)
     for suffix in ("-wal", "-shm", "-journal"):
         if path.name.endswith(suffix):   # a log file: judged by its database
             base = path.with_name(path.name[:-len(suffix)])
-            return live_reason(base, live) if base.exists() else (
+            return live_reason(base, live, data_dir=data_dir) if base.exists() else (
                 "doubt: a log file without its database" if base.name == "kompany.db" else None)
     if live is None:
         live = _registered_live_identities()
@@ -509,17 +555,19 @@ def live_reason(path: Path, live: set[tuple[int, int]] | None = None) -> str | N
         return "the database of a registered workspace"
     if _in_copy_folder(path):
         return None
+    in_backups = _inside_backups(path, data_dir)
     beside = [n for n in DATA_FOLDER_FILES if (path.parent / n).exists()]
     if beside and path.name == "kompany.db":
         return f"it lies next to the files of a data folder ({', '.join(beside)})"
-    if Path(str(path) + "-shm").exists():
+    known_copy = in_backups or WORK_MARK in path.name or sidecar_of(path) is not None
+    if not known_copy and Path(str(path) + "-shm").exists():
         return "doubt: a -shm file beside it: a program may have it open"
     for p in (path, Path(str(path) + "-wal")):
         if p.exists():
             held = _locked_by_someone(p)
             if held:
                 return f"doubt: a program holds a lock on {p.name}"
-    if path.name == "kompany.db" and "backups" not in path.parts:
+    if path.name == "kompany.db" and not in_backups:
         return "doubt: it is named like a live database and is not in a backups folder"
     return None
 

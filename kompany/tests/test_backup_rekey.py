@@ -667,3 +667,74 @@ def test_copies_of_a_killed_login_scan_are_removed_and_never_listed_as_backups(f
         os.close(fd)
     assert not any(".login-scan" in str(b.path) for b in br.find_backups(data))
     assert not running.parent.exists()
+
+
+# -- review findings: backups path in a live folder's own path, -shm of a backup, --also redirects -----------
+
+def test_a_live_folder_under_a_directory_called_backups_is_still_maybe_live(folder, tmp_path):
+    data, k0, k1 = folder
+    live = _make_db(tmp_path / "mnt" / "backups" / "company" / "kompany.db", k0)
+    before = _all_files(tmp_path / "mnt")
+    found = {b.path: b for b in br.find_backups(data, also=[live.parent])}
+    assert found[live].problem == "maybe-live" and found[live].kind == "backup"
+    assert "not in a backups folder" in found[live].why
+    for call in (lambda: br.reencrypt_backup(live, k0, k1, lambda d: None),
+                 lambda: br.delete_backup(live),
+                 lambda: br.converted_copy(live, k0, k1, data / ".kompany-restore")):
+        with pytest.raises(br.BackupRekeyRefused):
+            call()
+    assert _all_files(tmp_path / "mnt") == before
+
+
+def test_a_backup_under_a_data_folder_whose_own_path_says_backups_is_a_backup(folder, tmp_path):
+    data, k0, k1 = folder
+    root = tmp_path / "mnt" / "backups" / "company"
+    root.mkdir(parents=True, mode=0o700)
+    kr.save_keyring(root, kr.load_keyring(data))
+    db = _backup(root, "a", k0)
+    found = {b.path: b for b in br.find_backups(root)}
+    assert found[db].opened_by == kr.key_id(key_fingerprint(k0)) and found[db].problem is None
+    br.reencrypt_backup(db, k0, k1, lambda d: None)
+    assert _values(db, k1) == SECRETS
+
+
+def test_a_shm_beside_a_backup_is_its_own_log_and_delete_removes_it_with_wal(folder):
+    data, k0, _ = folder
+    db = _backup(data, "a", k0)
+    Path(str(db) + "-wal").write_bytes(b"x" * 64)
+    Path(str(db) + "-shm").write_bytes(b"y" * 64)
+    found = {b.path: b for b in br.find_backups(data)}[db]
+    assert found.problem is None and found.opened_by == kr.key_id(key_fingerprint(k0))
+    br.delete_backup(db)
+    assert sorted(p.name for p in (data / "backups").iterdir()) == []
+
+
+def test_a_leftover_with_shm_is_classified_as_leftover_and_its_key_is_tried(folder):
+    data, k0, _ = folder
+    db = _backup(data, "a", k0)
+    leftover = db.with_name("a.db.rekey-work-42-abcd")
+    leftover.write_bytes(db.read_bytes())
+    Path(str(leftover) + "-shm").write_bytes(b"z" * 64)
+    Path(str(leftover) + "-wal").write_bytes(b"w" * 64)
+    found = {b.path: b for b in br.find_backups(data)}
+    item = found[leftover]
+    assert item.kind == "leftover" and item.problem == "leftover"
+    assert item.opened_by == kr.key_id(key_fingerprint(k0)) and item.state != "unknown"
+    assert item.leftover_of == db
+
+
+def test_a_registered_workspace_is_followed_through_its_own_config_even_with_the_env_override(folder, tmp_path,
+                                                                                                 monkeypatch):
+    from kompany.config.workspaces import register
+
+    data, k0, _ = folder
+    registered = tmp_path / "registered"
+    registered.mkdir()
+    redirected = tmp_path / "redirected"
+    redirected.mkdir()
+    db = _make_db(redirected / "kompany.db", k0)
+    (registered / "config.yaml").write_text(f"data_dir: {redirected}\n")
+    register("b", registered)
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(data))
+    found = {b.path: b for b in br.find_backups(data, also=[redirected])}
+    assert found[db].kind == "other-data-folder"
