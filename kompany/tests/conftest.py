@@ -10,6 +10,9 @@ Every test gets a throwaway data dir unless it explicitly overrides.
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 
@@ -61,6 +64,32 @@ def _isolated_kompany_data_dir(tmp_path, monkeypatch):
         "KOMPANY_CORS_ORIGINS",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _wait_for_boot_doctor_thread():
+    """Let the engine's boot doctor thread finish before the next test.
+
+    ``KompanyEngine.start()`` runs the boot doctor on a daemon thread named
+    ``kompany-doctor``, and ``stop()`` does not join it.  A following CLI test
+    inside the same pytest process can then see it via
+    ``threading.active_count()`` and refuse restore/vault commands with
+    "other threads run in this program".  Wait a bounded time for that
+    thread only; the guard itself stays unchanged.
+    """
+    yield
+    deadline = time.monotonic() + 15.0
+    while True:
+        alive = [
+            t for t in threading.enumerate()
+            if t is not threading.main_thread() and t.is_alive() and t.name == "kompany-doctor"
+        ]
+        if not alive:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        alive[0].join(min(remaining, 0.5))
 
 
 @pytest.fixture(autouse=True)
