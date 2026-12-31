@@ -55,6 +55,26 @@ class CredentialVaultError(RuntimeError):
     pass
 
 
+class CredentialDoesNotOpen(CredentialVaultError):
+    """A stored credential the current vault key does not open; only the feature that needs it fails."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(f"the stored credential {name} does not open with the current vault key; set it again with "
+                         f"`kompany credential-set {name}`")
+
+
+def closed_token() -> str:
+    """Stands in for a stored login token that does not open.
+
+    Random and never shown, so every route still asks for a token and none
+    fits: a login that cannot be read must not turn into "no login needed".
+    """
+    import secrets
+
+    return secrets.token_urlsafe(32)
+
+
 KEY_CHANGED_ELSEWHERE_TEXT = (
     "the vault key was changed by another program or engine object after this one started; "
     "restart this program (or open the engine again) so it reads the new key"
@@ -141,7 +161,7 @@ class CredentialVaultStore:
         try:
             return self._fernet().decrypt(row["ciphertext"].encode("utf-8")).decode("utf-8")
         except InvalidToken as exc:
-            raise CredentialVaultError("credential vault key cannot decrypt stored value") from exc
+            raise CredentialDoesNotOpen(name) from exc
 
     def delete(self, name: str) -> dict[str, Any]:
         self._validate_name(name)

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import types
 import time
 from pathlib import Path
 
@@ -123,13 +124,22 @@ def _half_way_writer(engine, release_second: threading.Event, first_done: thread
         engine.db.execute("INSERT INTO example_pair (part) VALUES ('second')")
 
 
-def test_a_restore_waits_for_a_write_half_way_and_never_splits_it(engine):
+def test_a_restore_waits_for_a_write_half_way_and_never_splits_it(engine, monkeypatch):
+    from kompany.core import data_folder
+
     backup = engine.create_backup(label="before-the-pair")
-    first_done, release_second = threading.Event(), threading.Event()
+    first_done, release_second, waiting = threading.Event(), threading.Event(), threading.Event()
+    real_time = data_folder.time
+
+    def sleep(seconds):  # the restore's wait for writes half way
+        waiting.set()
+        real_time.sleep(seconds)
+
+    monkeypatch.setattr(data_folder, "time", types.SimpleNamespace(monotonic=real_time.monotonic, sleep=sleep))
     t_write, written = _thread(lambda: _half_way_writer(engine, release_second, first_done))
     assert first_done.wait(30)
-    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
-    time.sleep(1.0)
+    t_restore, restored = _thread(lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI)))
+    assert waiting.wait(30)  # the restore is waiting for the writer
     release_second.set()  # the writer finishes while the restore waits for it
     t_write.join(60)
     t_restore.join(90)
@@ -150,7 +160,7 @@ def test_a_write_that_does_not_finish_in_time_makes_the_restore_refuse_and_stays
     first_done, release_second = threading.Event(), threading.Event()
     t_write, written = _thread(lambda: _half_way_writer(engine, release_second, first_done))
     assert first_done.wait(30)
-    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    t_restore, restored = _thread(lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI)))
     t_restore.join(60)
     release_second.set()
     t_write.join(60)
@@ -188,7 +198,7 @@ def test_a_restore_is_refused_while_a_program_without_the_lock_file_has_the_data
     try:
         assert child.stdout.readline().strip() == "open"
         with pytest.raises(Exception) as refused:
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
         assert type(refused.value).__name__ == "FolderInUse"
         assert f"process {child.pid}" in str(refused.value)  # named
     finally:
@@ -200,6 +210,7 @@ RAW_WRITER = textwrap.dedent('''
     import sqlite3, sys
     print("started", flush=True)
     sys.stdin.readline()
+    print("trying", flush=True)
     try:
         c = sqlite3.connect(sys.argv[1], timeout=float(sys.argv[2]))
         c.execute("INSERT INTO company_config (key, value, updated_at) "
@@ -221,14 +232,19 @@ def test_a_program_without_the_lock_file_writing_during_a_restore_never_loses_a_
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert child.stdout.readline().strip() == "started"
     entered, release = _pause_swap(engine, monkeypatch)
-    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    t_restore, restored = _thread(lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI)))
     assert entered.wait(60)
     child.stdin.write("go\n")
     child.stdin.flush()
-    time.sleep(min(wait, 1.5) + 0.5)
+    assert child.stdout.readline().strip() == "trying"
+    if wait < 1:
+        first = child.stdout.readline()  # the program gave up while the restore held the database
+        assert first.startswith("error:"), first
     release.set()
     t_restore.join(90)
     out, err = child.communicate(timeout=120)
+    if wait < 1:
+        out = "error: gave up"
     assert restored and restored[0][0] == "ok", restored
     landed = _read("SELECT value FROM company_config WHERE key = 'example_outside_write'")
     if out.strip() == "committed":
@@ -246,7 +262,7 @@ def test_with_no_list_of_processes_the_restore_goes_on_and_says_so(engine, monke
                         lambda paths: exclusive_check.ProcessReport(error="no way to list processes here"))
     _marker(engine, "in-the-backup")
     backup = engine.create_backup(label="example")
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert result["other_programs"]["checked"] == "unknown"
     assert "could not be checked" in result["other_programs"]["note"]
 
@@ -264,7 +280,7 @@ def test_with_no_list_of_processes_an_open_program_still_stops_the_restore(engin
         assert child.stdout.readline().strip() == "open"
         conn_rows_before = _read("SELECT count(*) FROM company_config")
         with pytest.raises(exclusive_check.FolderInUse, match="database is locked"):
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
         assert _read("SELECT count(*) FROM company_config") == conn_rows_before
     finally:
         child.communicate("done\n", timeout=60)
@@ -288,7 +304,7 @@ def test_a_program_that_holds_only_the_lock_file_is_named_in_the_refusal(engine)
         from kompany.state.exclusive_check import FolderInUse
 
         with pytest.raises(FolderInUse) as refused:
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
         assert f"process {child.pid}" in str(refused.value)
     finally:
         child.communicate("done\n", timeout=60)
@@ -302,7 +318,7 @@ CHILD_RESTORE = textwrap.dedent('''
     from kompany.core.engine import KompanyEngine
     e = KompanyEngine()
     try:
-        e.restore_backup(sys.argv[1], actor=Actor("cli"))
+        e._restore_for_dashboard(sys.argv[1], actor=Actor("cli"))
         print(json.dumps({"ok": True}))
     except Exception as exc:
         print(json.dumps({"ok": False, "error": type(exc).__name__}))
@@ -379,7 +395,7 @@ def test_a_failure_after_the_swap_is_reported_as_restored_with_the_failed_step(e
 
     # The step right after the committed copy (checkpoint and checks).
     monkeypatch.setattr("kompany.core.restore_cli._after_the_copy", broken)
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert result["restored"] is True
     assert result["after_restore_error"].startswith("restored; restart Kompany; this step after the restore failed")
     assert "example failure after the swap" in result["after_restore_error"]
@@ -395,7 +411,7 @@ def test_a_swap_that_did_not_happen_does_not_make_other_engine_objects_outdated(
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", failing)
     with pytest.raises(Exception):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     # No restore happened: the other engine object may still change protected settings.
     other.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     assert other.credentials.get("telegram_chat_id") == "1"
@@ -428,7 +444,7 @@ def test_backup_restored_is_not_announced_when_the_swap_does_not_happen(engine, 
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", failing)
     with pytest.raises(Exception):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert "audit.backup.restored" not in seen
 
 
@@ -444,7 +460,7 @@ def test_backup_restored_is_announced_once_after_the_swap(engine, monkeypatch):
         order.append("swapped:" + str(seen.count("audit.backup.restored")))
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert order == ["swapped:0"] and seen.count("audit.backup.restored") == 1
 
 
@@ -458,7 +474,7 @@ def test_a_restore_puts_no_setting_from_the_restored_vault_into_the_running_engi
     engine.credentials.delete("custom_api_key")
     engine.settings.web_dashboard_token = ""
     engine.settings.custom_api_key = ""
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert engine.settings.web_dashboard_token == ""
     assert engine.settings.custom_api_key == ""
     assert "provider keys" in result["note"] and "after the restart" in result["note"]
@@ -483,7 +499,7 @@ def test_without_a_usable_lock_file_the_log_doctor_and_restore_answer_say_so(tmp
     assert sum("Data folder lock not available" in r.getMessage() for r in caplog.records) == 1
     assert check_folder_lock(e)["status"] == "warn"
     backup = e.create_backup(label="example")
-    result = e.restore_backup(backup["id"], actor=Actor(CLI))
+    result = e._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert "stop them yourself" in result["folder_lock"]
     e.db.close()
 
@@ -498,7 +514,7 @@ def test_a_locked_database_is_a_plain_refusal_not_a_crash(engine):
     holder = _outside_writer_holding_the_lock()
     try:
         with pytest.raises(FolderInUse, match="database is locked"):
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     finally:
         holder.communicate("done\n", timeout=60)
 
@@ -531,7 +547,7 @@ def test_the_restore_copy_is_0600_from_the_start(engine, monkeypatch):
         return real(copy_conn, live)
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert modes == [0o600]
 
 

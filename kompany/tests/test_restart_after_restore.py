@@ -27,7 +27,7 @@ def restored(tmp_path, monkeypatch):
     e = KompanyEngine()
     e.initialize_company("Example Co", 50.0)
     backup = e.create_backup(label="example")
-    e.restore_backup(backup["id"], actor=Actor(CLI))
+    e._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     yield e
     e.db.close()
 

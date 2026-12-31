@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -42,7 +43,12 @@ from kompany.state.extensions import ExtensionStore
 from kompany.state.audit import AuditLog
 from kompany.state.checkpoints import CheckpointStore
 from kompany.state.conversation import ConversationStore
-from kompany.state.credentials import ALLOWED_CREDENTIALS, CredentialVaultStore
+from kompany.state.credentials import (
+    ALLOWED_CREDENTIALS,
+    CredentialDoesNotOpen,
+    CredentialVaultStore,
+    closed_token,
+)
 from kompany.state.database import Database
 from kompany.state.documents import ProjectDocumentStore
 from kompany.state.journal import Journal
@@ -150,6 +156,10 @@ from kompany.core.engine_parts import (
 )
 
 log = logging.getLogger(__name__)
+
+
+class EngineStopIncomplete(RuntimeError):
+    """One or more background workers did not stop (each one was tried)."""
 
 
 class KompanyEngine(
@@ -559,7 +569,8 @@ class KompanyEngine(
                 self.audit.record(
                     "workspaces.login_required_everywhere",
                     "A login was set on this computer: local approval without login is off in every workspace",
-                    detail={"seen_in": state["seen"], "could_not_check": [u["workspace"] for u in state["unknown"]]},
+                    detail={"seen_in": state["seen"], "marked": state.get("marked", []),
+                            "could_not_check": [u["workspace"] for u in state["unknown"]]},
                 )
         except Exception:  # noqa: BLE001 — the approval check itself looks again and fails closed
             import logging
@@ -619,7 +630,15 @@ class KompanyEngine(
                     continue
                 if getattr(self.settings, name, ""):
                     continue
-                value = self.credentials.get(name)
+                try:
+                    value = self.credentials.get(name)
+                except CredentialDoesNotOpen as exc:
+                    # Kompany starts all the same (CISO 6.3 point 7); the feature that needs it says why.
+                    log.warning("%s", exc)
+                    self.settings._unopened_credentials = (*getattr(self.settings, "_unopened_credentials", ()), name)
+                    if name != "web_dashboard_token":
+                        continue
+                    value = closed_token()
                 if not value:
                     continue
                 try:
@@ -732,9 +751,61 @@ class KompanyEngine(
         except Exception:  # noqa: BLE001
             log.exception("update verification failed")
 
-    async def stop(self) -> None:
-        """Stop engine background workers."""
-        await self.watchdog.stop()
-        await self.ticker.stop()
-        if self.telegram_worker is not None:
-            await self.telegram_worker.stop()
+    def _workers(self) -> list[tuple[str, Any]]:
+        return [(name, worker) for name, worker in (("watchdog", self.watchdog), ("ticker", self.ticker),
+                                                    ("telegram worker", self.telegram_worker))
+                if worker is not None]
+
+    def start_stopped_workers(self) -> list[str]:
+        """Start again only the workers the last :meth:`stop` really stopped, in this same process.
+
+        No start-up reconciliation (that is for a fresh process: here a task may
+        still run) and no boot doctor; a worker that did not stop is not started
+        a second time. Returns the names started.
+        """
+        stopped = set(getattr(self, "_stopped_workers", []))
+        started = []
+        for name, worker in self._workers():
+            if name in stopped:
+                worker.start()
+                started.append(name)
+        self._stopped_workers = []
+        if hasattr(self.ticker, "resume"):
+            self.ticker.resume()  # a ticker that was only held back ticks again
+        return started
+
+    async def stop(self, limit: float | None = None) -> None:
+        """Stop engine background workers.
+
+        Every worker is asked to stop, also when an earlier one fails; the
+        failures are logged and raised together as :class:`EngineStopIncomplete`.
+
+        With ``limit`` (seconds; the dashboard restore) nothing is stopped while
+        the ticker still runs a task after that time: the ticker goes on as
+        before and the refusal names it. A worker whose stop takes longer than
+        the limit is started again once when it has stopped after all.
+        """
+        failures: list[str] = []
+        self._stopped_workers = []
+        loop = asyncio.get_running_loop()
+        deadline = None if limit is None else loop.time() + limit
+        if deadline is not None and hasattr(self.ticker, "drain") and not await self.ticker.drain(limit):
+            raise EngineStopIncomplete("an agent task that the ticker runs did not finish in time")
+        for name, worker in self._workers():
+            try:
+                if deadline is None:
+                    await worker.stop()
+                else:
+                    stopping = asyncio.ensure_future(worker.stop())
+                    done, _ = await asyncio.wait({stopping}, timeout=max(0.1, deadline - loop.time()))
+                    if not done:
+                        stopping.add_done_callback(lambda _t, w=worker: w.start())
+                        raise TimeoutError("it did not stop in time")
+                    stopping.result()
+            except Exception as exc:  # noqa: BLE001 -- the others are still stopped, then it is raised
+                log.warning("The %s did not stop: %s", name, type(exc).__name__)
+                failures.append(f"{name} ({type(exc).__name__}: {exc})")
+            else:
+                self._stopped_workers.append(name)
+        if failures:
+            raise EngineStopIncomplete("these background workers did not stop: " + ", ".join(failures))

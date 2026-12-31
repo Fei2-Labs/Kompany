@@ -321,6 +321,20 @@ def test_the_refusal_names_the_workspace_that_carries_the_mark(registry, monkeyp
     assert "this workspace was created" not in text
 
 
+@pytest.mark.parametrize("by", ["mark", "note"])
+def test_the_refusal_names_the_active_workspace_in_its_own_folder(registry, monkeypatch, by):  # noqa: F811
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    a = registry / "a"
+    a.mkdir()
+    workspaces.register("a", str(a))
+    workspaces.set_active("a")
+    if by == "note":
+        (a / workspaces.NEEDS_LOGIN_FILENAME).unlink()
+    text = workspaces.local_approval_blocker(a, "STEPS")
+    assert f"workspace a ({a}) was created or switched to" in text
+    assert "this workspace was created" not in text
+
+
 def test_without_an_own_folder_yet_the_reason_names_that_folder(registry, monkeypatch):  # noqa: F811
     a, b = registry / "a", registry / "not-yet"
     _empty_config_db(a, wal=True)

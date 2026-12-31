@@ -4,8 +4,8 @@ A test connection in the process that holds the lock cannot tell (it shares
 the process's locks), so the restore starts a small child: busy timeout 0,
 ``BEGIN IMMEDIATE`` and a read; both must be refused with "database is
 locked". The child is this program itself (``kompany lock-probe`` in the
-desktop build, ``python -m kompany.state.lock_probe`` otherwise), never a
-``python`` taken from the path.
+desktop build, ``python -I <this file>`` otherwise, which imports nothing
+but the standard library), never a ``python`` taken from the path.
 
 :func:`lock_still_held` returns ``True`` only when the child clearly says
 both were blocked; a child that does not start, takes longer than
@@ -53,7 +53,9 @@ def probe_command(db_path: Path) -> list[str]:
     """The command that runs :func:`probe` in a child of this very program."""
     if getattr(sys, "frozen", False):  # the packaged desktop sidecar has no python
         return [sys.executable, "lock-probe", str(db_path)]
-    return [sys.executable, "-m", "kompany.state.lock_probe", str(db_path)]
+    # This file needs only the standard library: run it by path, isolated (-I), so the
+    # child does not import the kompany package (seconds on a loaded machine).
+    return [sys.executable, "-I", str(Path(__file__).resolve()), str(db_path)]
 
 
 def lock_still_held(db_path: Path) -> tuple[bool, str]:

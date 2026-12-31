@@ -45,40 +45,17 @@ def test_list_backups_newest_first(tmp_path):
     assert {b["id"] for b in listed} == {first["id"], second["id"]}
 
 
-def test_restore_backup_unknown_raises(tmp_path):
+def test_preparing_an_unknown_backup_raises(tmp_path):
     _seed_db(tmp_path)
     mgr = BackupManager(tmp_path)
 
     with pytest.raises(FileNotFoundError):
-        mgr.restore_backup("does-not-exist")
+        mgr.prepare_restore("does-not-exist")
 
 
-def test_restore_backup_overwrites_live_db(tmp_path):
-    """Snapshot at state A, mutate to B, restore A -> live db reflects A."""
-    db = Database(tmp_path)
-    db.execute("INSERT INTO ledger (amount, balance_after, description, category) VALUES (?, ?, ?, ?)",
-               (10.0, 10.0, "A", "operational"))
-    db.commit()
-    db.close()
-
-    mgr = BackupManager(tmp_path)
-    snap = mgr.create_backup(label="A")
-
-    db = Database(tmp_path)
-    db.execute("INSERT INTO ledger (amount, balance_after, description, category) VALUES (?, ?, ?, ?)",
-               (5.0, 15.0, "B", "operational"))
-    db.commit()
-    rows_before = db.execute("SELECT description FROM ledger ORDER BY id").fetchall()
-    db.close()
-
-    assert {r["description"] for r in rows_before} == {"A", "B"}
-
-    mgr.restore_backup(snap["id"])
-
-    db = Database(tmp_path)
-    rows_after = db.execute("SELECT description FROM ledger ORDER BY id").fetchall()
-    db.close()
-    assert {r["description"] for r in rows_after} == {"A"}
+def test_the_backup_manager_has_no_file_replacing_restore():
+    # Restores go through core/restore_cli.py, which writes into the live database file under its lock.
+    assert not hasattr(BackupManager, "restore_backup")
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +72,11 @@ def test_backup_records_sha256_and_restore_reports_verified(tmp_path):
     mgr = BackupManager(tmp_path)
     meta = mgr.create_backup(label="hashed")
     assert len(meta["sha256"]) == 64
-    out = mgr.restore_backup(meta["id"])
-    assert out["verified"] == {"sha256": True, "integrity_check": True}
+    prepared = mgr.prepare_restore(meta["id"])
+    try:
+        assert prepared.verified == {"sha256": True, "integrity_check": True}
+    finally:
+        prepared.discard()
 
 
 def test_restore_refuses_modified_snapshot(tmp_path):
@@ -108,7 +88,7 @@ def test_restore_refuses_modified_snapshot(tmp_path):
         fh.seek(200)
         fh.write(b"\xff\xff\xff\xff")
     with pytest.raises(BackupIntegrityError, match="digest mismatch"):
-        mgr.restore_backup(meta["id"])
+        mgr.prepare_restore(meta["id"])
     assert (tmp_path / "kompany.db").read_bytes() == live_before  # live db untouched
 
 
@@ -122,7 +102,7 @@ def test_restore_refuses_corrupt_legacy_snapshot_without_digest(tmp_path):
     import json as _json
     m = _json.loads(sidecar.read_text()); m.pop("sha256"); sidecar.write_text(_json.dumps(m))
     with pytest.raises(BackupIntegrityError, match="not a valid SQLite"):
-        mgr.restore_backup(meta["id"])
+        mgr.prepare_restore(meta["id"])
 
 
 def test_legacy_snapshot_without_digest_restores_when_sound(tmp_path):
@@ -132,8 +112,11 @@ def test_legacy_snapshot_without_digest_restores_when_sound(tmp_path):
     sidecar = tmp_path / "backups" / f"{meta['id']}.json"
     import json as _json
     m = _json.loads(sidecar.read_text()); m.pop("sha256"); sidecar.write_text(_json.dumps(m))
-    out = mgr.restore_backup(meta["id"])
-    assert out["verified"] == {"sha256": None, "integrity_check": True}
+    prepared = mgr.prepare_restore(meta["id"])
+    try:
+        assert prepared.verified == {"sha256": None, "integrity_check": True}
+    finally:
+        prepared.discard()
 
 
 def test_verify_backup_direct(tmp_path):

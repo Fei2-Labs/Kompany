@@ -1514,7 +1514,7 @@ def test_engine_restore_backup_reverts_state_and_audits(engine):
     )
     assert engine.ledger.get_balance() == 75.0
 
-    result = engine.restore_backup(snap["id"], actor=Actor("cli"))
+    result = engine._restore_for_dashboard(snap["id"], actor=Actor("cli"))
 
     assert result["id"] == snap["id"]
     assert result["auto_pre_restore_id"]
@@ -1532,7 +1532,7 @@ def test_engine_restore_backup_unknown_raises(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=10.0)
 
     with pytest.raises(FileNotFoundError):
-        engine.restore_backup("nope", actor=Actor("cli"))
+        engine._restore_for_dashboard("nope", actor=Actor("cli"))
 
 
 def test_approval_required_creates_pending_request(engine):

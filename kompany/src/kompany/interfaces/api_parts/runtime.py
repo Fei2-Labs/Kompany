@@ -6,6 +6,8 @@ verbatim moves onto a domain ``APIRouter``; route paths are unchanged.
 
 from __future__ import annotations
 
+import logging
+
 import asyncio  # noqa: F401
 import hmac  # noqa: F401
 import json  # noqa: F401
@@ -270,9 +272,10 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
     """
     import asyncio
 
-    from kompany.core import maintenance
+    from kompany.core import maintenance, restore_cli
     from kompany.core.approval_identity import PROTECTED_SETTING
     from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.engine import EngineStopIncomplete
     from kompany.core.restore_cli import RestoreRefused, RestoreUnverified, refusal_for_entrance
     from kompany.interfaces.api_guard import request_actor
     from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
@@ -287,19 +290,27 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=refused)
     if engine.backups.get(backup_id) is None:
         raise HTTPException(status_code=404, detail=f"Backup '{backup_id}' not found")
-    maintenance.enter(f"restore {backup_id}")
+    # One time limit for the agent work and the requests that already run (restore_cli.MAINTENANCE_WAIT).
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + restore_cli.MAINTENANCE_WAIT
+    token = maintenance.enter(f"restore {backup_id}")
     try:
-        await engine.stop()
-    except Exception:  # noqa: BLE001 — loops that never started
-        pass
-    try:
-        result = await asyncio.to_thread(_restore_in_engine, engine, backup_id, actor)
+        await engine.stop(limit=restore_cli.MAINTENANCE_WAIT)
+        result = await asyncio.to_thread(_restore_in_engine, engine, backup_id, actor,
+                                         deadline - loop.time(), token)
+    except EngineStopIncomplete as exc:  # agent work or a worker still runs: no restore
+        maintenance.leave()
+        await _start_again(engine)
+        raise HTTPException(status_code=409, detail=f"{exc}; the restore did not start. Nothing was changed. "
+                                                    f"{restore_cli.STILL_BUSY_NEXT}") from exc
+    except asyncio.CancelledError:
+        # The request was given up. Unless the copy has begun, this attempt is dead from now on.
+        if maintenance.give_up(token):
+            await _start_again(engine)
+        raise
     except Exception as exc:  # noqa: BLE001 -- before the copy: nothing changed, maintenance ends
         maintenance.leave()
-        try:
-            await engine.start()
-        except Exception:  # noqa: BLE001
-            pass
+        await _start_again(engine)
         known = (RestoreRefused, FolderBusy, FolderInUse, BackupIntegrityError, BackupUnderOtherKey,
                  FileNotFoundError)
         status = (404 if isinstance(exc, FileNotFoundError) else 422 if isinstance(exc, BackupIntegrityError)
@@ -310,13 +321,26 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
     return result
 
 
-def _restore_in_engine(engine, backup_id: str, actor) -> dict:
+async def _start_again(engine) -> None:
+    """Start again the workers that were stopped for a restore that did not happen; a failure is logged.
+
+    Only those that really stopped, and without the start-up reconciliation:
+    in this process a task may still run (``KompanyEngine.start_stopped_workers``).
+    """
+    try:
+        engine.start_stopped_workers()
+    except Exception as exc:  # noqa: BLE001 -- the refusal is the answer; the log shows this
+        logging.getLogger(__name__).warning("Background workers did not start again after the refused "
+                                            "restore: %s", type(exc).__name__)
+
+
+def _restore_in_engine(engine, backup_id: str, actor, wait: float | None = None, token: int | None = None) -> dict:
     from kompany.core.restore_cli import restore_in_running_engine
 
     engine._refuse_if_restore_runs_here()
     with engine._protected_settings_lock():
         engine._refuse_if_outdated(actor, "backup_restore", "restore")
-        return restore_in_running_engine(engine, backup_id, actor)
+        return restore_in_running_engine(engine, backup_id, actor, wait=wait, token=token)
 
 
 @router.get("/credentials")

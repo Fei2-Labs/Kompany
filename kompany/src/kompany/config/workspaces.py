@@ -761,13 +761,12 @@ def login_seen_record() -> dict | None:
 def _marked_reason(here: Path, data: dict[str, Any] | None) -> str | None:
     """The workspace whose mark or note turns local approval off here, by name and folder.
 
-    First the folder in use, then the active workspace (which also counts
-    for an engine that is pinned to another folder).
+    First the registered workspace of the folder in use, then the active
+    workspace (which also counts for an engine that is pinned to another
+    folder). Only when neither has a name here is it "this workspace".
     """
-    if needs_login(here):
-        return f"this workspace ({here})"
     if data is None:
-        return None
+        return f"this workspace ({here})" if needs_login(here) else None
     registered = _registered_folders(data)
     here_key = _same_folder_key(here)
     names = [n for n, f in registered if _same_folder_key(f) == here_key] + [data["active"]]
@@ -778,6 +777,8 @@ def _marked_reason(here: Path, data: dict[str, Any] | None) -> str | None:
                 return f"workspace {name} ({folder})"
         if entry.get(LIST_NOTE_KEY):
             return f"workspace {name} ({Path(str(entry['data_dir'])).expanduser()})"
+    if needs_login(here):
+        return f"this workspace ({here})"
     return None
 
 

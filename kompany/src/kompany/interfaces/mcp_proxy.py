@@ -97,7 +97,9 @@ def write_discovery_file(
     if app_version:
         payload["app_version"] = app_version
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        create_data_folder(path.parent)  # the data folder: 0700 when it is new
         # Atomic publish: readers (the MCP proxy, the desktop shell, tests)
         # poll for this file and must never observe a half-written JSON.
         tmp = path.with_name(path.name + f".{os.getpid()}.tmp")

@@ -1,0 +1,135 @@
+"""After a restore, agent MCP tools, agent programs and the e-mail inbox stay closed until the restart."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from kompany.core import restart_needed
+from kompany.core.restart_needed import RestartRequired
+
+
+@pytest.fixture
+def restored(monkeypatch):
+    monkeypatch.setattr(restart_needed, "_pending", {"pid": os.getpid(), "backup_id": "example"})
+
+
+# --- agent MCP tools ------------------------------------------------------------------------
+
+@pytest.fixture
+def no_mcp_connection(monkeypatch):
+    import mcp.client.sse
+    import mcp.client.stdio
+
+    calls = []
+
+    def sse_client(url, *a, **k):
+        calls.append(("sse", url))
+        raise AssertionError("an MCP server was contacted")
+
+    def stdio_client(params, *a, **k):
+        calls.append(("stdio", params.command))
+        raise AssertionError("an MCP server program was started")
+
+    monkeypatch.setattr(mcp.client.sse, "sse_client", sse_client)
+    monkeypatch.setattr(mcp.client.stdio, "stdio_client", stdio_client)
+    return calls
+
+
+@pytest.mark.parametrize("server", [
+    {"name": "example-sse", "transport": "sse", "url": "https://mcp.example.com/sse"},
+    {"name": "example-stdio", "transport": "stdio", "command": "example-mcp-server", "args": []},
+])
+def test_after_a_restore_an_agent_mcp_tool_does_not_connect(restored, no_mcp_connection, server):
+    from kompany.core.agent_tools.mcp_client import McpServerConfig, McpTool
+
+    tool = McpTool(McpServerConfig(server), {"name": "example_tool", "description": "x", "inputSchema": {}})
+    answer = tool.run({}, ctx=None)
+    assert answer.startswith("ERROR") and "restart" in answer.lower()
+    assert no_mcp_connection == []
+
+
+def test_after_a_restore_building_the_mcp_tool_list_contacts_no_server(restored, no_mcp_connection):
+    from kompany.core.agent_tools.mcp_client import load_mcp_tools
+
+    settings = SimpleNamespace(mcp_servers=[
+        {"name": "example-sse", "transport": "sse", "url": "https://mcp.example.com/sse"},
+        {"name": "example-stdio", "transport": "stdio", "command": "example-mcp-server", "args": []},
+    ])
+    tools, notes = load_mcp_tools(settings)
+    assert tools == [] and no_mcp_connection == []
+    assert any("restart" in n.lower() for n in notes)
+
+
+def test_after_a_restore_an_mcp_session_is_not_opened(restored, no_mcp_connection):
+    from kompany.core.agent_tools.mcp_client import McpServerConfig, _open_session
+
+    async def open_it():
+        ctx = await _open_session(McpServerConfig({"name": "x", "transport": "sse", "url": "https://mcp.example.com"}))
+        async with ctx:
+            pass
+
+    with pytest.raises(RestartRequired):
+        asyncio.run(open_it())
+    assert no_mcp_connection == []
+
+
+# --- agent programs (harness runners) --------------------------------------------------------
+
+class _RecordingRunner:
+    vehicle_name = "claude"
+
+    def __init__(self):
+        self.calls = []
+
+    def start(self, *a, **k):
+        self.calls.append("start")
+        raise AssertionError("an agent program was started")
+
+    def resume(self, *a, **k):
+        self.calls.append("resume")
+        raise AssertionError("an agent program was resumed")
+
+
+def test_after_a_restore_no_agent_program_starts_for_a_task(restored):
+    from kompany.core.harness_execution.executor import execute_harness_task
+
+    runner = _RecordingRunner()
+    task = SimpleNamespace(id="example-task", budget_cap_usd=1.0, max_turns=5, harness_session_id=None,
+                           harness_vehicle=None)
+    engine = SimpleNamespace()  # nothing on it may be touched before the check
+    with pytest.raises(RestartRequired):
+        execute_harness_task(engine, runner, task, SimpleNamespace(id="example-project"), result=None)
+    assert runner.calls == []
+
+
+def test_after_a_restore_the_self_update_flow_does_not_start(restored):
+    from kompany.core.self_update.pipeline import propose_self_update
+
+    with pytest.raises(RestartRequired):
+        propose_self_update(SimpleNamespace(), "example instruction")
+
+
+def test_after_a_restore_the_self_update_test_packages_are_not_installed(restored, tmp_path, monkeypatch):
+    from kompany.core.self_update import testenv
+
+    calls = []
+    monkeypatch.setattr(testenv.subprocess, "run", lambda *a, **k: calls.append(a) or SimpleNamespace(returncode=1))
+    with pytest.raises(RestartRequired):
+        testenv.ensure_test_python(tmp_path, tmp_path)
+    assert not any("pip" in " ".join(map(str, c[0])) for c in calls if c)
+
+
+# --- e-mail inbox -----------------------------------------------------------------------------
+
+def test_after_a_restore_the_mail_inbox_is_not_contacted(restored, monkeypatch):
+    from kompany.channels import email_in
+
+    calls = []
+    monkeypatch.setattr(email_in.imaplib, "IMAP4_SSL", lambda host, *a, **k: calls.append(host))
+    with pytest.raises(RestartRequired):
+        email_in.imap_fetch("imap.example.com", "user@example.com", "example-password", "INBOX")
+    assert calls == []

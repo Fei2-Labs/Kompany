@@ -141,8 +141,9 @@ def _write_vault_key_to_file(vault_key: str, data_dir: Path) -> bool:
     never raises (the caller's failure mode is "re-prompt next boot",
     which is recoverable)."""
     try:
-        data_dir = Path(data_dir).expanduser()
-        data_dir.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        data_dir = create_data_folder(data_dir)  # a new data folder is 0700
         path = _vault_key_path(data_dir)
         fd = os.open(
             str(path),

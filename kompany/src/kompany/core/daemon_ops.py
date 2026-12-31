@@ -287,8 +287,11 @@ def install_launchd(data_dir: Path | None = None) -> dict[str, Any]:
             ),
         }
     data_dir = _resolve_data_dir(data_dir)
+    from kompany.core.data_folder import create_data_folder
+
+    create_data_folder(data_dir)  # a new data folder is 0700, also when the service is installed first
     logs_dir = data_dir / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(exist_ok=True)
     program_arguments = resolve_program_arguments(data_dir)
     plist: dict[str, Any] = {
         "Label": LAUNCHD_LABEL,
@@ -451,8 +454,11 @@ def install_systemd(data_dir: Path | None = None) -> dict[str, Any]:
             ),
         }
     data_dir = _resolve_data_dir(data_dir)
+    from kompany.core.data_folder import create_data_folder
+
+    create_data_folder(data_dir)  # a new data folder is 0700, also when the service is installed first
     logs_dir = data_dir / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(exist_ok=True)
     program_arguments = resolve_program_arguments(data_dir)
     path_env = resolve_daemon_path()
     # Run as the current user so the daemon accesses the right home

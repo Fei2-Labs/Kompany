@@ -278,7 +278,7 @@ def test_restore_and_rotation_follow_the_same_rule(engine):
     backup = engine.create_backup(label="example")
     for entrance in (API, DASHBOARD_LOCAL, MCP, TELEGRAM):
         with pytest.raises(ApprovalRefused):
-            engine.restore_backup(backup["id"], actor=Actor(entrance))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(entrance))
         with pytest.raises(ApprovalRefused):
             engine.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(entrance))
 

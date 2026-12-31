@@ -67,6 +67,17 @@ RUN = textwrap.dedent('''
                 os._exit(17)
             return real_check(db, where)
         restore_cli._check_lock = check
+    if plan.get("kill_at") == "mark":
+        def write_mark_then_die(*a, **k):
+            os._exit(17)
+        restore_cli._write_mark = write_mark_then_die
+    elif plan.get("kill_at"):
+        real_check3 = restore_cli._check_lock
+        def check3(db, where):
+            if where == plan["kill_at"]:
+                os._exit(17)
+            return real_check3(db, where)
+        restore_cli._check_lock = check3
     if plan.get("lose_after_copy"):
         real_check2 = restore_cli._check_lock
         def check2(db, where):
@@ -89,7 +100,7 @@ RUN = textwrap.dedent('''
 
 def _run(plan: dict) -> dict:
     out = subprocess.run([sys.executable, "-c", RUN, json.dumps(plan)], capture_output=True, text=True, timeout=300)
-    if plan.get("kill_before_copy"):
+    if plan.get("kill_before_copy") or plan.get("kill_at"):
         assert out.returncode == 17, out.stdout + out.stderr
         return {}
     assert out.returncode == 0, out.stderr
@@ -197,6 +208,10 @@ def test_a_write_after_an_unchecked_restore_is_not_called_damage_and_the_rescue_
     assert kept.execute("SELECT value FROM company_config WHERE key = 'written_after'").fetchone() == ("x",)
     kept.close()
     assert _marker(data) == "live" and _mark(data) is None
+    from kompany.state.backup import BackupManager
+
+    listed = {b["id"]: b for b in BackupManager(data).list_backups()}
+    assert listed[safety]["note"] == "unverified state after a restore"
 
 
 def test_an_interrupted_rescue_keeps_the_chain_and_never_says_unchanged(folder):
@@ -216,6 +231,56 @@ def test_an_interrupted_rescue_keeps_the_chain_and_never_says_unchanged(folder):
     again = _run({"data": str(data), "backup": auto, "after": True})
     assert again["ok"], again
     assert _marker(data) == "live" and _mark(data) is None
+
+
+def _write_after(data):
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("INSERT INTO company_config (key, value, updated_at) VALUES ('written_after', 'x', datetime('now'))")
+    conn.commit()
+    conn.close()
+
+
+def _safety_backups_keep_the_write(data):
+    found = []
+    for meta_file in (data / "backups").glob("*.json"):
+        meta = json.loads(meta_file.read_text())
+        if meta.get("label") != "unverified-state-after-restore":
+            continue
+        kept = sqlite3.connect(meta["path"])
+        try:
+            found.append(kept.execute("SELECT value FROM company_config WHERE key = 'written_after'").fetchone())
+        finally:
+            kept.close()
+    return found
+
+
+@pytest.mark.parametrize("step", ["mark", "before the copy", "before the checkpoint", "before the release"])
+def test_a_rescue_killed_at_each_step_never_says_unchanged_and_a_second_run_finishes(folder, step):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    _write_after(data)
+    _run({"data": str(data), "backup": auto, "after": True, "kill_at": step})
+    assert _mark(data) is not None  # the chain stays until a rescue is verified
+    assert _safety_backups_keep_the_write(data) == [("x",)]  # the present state was kept before anything else
+    started = _start()
+    assert "unchanged" not in started.stderr
+    if started.returncode != 0:
+        again = _run({"data": str(data), "backup": auto, "after": True})
+        assert again["ok"], again
+    assert _marker(data) == "live" and _mark(data) is None
+    assert ("x",) in _safety_backups_keep_the_write(data)  # the first safety backup is never cleaned up
+
+
+def test_a_second_rescue_after_a_finished_one_is_refused_and_changes_nothing(folder):
+    data, backup = folder
+    auto = _restored_but_not_checked(data, backup)
+    _write_after(data)
+    first = _run({"data": str(data), "backup": auto, "after": True})
+    assert first["ok"], first
+    before = (data / "kompany.db").read_bytes()
+    second = _run({"data": str(data), "backup": auto, "after": True})
+    assert not second["ok"] and "there is no mark of a restore that was cut off" in second["text"]
+    assert (data / "kompany.db").read_bytes() == before and _marker(data) == "live"
 
 
 def test_equal_row_counts_start_but_are_not_called_fully_checked(folder):
@@ -333,6 +398,13 @@ def test_a_request_that_never_ends_lets_the_restore_refuse_and_end_maintenance(d
 
     engine, backup, client = dashboard
     monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 0.5)
+    from kompany.state.models import Project, ProjectType, Task, TaskStatus
+
+    engine.projects.create(Project(id="p1", name="P", type=ProjectType.OPERATIONAL, assigned_agents=["coo"]))
+    engine.projects.create_task(Task(id="t1", project_id="p1", title="Do stuff", assigned_agent="coo",
+                                     status=TaskStatus.ACTIVE))
+    columns = "SELECT status, retry_count, block_reason FROM tasks WHERE id = 't1'"
+    before = tuple(engine.db.execute(columns).fetchone())
     maintenance.request_started()  # a request that does not finish
     try:
         r = client.post(f"/backups/{backup['id']}/restore")
@@ -340,6 +412,7 @@ def test_a_request_that_never_ends_lets_the_restore_refuse_and_end_maintenance(d
         maintenance.request_finished()
     assert r.status_code == 409 and "did not finish in time" in r.json()["detail"]
     assert not maintenance.active()
+    assert tuple(engine.db.execute(columns).fetchone()) == before  # not put back in the queue
 
 
 @pytest.mark.parametrize("where", ["command line", "dashboard"])

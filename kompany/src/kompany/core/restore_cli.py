@@ -71,7 +71,9 @@ SDK_REFUSAL = (
     "the Python SDK cannot restore a backup in this version; stop all Kompany programs first, then run "
     "`kompany restore <backup id>` on the command line"
 )
-MAINTENANCE_WAIT = 30.0
+MAINTENANCE_WAIT = 30.0  # seconds for running agent work and requests together
+STILL_BUSY_NEXT = ("Wait and try again, or restart Kompany and use `kompany restore <backup id>` on the command line "
+                   "with every Kompany program stopped")
 
 
 def refusal_for_entrance(entrance: str) -> str | None:
@@ -143,17 +145,37 @@ def _vault_key(data_dir: Path) -> str | None:
     return kr.read_key_file(data_dir) or os.environ.get("KOMPANY_VAULT_KEY", "").strip() or None
 
 
-def _rows_open(conn, key: str | None) -> bool:
-    rows = conn.execute("SELECT ciphertext FROM credential_vault").fetchall()
-    if not rows:
-        return True
+def key_check(conn, key: str | None) -> dict:
+    """The key check of supplement 7 and of the check after a restore: the one place (CISO r313).
+
+    It passes when there are no stored credentials or at least one opens with
+    the current key; it fails only when there are some and none opens (like
+    row G of the start table). ``unopened`` names the ones that do not open
+    (names only, never contents). integrity_check is checked elsewhere.
+    """
+    rows = conn.execute("SELECT name, ciphertext FROM credential_vault ORDER BY name").fetchall()
     try:
         fernet = Fernet(str(key).encode("utf-8"))
-        for (ciphertext,) in rows:
+    except (ValueError, TypeError):
+        fernet = None
+    unopened = []
+    for name, ciphertext in rows:
+        try:
+            if fernet is None:
+                raise InvalidToken
             fernet.decrypt(str(ciphertext).encode("utf-8"))
-    except (InvalidToken, ValueError, TypeError):
-        return False
-    return True
+        except (InvalidToken, ValueError, TypeError):
+            unopened.append(name)
+    return {"total": len(rows), "unopened": unopened, "passes": not rows or len(unopened) < len(rows)}
+
+
+NONE_OPENS = "none of the stored credentials opens with the current key"
+
+
+def unopened_text(names: list[str]) -> str:
+    """The sentence part that names the stored credentials the current key does not open."""
+    return (f"{len(names)} stored credentials do not open with the current key: {', '.join(names)} "
+            "(set each again with `kompany credential-set <name>`)") if names else ""
 
 
 def _table_counts(conn) -> dict[str, int]:
@@ -172,8 +194,12 @@ def read_mark(data_dir: Path) -> dict | None:
         mark = json.loads(path.read_text())
     except (OSError, ValueError):
         return {"unreadable": True, "attempts": []}
-    if "attempts" not in mark:  # written by the first version: one attempt
-        mark = {"attempts": [mark]}
+    if isinstance(mark, dict) and "attempts" not in mark and mark.get("restore_id"):
+        mark = {"attempts": [mark]}  # written by the first version: one attempt
+    attempts = mark.get("attempts") if isinstance(mark, dict) else None
+    if not isinstance(attempts, list) or not attempts or not all(
+            isinstance(a, dict) and isinstance(a.get("restore_id"), str) and a["restore_id"] for a in attempts):
+        return {"unreadable": True, "attempts": []}  # valid JSON but no chain of attempts: row 2
     return mark
 
 
@@ -409,7 +435,7 @@ def _protected_differences(live, copy_conn, key: str | None) -> list[str]:
     return sorted(n for n in PROTECTED_CREDENTIALS if a.get(n) != b.get(n))
 
 
-UNVERIFIED_LABEL = "unverified-state-after-restore"
+from kompany.state.backup import UNVERIFIED_LABEL  # noqa: E402  (one name for the label)
 
 
 def _as_corrupt_copy(raw: Path, damage: str) -> Path:
@@ -429,13 +455,20 @@ PROTECTED_NOTE = ("Log out everywhere (Settings, or `kompany dashboard-logout-ev
                   "old login sessions.")
 
 
-def _live_is_damaged(live) -> str | None:
-    """Only the live database itself being damaged leads to the typed confirmation."""
+def _live_is_damaged(live, key: str | None) -> str | None:
+    """The live database fails its own check: integrity_check, or the key check (none opens, r313).
+
+    Only this leads to the typed confirmation, and in a rescue to the raw-copy way (row 4).
+    """
     try:
         verdict = live.execute("PRAGMA integrity_check").fetchone()[0]
+        if verdict != "ok":
+            return f"integrity_check: {verdict}"
+        if not key_check(live, key)["passes"]:
+            return NONE_OPENS
     except sqlite3.DatabaseError as exc:
         return str(exc)
-    return None if verdict == "ok" else f"integrity_check: {verdict}"
+    return None
 
 
 def _verified_backup(manager, live, key: str | None, label: str) -> tuple[dict | None, str | None]:
@@ -449,8 +482,10 @@ def _verified_backup(manager, live, key: str | None, label: str) -> tuple[dict |
         try:
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 return None, "the new backup does not pass integrity_check"
-            if not _rows_open(check, key):
-                return None, "a stored credential does not open with the current key"
+            keys = key_check(check, key)
+            if not keys["passes"]:
+                return None, NONE_OPENS
+            meta["unopened_credentials"] = keys["unopened"]
         finally:
             check.close()
     except sqlite3.Error as exc:
@@ -458,7 +493,8 @@ def _verified_backup(manager, live, key: str | None, label: str) -> tuple[dict |
     return meta, None
 
 
-def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark, rescue, confirm, entrance) -> dict:
+def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark, rescue, confirm, entrance,
+                key: str | None = None, token_seen: bool = False, may_copy=None) -> dict:
     """Steps 5 and later, with SQLite's exclusive lock held by ``hold.conn``.
 
     Before the copy every failure leaves the data as it was (an automatic or
@@ -471,12 +507,21 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
 
     live = hold.conn
     live.execute("PRAGMA synchronous=FULL")
-    key = _vault_key(data_dir)
+    key = key or _vault_key(data_dir)  # a running engine passes the key its vault store uses
     audit = AuditLog(_HeldConnection(live))
     prepared = manager.prepare_restore(backup_id)
     try:
         try:
-            refuse_unless_vault_opens(prepared.db, key, prepared.meta.get("vault_key_fingerprint"))
+            if rescue:
+                # A rescue writes back the automatic backup of the restore (or the confirmed one): it
+                # passes the key check of supplement 7 when at least one stored credential opens (r313).
+                backup_keys = key_check(prepared.db.conn, key)
+                if not backup_keys["passes"]:
+                    raise BackupUnderOtherKey(f"backup {backup_id}: {NONE_OPENS}; it cannot be written back. "
+                                              "Your data is unchanged; the mark stays")
+            else:
+                backup_keys = None
+                refuse_unless_vault_opens(prepared.db, key, prepared.meta.get("vault_key_fingerprint"))
         except BackupUnderOtherKey as refused:
             audit.record("backup.restore_refused", f"Restore refused: {backup_id}",
                          detail={"id": backup_id, "entrance": entrance,
@@ -489,7 +534,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                    "started_at": datetime.now(UTC).isoformat(), "raw_copy": str(raw) if raw else None}
         if rescue:
             # Whatever is live now (also writes after an unchecked restore) is kept first.
-            damage = _live_is_damaged(live)
+            damage = _live_is_damaged(live, key)
             if damage is None:
                 safety, why = _verified_backup(manager, live, key, UNVERIFIED_LABEL)
                 if safety is None:
@@ -498,6 +543,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                                          "Your data is unchanged; the mark stays")
                 attempt["safety_backup_id"] = safety["id"]
                 attempt["safety_backup_sha256"] = _sha256(Path(safety["path"]))
+                attempt["safety_unopened_credentials"] = safety.get("unopened_credentials", [])
                 log.warning("Rescue: the present state is kept in backup %s", safety["id"])
             else:
                 # The database fails its own check: no checked backup is possible. Its files as
@@ -505,6 +551,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                 attempt["safety_raw_copy"] = str(_as_corrupt_copy(raw, damage)) if raw else None
                 log.warning("Rescue over a database that fails its check (%s); its files are kept in %s",
                             damage, attempt["safety_raw_copy"])
+            attempt["backup_unopened_credentials"] = backup_keys["unopened"] if backup_keys else []
             attempt["auto_backup_id"] = backup_id
             attempt["auto_backup_sha256"] = ((mark.get("attempts") or [{}])[0].get("auto_backup_sha256")
                                              or _sha256(Path(meta["path"])))
@@ -515,7 +562,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                 audit.record("backup.auto_created", f"Auto-pre-restore backup: {auto['id']}",
                              detail={"id": auto["id"], "for_restore": backup_id})
             else:
-                damage = _live_is_damaged(live)
+                damage = _live_is_damaged(live, key)
                 if damage is None:
                     raise RestoreRefused(f"the automatic backup before the restore could not be made ({why}). "
                                          "Your data was not changed" + (f"; the files as they were are in {raw}"
@@ -543,7 +590,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
         detail = {"id": backup_id, "auto_pre_restore_id": attempt.get("auto_backup_id"),
                   "restored_from": str(meta.get("path", "")), "entrance": entrance, "restore_id": restore_id}
         with copy.write_transaction():
-            if seen is not None:
+            if seen is not None or token_seen:  # token_seen: the running engine has a dashboard token
                 copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES "
                              "('dashboard_token_seen', '1', datetime('now')) ON CONFLICT(key) DO NOTHING")
             copy.execute("INSERT INTO company_config (key, value, updated_at) VALUES (?, ?, datetime('now')) "
@@ -556,6 +603,8 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                               json.dumps({"restore_id": restore_id, "safety_backup": attempt.get("safety_backup_id"),
                                           "safety_backup_sha256": attempt.get("safety_backup_sha256"),
                                           "safety_raw_copy": attempt.get("safety_raw_copy"),
+                                          "safety_unopened_credentials": attempt.get("safety_unopened_credentials", []),
+                                          "backup_unopened_credentials": attempt.get("backup_unopened_credentials", []),
                                           "earlier_attempts": [a.get("restore_id") for a in
                                                                (mark or {}).get("attempts", [])]})))
         copy.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -566,6 +615,8 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
             attempt["auto_backup_sha256"] = attempt["rescue_backup_sha256"]
         chain = mark if (rescue and mark) else {"attempts": []}
         chain["attempts"] = list(chain["attempts"]) + [attempt]
+        if may_copy is not None and not may_copy():
+            raise RestoreRefused("this restore was given up before the copy; nothing was changed")
         _write_mark(data_dir, chain)  # earlier attempts stay until this one is verified
         _check_lock(db_path, "before the copy")
         _swap(copy.conn, live)  # the commit of this copy is the boundary
@@ -587,6 +638,8 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
               "raw_copy": str(raw) if raw else None, "restore_id": restore_id,
               "safety_raw_copy": attempt.get("safety_raw_copy"),
               "safety_backup_sha256": attempt.get("safety_backup_sha256"),
+              "safety_unopened_credentials": attempt.get("safety_unopened_credentials", []),
+              "backup_unopened_credentials": attempt.get("backup_unopened_credentials", []),
               "changed_protected_settings": changed,
               "protected_note": PROTECTED_NOTE + (
                   " These protected settings differ from before the restore: " + ", ".join(changed)
@@ -616,8 +669,10 @@ def _after_the_copy(data_dir: Path, db_path: Path, live, key, attempt: dict, res
     problems = []
     if live.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         problems.append("integrity_check failed")
-    if not _rows_open(live, key):
-        problems.append("a stored credential does not open with the current key")
+    keys = key_check(live, key)
+    result["unopened_credentials"] = keys["unopened"]
+    if not keys["passes"]:
+        problems.append(NONE_OPENS)
     if _table_counts(live) != attempt["table_counts"]:
         problems.append("the row counts differ from the prepared copy")
     if live.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
@@ -686,9 +741,11 @@ def mark_state(mark: dict, db_restore_id: str | None, sound: bool, counts: dict 
     return {"state": "equal" if not changes else "counts_differ", "attempt": hit, "changes": changes}
 
 
-def settle_rule(mark: dict, db_restore_id: str | None, sound: bool, counts: dict | None) -> tuple[str, str]:
+def settle_rule(mark: dict, db_restore_id: str | None, sound: bool, counts: dict | None,
+                unopened: list[str] | None = None) -> tuple[str, str]:
     """``(decision, text)`` with decision ``start`` or ``refuse``: the crash-window table."""
     st = mark_state(mark, db_restore_id, sound, counts)
+    names = unopened_text(unopened or [])
     command = rescue_command(mark)
     if st["state"] == "unreadable":
         return "refuse", (f"the mark {MARK_FILENAME} of a restore cannot be read; Kompany does not start. Run "
@@ -701,39 +758,46 @@ def settle_rule(mark: dict, db_restore_id: str | None, sound: bool, counts: dict
         return "start", "the last restore did not happen; the data is unchanged"
     backup = st["attempt"].get("backup_id")
     if st["state"] == "equal":
-        return "start", (f"the restore of {backup} had been written; the database passed its check and the key "
-                         "opens it; it cannot be ruled out that content was changed after the restore")
+        opened = ("the key opens its stored credentials" if not names
+                  else f"the key opens some of its stored credentials; {names}")
+        return "start", (f"the restore of {backup} had been written; the database passed its check and {opened}; "
+                         "it cannot be ruled out that content was changed after the restore")
     return "refuse", (f"the restore of {backup} happened but was not checked before it stopped, and the database "
-                      f"has changed since (another program may have written to it): {_tables_text(st['changes'])}. "
+                      f"has changed since (another program may have written to it): {_tables_text(st['changes'])}"
+                      + (f". {names[0].upper()}{names[1:]}" if names else "") + ". "
                       "This is not damage, but it is not verified; Kompany does not start by itself. At a terminal, "
                       f"with every Kompany program stopped, either go back to the state before the restore with "
                       f"`{command}` (it first keeps a checked backup of the database as it is now), or keep the "
                       "database as it is now with `kompany restore --keep-current`")
 
 
-def _read_live_state(data_dir: Path, conn=None) -> tuple[bool, str | None, dict | None]:
-    """``(sound, restore id in the database, table counts)``."""
+def _read_live_state(data_dir: Path, conn=None) -> tuple[bool, str | None, dict | None, list[str]]:
+    """``(sound, restore id in the database, table counts, stored credentials that do not open)``.
+
+    Sound: integrity_check passes and the key check passes (:func:`key_check`).
+    """
     key = _vault_key(data_dir)
     own = conn is None
     try:
         if own:
             conn = sqlite3.connect(f"file:{data_dir / 'kompany.db'}?mode=rw", uri=True, timeout=5)
         try:
-            sound = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and _rows_open(conn, key)
+            keys = key_check(conn, key)
+            sound = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and keys["passes"]
             row = conn.execute("SELECT value FROM company_config WHERE key = ?", (RESTORE_ID_KEY,)).fetchone()
-            return sound, (row[0] if row else None), _table_counts(conn)
+            return sound, (row[0] if row else None), _table_counts(conn), keys["unopened"]
         finally:
             if own:
                 conn.close()
     except sqlite3.Error:
-        return False, None, None
+        return False, None, None, []
 
 
 def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
     if mark is None:
         return None
-    sound, db_id, counts = _read_live_state(data_dir)
-    decision, text = settle_rule(mark, db_id, sound, counts)
+    sound, db_id, counts, unopened = _read_live_state(data_dir)
+    decision, text = settle_rule(mark, db_id, sound, counts, unopened)
     if decision == "refuse":
         # A refusal goes to the log only, so the data files stay as they are.
         log.warning("Restore check at start refused: %s", text)
@@ -742,7 +806,8 @@ def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
     try:
         conn.execute("INSERT INTO audit_log (event_type, action, detail) VALUES (?, ?, ?)",
                      ("backup.restore_checked_at_start", text,
-                      json.dumps({"attempts": [a.get("restore_id") for a in mark.get("attempts", [])]})))
+                      json.dumps({"attempts": [a.get("restore_id") for a in mark.get("attempts", [])],
+                                  "unopened_credentials": unopened})))
         conn.commit()
     finally:
         conn.close()
@@ -754,9 +819,12 @@ def _settle_mark(data_dir: Path, mark: dict | None) -> str | None:
 
 # -- keep the database as it is after an unchecked restore -----------------------------------
 
-def keep_sentence(restore_id: str, safety_path: str) -> str:
+def keep_sentence(restore_id: str, safety_path: str, unopened: list[str] | None = None) -> str:
+    names = list(unopened or [])
     return (f"I confirm keeping the database as it is after restore {restore_id}; it was not checked after the "
-            f"restore; its present state is backed up in {safety_path}")
+            f"restore; its present state is backed up in {safety_path}"
+            + (f"; {len(names)} of its stored credentials do not open with the current key: {', '.join(names)}"
+               if names else ""))
 
 
 def keep_current(data_dir: Path, *, confirm=None, interactive: bool | None = None) -> dict:
@@ -821,7 +889,7 @@ def keep_current(data_dir: Path, *, confirm=None, interactive: bool | None = Non
                 confirmed = False
                 try:
                     live = hold.conn
-                    sound, db_id, counts = _read_live_state(data_dir, live)
+                    sound, db_id, counts, unopened = _read_live_state(data_dir, live)
                     st = mark_state(mark, db_id, sound, counts)
                     if st["state"] != "counts_differ":
                         why = {"damaged": "the database does not pass its check",
@@ -841,14 +909,15 @@ def keep_current(data_dir: Path, *, confirm=None, interactive: bool | None = Non
                     else:
                         safety, safety_sha = reuse, earlier["sha256"]
                     restore_id = st["attempt"]["restore_id"]
-                    sentence = keep_sentence(restore_id, safety["path"])
+                    sentence = keep_sentence(restore_id, safety["path"], unopened)
                     if confirm(sentence) != sentence:
                         log.warning("Keep-current refused: the confirmation was not typed exactly")
                         raise RestoreRefused("the confirmation was not typed exactly; nothing was changed (the safety "
                                              f"backup {safety['id']} stays)")
                     confirmed = True
                     detail = {"restore_id": restore_id, "changed_tables": st["changes"], "safety_backup": safety["id"],
-                              "safety_backup_sha256": safety_sha, "decision": "kept by the operator"}
+                              "safety_backup_sha256": safety_sha, "decision": "kept by the operator",
+                              "unopened_credentials": unopened}
                     AuditLog(_HeldConnection(live)).record("backup.unchecked_restore_kept",
                                                            "The database after an unchecked restore was kept", detail=detail)
                     log.warning("The database after unchecked restore %s was kept by the operator: %s", restore_id, detail)
@@ -868,12 +937,14 @@ def keep_current(data_dir: Path, *, confirm=None, interactive: bool | None = Non
                                               "wal_sha256": _sha256(wal) if wal.exists() else None}
                     _write_mark(data_dir, current)
     return {"kept": True, "restore_id": restore_id, "changed_tables": st["changes"],
-            "safety_backup_id": safety["id"], "safety_backup_sha256": safety_sha}
+            "safety_backup_id": safety["id"], "safety_backup_sha256": safety_sha,
+            "unopened_credentials": unopened, "unopened_note": unopened_text(unopened)}
 
 
 # -- one way in from a running engine (the dashboard, and the engine method) ------------------
 
-def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
+def restore_in_running_engine(engine, backup_id: str, actor, *, wait: float | None = None,
+                              token: int | None = None) -> dict:
     """The dashboard restore, inside the running engine (design v10, "从面板恢复").
 
     Call with the background loops stopped and the maintenance state on (the
@@ -891,9 +962,10 @@ def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
 
     data_dir = Path(engine.settings.data_dir)
     db_path = Path(engine.db.db_path)
-    if not maintenance.wait_for_requests(own=1, timeout=MAINTENANCE_WAIT):
+    if not maintenance.wait_for_requests(own=1, timeout=MAINTENANCE_WAIT if wait is None else max(0.0, wait)):
         raise FolderBusy("requests that were already running did not finish in time; the restore did not "
-                         "start. Nothing was changed")
+                         f"start. Nothing was changed. {STILL_BUSY_NEXT}")
+    maintenance.waiting_done()
     mark = read_mark(data_dir)
     if mark is not None:
         raise RestoreRefused(f"a restore was not checked yet; run `{rescue_command(mark)}` on the command line; "
@@ -925,7 +997,11 @@ def restore_in_running_engine(engine, backup_id: str, actor) -> dict:
                 try:
                     result = _while_held(data_dir, db_path, hold, engine.backups, meta, backup_id, raw=None,
                                          mark=None, rescue=False, confirm=None,
-                                         entrance=getattr(actor, "entrance", "dashboard"))
+                                         entrance=getattr(actor, "entrance", "dashboard"),
+                                         key=getattr(engine.settings, "vault_key", None) or None,
+                                         token_seen=bool(getattr(engine.settings, "web_dashboard_token", None)),
+                                         may_copy=None if token is None else (
+                                             lambda: maintenance.begin_copy(token)))
                 finally:
                     hold.release()
     finally:

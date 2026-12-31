@@ -95,6 +95,21 @@ def check_restore_files(engine: Any) -> dict[str, Any]:
     return node("restore_files", "Restore files", "ok", space)
 
 
+def check_stored_credentials(engine: Any) -> dict[str, Any]:
+    """Stored credentials the current key does not open (after a restore, CISO 6.3 point 7)."""
+    from kompany.core.restore_cli import key_check
+
+    keys = key_check(engine.db.conn, engine.settings.vault_key)
+    if not keys["unopened"]:
+        return node("stored_credentials", "Stored credentials", "ok",
+                    f"{keys['total']} stored credentials, all open with the current key")
+    status = "warn" if keys["passes"] else "fail"
+    return node("stored_credentials", "Stored credentials", status,
+                f"{len(keys['unopened'])} of {keys['total']} stored credentials do not open with the current key: "
+                + ", ".join(keys["unopened"]) + "; the features that use them report an error",
+                "Set each again with `kompany credential-set <name>`.")
+
+
 def check_file_rights(engine: Any) -> dict[str, Any]:
     """Data folder 0700 and database 0600; existing installs are not changed, only shown."""
     import stat
@@ -116,9 +131,11 @@ def check_file_rights(engine: Any) -> dict[str, Any]:
 
 def check_workspace_logins(engine: Any) -> dict[str, Any]:
     """Which workspaces need a login for local approvals, and which could not be checked."""
-    from kompany.config.workspaces import login_seen_record, machine_login_state
+    from kompany.config.workspaces import login_seen_record, machine_login_state, marked_folders_not_in_list
 
-    state = machine_login_state()
+    # With the engine's own folder: opening its live database a second time in this process and
+    # closing it again would drop the engine's SQLite locks.
+    state = machine_login_state(engine.settings.data_dir)
     record = login_seen_record()
     if state["problem"]:
         return node("workspace_logins", "Workspace logins", "warn", state["problem"],
@@ -130,10 +147,17 @@ def check_workspace_logins(engine: Any) -> dict[str, Any]:
                      + ": every workspace needs a login for approvals")
     if state["unknown"]:
         parts.append("could not be checked: " + ", ".join(f"{u['workspace']} ({u['why']})" for u in state["unknown"]))
+    if state.get("marked"):
+        parts.append("marked after a create or switch (a login is needed there): " + ", ".join(state["marked"]))
+    left = marked_folders_not_in_list()
+    if left:
+        parts.append("folders with the mark that are not in the workspace list (a create that stopped): "
+                     + ", ".join(left) + "; create the workspace again with the same name, or remove the folder")
     if not parts:
         return node("workspace_logins", "Workspace logins", "ok",
                     "no login was ever set on this computer; set one before you approve anything important")
-    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] else "ok", "; ".join(parts))
+    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] or left else "ok",
+                "; ".join(parts))
 
 
 def check_runtime(engine: Any) -> dict[str, Any]:
@@ -337,6 +361,7 @@ CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("folder_lock", "Data folder lock", check_folder_lock),
     ("restart_needed", "Restart after restore", check_restart_needed),
     ("restore_files", "Restore files", check_restore_files),
+    ("stored_credentials", "Stored credentials", check_stored_credentials),
     ("file_rights", "File rights", check_file_rights),
     ("workspace_logins", "Workspace logins", check_workspace_logins),
     ("runtime", "Runtime", check_runtime),
