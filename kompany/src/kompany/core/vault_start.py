@@ -223,11 +223,26 @@ def _compromised_not_begun(data_dir: Path, progress: dict) -> bool:
 
 
 def _saved_file_reminders(data_dir: Path, current_key: str) -> list[str]:
-    """Copies of generated keys (``--save-new-key-to``) that still exist."""
+    """Copies of generated keys (``--save-new-key-to``) that still exist; gone ones leave the ring's table."""
     try:
         ring = kr.load_keyring(data_dir)
     except kr.KeyringError:
         return []
+    saved = (ring or {}).get("saved_files", [])
+    if any(not Path(f.get("path", "")).exists() for f in saved):
+        try:
+            held = _held_alone(data_dir)
+            if held is not None:
+                with held:
+                    fresh = kr.load_keyring(data_dir)
+                    if fresh is not None:
+                        kept = [f for f in fresh.get("saved_files", []) if Path(f.get("path", "")).exists()]
+                        if len(kept) != len(fresh.get("saved_files", [])):
+                            fresh["saved_files"] = kept
+                            kr.save_keyring(data_dir, fresh)
+                            ring = fresh
+        except Exception:  # noqa: BLE001 — the reminder still works; the entry is dropped at a later start
+            pass
     out = []
     for f in (ring or {}).get("saved_files", []):
         if not Path(f.get("path", "")).exists():

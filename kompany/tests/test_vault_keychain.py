@@ -424,3 +424,26 @@ def test_the_delete_child_runs_isolated(monkeypatch):
         stdout = "something else\n"
     monkeypatch.setattr(kc.subprocess, "run", lambda *a, **k: Out())
     assert kc._delete(_new())["answer"] == "unknown"
+
+
+def test_the_sidecar_runs_the_keychain_delete_child(monkeypatch, capsys):
+    import importlib.util
+    import io
+    import sys
+
+    sidecar_path = Path(__file__).resolve().parents[1] / "sidecar_main.py"
+    spec = importlib.util.spec_from_file_location("sidecar_main_under_test", sidecar_path)
+    sidecar_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sidecar_main)
+
+    k0 = _new()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    cmd = kc._delete_command()
+    assert cmd[1:] == ["keychain-delete"]
+    monkeypatch.setattr(kc, "_delete_here", lambda service, account, key: {"answer": "deleted", "key": "x"})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(k0 + "\n"))
+    assert sidecar_main.main(cmd[1:]) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {"answer": "deleted", "key": "x"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(k0 + "\n"))
+    assert sidecar_main.main(["keychain-delete"]) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["answer"] == "deleted"

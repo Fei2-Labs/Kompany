@@ -207,8 +207,13 @@ def test_cut_off_k1_right_after_the_file(data, tmp_path, mode):
     assert after["key"] == k0 and after["value"] == SECRET
     _assert_quiet_and_whole(data, k0, [k0])
     ring = kr.load_keyring(data)
-    assert any(f.get("path") == str(saved) for f in ring["saved_files"])
-    assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
+    if mode == "kill":
+        assert any(f.get("path") == str(saved) for f in ring["saved_files"])
+        assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
+    else:
+        assert not saved.exists()  # the failed rotation deleted the unused copy
+        assert not any(f.get("path") == str(saved) for f in ring["saved_files"])
+        assert not (data / ".vault-rotation.json").exists()
 
 
 @pytest.mark.parametrize("mode", ["kill", "disk"])
@@ -221,8 +226,12 @@ def test_cut_off_k2_ring_written_database_not_committed(data, tmp_path, mode):
     after = _start()
     assert "error" not in after, after
     assert after["key"] == k0 and after["value"] == SECRET
-    assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
-    k1 = saved.read_text().strip()
+    k1 = next(e["key"] for e in kr.load_keyring(data)["keys"] if e["status"] == "previous")
+    if mode == "kill":
+        assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
+    else:
+        assert not saved.exists()
+        assert not (data / ".vault-rotation.json").exists()
     assert kr.find(kr.load_keyring(data), key_fingerprint(k1))["status"] == "previous"
     _assert_quiet_and_whole(data, k0, [k0, k1])
 
