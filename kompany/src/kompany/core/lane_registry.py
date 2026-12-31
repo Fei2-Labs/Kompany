@@ -53,8 +53,9 @@ class LaneRegistry:
         row = self.db.execute("SELECT COUNT(*) AS n FROM lanes").fetchone()
         if int(row["n"] or 0) > 0:
             return
+        # Two first starts at once can both see no lane: OR IGNORE keeps one row.
         self.db.execute(
-            """INSERT INTO lanes (lane_id, name, status, max_concurrent)
+            """INSERT OR IGNORE INTO lanes (lane_id, name, status, max_concurrent)
                VALUES (?, ?, 'healthy', 1)""",
             (DEFAULT_LANE_ID, "main"),
         )
