@@ -48,26 +48,26 @@ def run_migrations_timing(conn: sqlite3.Connection) -> None:
     conn.execute(
         f"""CREATE TABLE IF NOT EXISTS timing_spans (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
-               subject_kind TEXT NOT NULL CHECK {_in_list('subject_kind', SUBJECT_KINDS)},
+               subject_kind TEXT NOT NULL CHECK ({_in_list('subject_kind', SUBJECT_KINDS)}),
                subject_id TEXT,
                parent_id INTEGER,
                project_id TEXT,
                task_type TEXT NOT NULL DEFAULT 'other'
-                   CHECK {_in_list('task_type', TASK_TYPES)},
-               size_class TEXT CHECK {_in_list('size_class', SIZE_CLASSES, nullable=True)},
+                   CHECK ({_in_list('task_type', TASK_TYPES)}),
+               size_class TEXT CHECK ({_in_list('size_class', SIZE_CLASSES, nullable=True)}),
                size_units REAL,
                size_unit_name TEXT
-                   CHECK {_in_list('size_unit_name', SIZE_UNIT_NAMES, nullable=True)},
-               who_role TEXT CHECK {_in_list('who_role', WHO_ROLES, nullable=True)},
+                   CHECK ({_in_list('size_unit_name', SIZE_UNIT_NAMES, nullable=True)}),
+               who_role TEXT CHECK ({_in_list('who_role', WHO_ROLES, nullable=True)}),
                span_date TEXT,
                date_inferred INTEGER NOT NULL DEFAULT 0,
                started_at TEXT,
                ended_at TEXT,
                minutes REAL,
                end_state TEXT NOT NULL DEFAULT 'open'
-                   CHECK {_in_list('end_state', END_STATES)},
-               origin TEXT NOT NULL DEFAULT 'engine' CHECK {_in_list('origin', ORIGINS)},
-               basis TEXT NOT NULL DEFAULT 'measured' CHECK {_in_list('basis', BASES)},
+                   CHECK ({_in_list('end_state', END_STATES)}),
+               origin TEXT NOT NULL DEFAULT 'engine' CHECK ({_in_list('origin', ORIGINS)}),
+               basis TEXT NOT NULL DEFAULT 'measured' CHECK ({_in_list('basis', BASES)}),
                wait_unclear INTEGER NOT NULL DEFAULT 0,
                import_key TEXT UNIQUE,
                run_id TEXT,
@@ -91,7 +91,7 @@ def run_migrations_timing(conn: sqlite3.Connection) -> None:
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                span_id INTEGER,
                project_id TEXT,
-               wait_kind TEXT NOT NULL CHECK {_in_list('wait_kind', WAIT_KINDS)},
+               wait_kind TEXT NOT NULL CHECK ({_in_list('wait_kind', WAIT_KINDS)}),
                ref_id TEXT,
                started_at TEXT NOT NULL,
                ended_at TEXT
