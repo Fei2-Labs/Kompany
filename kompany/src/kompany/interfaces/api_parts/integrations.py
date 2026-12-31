@@ -71,6 +71,9 @@ def connect_email(req: ConnectEmailRequest) -> IntegrationActionResponse:
     This is the founder's job #1 (connect accounts) — once stored, the
     team can actually send email. Verifies before saving so a bad
     password is caught now, not at send time."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("connect e-mail")
     import smtplib
     import ssl
 

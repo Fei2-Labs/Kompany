@@ -159,6 +159,10 @@ class Ticker:
                 self._paused = False
                 return False
             await asyncio.sleep(0.05)
+        if asyncio.get_running_loop().time() >= deadline:
+            # The tick ended between two checks, after the limit: still too late.
+            self._paused = False
+            return False
         return True
 
     async def stop(self) -> None:

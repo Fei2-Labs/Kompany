@@ -101,6 +101,9 @@ class RemoteBackupConfig:
 
 def _s3_client(cfg: RemoteBackupConfig):
     """Lazy-create a boto3 S3 client."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("remote backup S3")
     try:
         import boto3
     except ImportError as exc:

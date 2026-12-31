@@ -189,6 +189,9 @@ def _cap(text: str) -> str:
 # --------------------------------------------------------------------- #
 
 def _navigate(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser navigate")
     url = str(args.get("url", "")).strip()
     if not url:
         return "ERROR: browser_navigate requires a 'url'."
@@ -209,6 +212,9 @@ def _navigate(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _read(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser read")
     page, err = _session(ctx).page()
     if err:
         return err
@@ -220,6 +226,9 @@ def _read(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _find(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser find")
     target = str(args.get("selector") or args.get("text") or "").strip()
     if not target:
         return "ERROR: browser_find requires a 'selector' or 'text'."
@@ -246,6 +255,9 @@ def _find(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _click(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser click")
     target = str(args.get("target") or args.get("selector") or "").strip()
     if not target:
         return "ERROR: browser_click requires a 'target' selector."
@@ -260,6 +272,9 @@ def _click(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _type(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser type")
     target = str(args.get("target") or args.get("selector") or "").strip()
     text = str(args.get("text", ""))
     if not target:
@@ -275,6 +290,9 @@ def _type(args: dict[str, Any], ctx: ToolContext) -> str:
 
 
 def _screenshot(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("browser screenshot")
     page, err = _session(ctx).page()
     if err:
         return err

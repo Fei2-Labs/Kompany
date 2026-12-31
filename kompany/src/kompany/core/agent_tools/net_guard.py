@@ -81,6 +81,9 @@ def check_url(url: str, *, resolver: Callable[[str], list[str]] | None = None) -
 
 
 def _resolve(host: str) -> list[str]:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("host lookup")
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror:

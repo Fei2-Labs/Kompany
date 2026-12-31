@@ -168,3 +168,53 @@ def test_after_a_restore_no_extension_child_starts(restored, tmp_path):
     finally:
         listener.close()
     assert refused and "restart" in refused.lower()
+
+
+# --- browser page actions ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("action,args", [
+    ("_navigate", {"url": "https://example.com"}),
+    ("_read", {}),
+    ("_find", {"selector": "a"}),
+    ("_click", {"target": "a"}),
+    ("_type", {"target": "a", "text": "x"}),
+    ("_screenshot", {}),
+])
+def test_after_a_restore_every_browser_page_action_is_refused(restored, monkeypatch, action, args):
+    import importlib
+
+    browser_tools = importlib.import_module("kompany.core.agent_tools.browser_tools")
+
+    class Session:
+        def page(self):
+            raise AssertionError("the browser page was used after a restore")
+
+    monkeypatch.setattr(browser_tools, "_session", lambda ctx: Session())
+    with pytest.raises(RestartRequired):
+        getattr(browser_tools, action)(args, SimpleNamespace())
+
+
+# --- self-update git ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("function", ["ensure_clone", "start_branch", "push_with_credential"])
+def test_after_a_restore_self_update_git_is_refused(restored, monkeypatch, function, tmp_path):
+    from types import SimpleNamespace as NS
+
+    from kompany.core.self_update import promotion, workspace
+
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        return NS(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(workspace.subprocess, "run", fake_run)
+    with pytest.raises(RestartRequired):
+        if function == "ensure_clone":
+            workspace.ensure_clone(tmp_path)
+        elif function == "start_branch":
+            workspace.start_branch(tmp_path, "example")
+        else:
+            promotion.push_with_credential(tmp_path, "self-update/example",
+                                           promotion.PromotionCredential("ambient", None, None))
+    assert calls == []

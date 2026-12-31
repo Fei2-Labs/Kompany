@@ -610,12 +610,99 @@ def test_an_attempt_that_was_given_up_does_not_copy(dashboard):
     from kompany.interfaces.api_parts.runtime import _restore_in_engine
 
     engine, backup, _client = dashboard
+    backups_dir = Path(engine.settings.data_dir) / "backups"
+    before = sorted(p.name for p in backups_dir.iterdir())
     token = maintenance.enter("example")
     assert maintenance.give_up(token)
     with pytest.raises(RestoreRefused, match="given up"):
         _restore_in_engine(engine, backup["id"], Actor(DASHBOARD), 1.0, token)
     assert engine.db.execute("SELECT 1 FROM audit_log WHERE event_type = 'backup.restored'").fetchone() is None
+    assert engine.db.execute("SELECT 1 FROM audit_log WHERE event_type = 'backup.auto_created'").fetchone() is None
+    assert sorted(p.name for p in backups_dir.iterdir()) == before  # no pre-restore backup was written
     assert not (Path(engine.settings.data_dir) / ".kompany-restore-pending.json").exists()
+
+
+def test_a_swap_error_after_the_copy_committed_answers_restored_and_sets_the_restart_mark(dashboard, monkeypatch):
+    from kompany.core import maintenance, restart_needed, restore_cli
+
+    engine, backup, client = dashboard
+    real_swap = restore_cli._swap
+
+    def swap_then_raise(copy_conn, live):
+        real_swap(copy_conn, live)
+        raise OSError("example after swap")
+
+    monkeypatch.setattr(restore_cli, "_swap", swap_then_raise)
+    r = client.post(f"/backups/{backup['id']}/restore")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["restored"] is True and "example after swap" in body["after_restore_error"]
+    assert engine.db.execute("SELECT 1 FROM audit_log WHERE event_type = 'backup.restored'").fetchone() is not None
+    assert restart_needed.pending_here() is not None and maintenance.active()
+
+
+def test_status_is_readable_under_maintenance_after_a_restore(dashboard):
+    from kompany.core import maintenance, restart_needed
+
+    engine, backup, client = dashboard
+    r = client.post(f"/backups/{backup['id']}/restore")
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    assert maintenance.active() and restart_needed.pending_here() is not None
+    s = client.get("/status")
+    assert s.status_code == 200, s.text
+    assert s.json()["restart_required"] is True
+
+
+def test_a_cancelled_restore_starts_a_worker_that_was_stopping(dashboard, monkeypatch):
+    engine, backup, client = dashboard
+    started, release = asyncio.Event(), asyncio.Event()
+    starts = []
+
+    async def slow_stop():
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(engine.watchdog, "stop", slow_stop)
+    monkeypatch.setattr(engine.watchdog, "start", lambda: starts.append("watchdog"))
+    monkeypatch.setattr(engine.ticker, "start", lambda: starts.append("ticker"))
+
+    async def scenario():
+        async with _async_client(client) as c:
+            request = asyncio.ensure_future(c.post(f"/backups/{backup['id']}/restore"))
+            await _until(started.is_set)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            await asyncio.sleep(0.05)
+            release.set()
+            await asyncio.sleep(0.15)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+    assert "watchdog" in starts
+
+
+def test_a_tick_that_ends_just_after_the_limit_is_refused():
+    from kompany.core.ticker import Ticker
+
+    ticker = Ticker(engine=None, ticks=object())
+
+    async def scenario():
+        ticker._in_tick = True
+
+        async def end_tick():
+            await asyncio.sleep(0.13)
+            ticker._in_tick = False
+
+        task = asyncio.create_task(end_tick())
+        ok = await ticker.drain(0.12)
+        await task
+        return ok, ticker._paused
+
+    ok, paused = asyncio.run(scenario())
+    assert ok is False and paused is False
 
 
 def test_giving_up_is_too_late_once_the_copy_begins():

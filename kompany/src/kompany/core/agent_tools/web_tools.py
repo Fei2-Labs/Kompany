@@ -70,6 +70,9 @@ def _cap(text: str) -> str:
 
 
 def _web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("web fetch")
     url = str(args.get("url", "")).strip()
     if not url:
         return "ERROR: web_fetch requires a 'url'."

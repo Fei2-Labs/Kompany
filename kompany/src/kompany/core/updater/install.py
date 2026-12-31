@@ -60,6 +60,9 @@ def layout(data_dir: Path | str, executable: str | None = None) -> dict[str, Any
 
 
 def create_venv(release_dir: Path, *, run: Callable[..., Any] | None = None, python: str | None = None) -> Path:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("updater virtualenv")
     runner = run or subprocess.run
     release_dir.mkdir(parents=True, exist_ok=True)
     venv = release_dir / "venv"
@@ -89,6 +92,9 @@ def pip_install(release_dir: Path, wheels: list[Path], *, extras: str = "api,mcp
 
 
 def installed_version(release_dir: Path, package: str = "kompany", *, run: Callable[..., Any] | None = None) -> str | None:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("updater version check")
     runner = run or subprocess.run
     py = venv_python(release_dir)
     code = f"from importlib.metadata import version; print(version({package!r}))"

@@ -10,6 +10,7 @@ reason written next to it.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -22,7 +23,7 @@ WAY_OUT = re.compile(
     r'|sse_client|stdio_client|imaplib|poplib|ftplib|http\.client|requests\.(get|post|put|request|Session)'
     r'|aiohttp|websockets?\.connect|asyncio\.open_connection|socket\.socket\('
     r'|subprocess\.(Popen|run|call|check_output|check_call)|create_subprocess_(exec|shell)'
-    r'|os\.(system|popen|exec\w*|spawn\w*)\(|runner\.(start|resume)\('
+    r'|os\.(system|popen|exec\w*|spawn\w*)\(|runner\.(start|resume)\(|\.page\(|(?<![\w.])_git\('
 )
 
 GUARDED = "guarded"
@@ -31,6 +32,7 @@ LOCAL = "local only: "
 REGISTRY = {
     "channels/email_in.py": GUARDED,  # IMAP login
     "channels/telegram.py": GUARDED,
+    "core/agent_tools/browser_tools.py": GUARDED,  # every page action: navigate, read, find, click, type, screenshot
     "core/agent_tools/mcp_client.py": GUARDED,  # every MCP session (sse and stdio), tool calls, the tool list
     "core/agent_tools/net_guard.py": GUARDED,  # check_url: web and browser tools, extensions, update feed
     "core/agent_tools/web_tools.py": GUARDED,
@@ -107,9 +109,32 @@ def test_every_way_out_is_listed():
     assert unlisted == [], f"new way out of the machine, list it and guard it: {unlisted}"
 
 
+def _unguarded_functions(name: str) -> list[str]:
+    """Functions whose own body has a way-out call but no check (a check elsewhere in the file is not enough)."""
+    src = (SRC / name).read_text()
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    missing = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = ast.get_source_segment(src, node) or ""
+            if WAY_OUT.search(body) and not any(k in body for k in ("refuse_outbound", "check_url", "pending_text")):
+                missing.append(node.name)
+    return sorted(missing)
+
+
 def test_every_guarded_way_out_has_the_check():
-    missing = [name for name, why in REGISTRY.items() if why == GUARDED
-               and "refuse_outbound" not in (SRC / name).read_text() and "pending_text" not in (SRC / name).read_text()]
+    missing = []
+    for name, why in REGISTRY.items():
+        if why != GUARDED:
+            continue
+        text = (SRC / name).read_text()
+        if "refuse_outbound" not in text and "pending_text" not in text:
+            missing.append(name)
+        else:
+            missing.extend(f"{name}:{fn}" for fn in _unguarded_functions(name))
     assert missing == []
 
 

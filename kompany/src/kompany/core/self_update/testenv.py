@@ -44,6 +44,9 @@ def _venv_python(venv: Path) -> Path:
 
 def _can_run_suite(python: str) -> bool:
     """The interpreter already has the test runner and the API extras."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update test probe")
     try:
         probe = subprocess.run([python, "-c", "import pytest, fastapi"],
                                capture_output=True, timeout=60)

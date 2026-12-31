@@ -57,6 +57,15 @@ class _MaintenanceGate:
 
         path = scope.get("path", "")
         if maintenance.active() and path != "/health":
+            # After a restore the banner still reads /status (only the restart flag); during the
+            # restore and its wait /status stays closed, and the old login cookie may no longer fit.
+            if path == "/status":
+                from kompany.core.restart_needed import pending_text
+
+                if pending_text() is not None:
+                    from fastapi.responses import JSONResponse
+
+                    return await JSONResponse({"restart_required": True})(scope, receive, send)
             from fastapi.responses import JSONResponse
 
             return await JSONResponse({"detail": maintenance.text()}, status_code=503)(scope, receive, send)

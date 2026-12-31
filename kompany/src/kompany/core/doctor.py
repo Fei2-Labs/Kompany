@@ -106,7 +106,7 @@ def check_stored_credentials(engine: Any) -> dict[str, Any]:
     from kompany.core.restore_cli import key_check
     from kompany.state.credentials import CLOSED_LOGIN_TEXT
 
-    keys = key_check(engine.db.conn, engine.settings.vault_key)
+    keys = key_check(engine.db, engine.settings.vault_key)
     if not keys["unopened"]:
         return node("stored_credentials", "Stored credentials", "ok",
                     f"{keys['total']} stored credentials, all open with the current key")
@@ -271,7 +271,7 @@ def check_access(engine: Any) -> dict[str, Any]:
     from kompany.core.restore_cli import key_check
     from kompany.state.credentials import CLOSED_LOGIN_TEXT
 
-    if _login_closed(engine, key_check(engine.db.conn, engine.settings.vault_key)["unopened"]):
+    if _login_closed(engine, key_check(engine.db, engine.settings.vault_key)["unopened"]):
         return node("access", "API access", "fail", CLOSED_LOGIN_TEXT,
                     "Run `kompany credential-set web_dashboard_token`, restart Kompany, log in with the new token.")
     token = bool(getattr(engine.settings, "web_dashboard_token", ""))

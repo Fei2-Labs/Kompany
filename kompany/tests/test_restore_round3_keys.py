@@ -507,3 +507,51 @@ def test_the_prompt_before_the_typed_sentence_states_no_false_reason(monkeypatch
         restore(backup_id=None, config=None, after_failed_restore=False, keep_current=True, as_json=False)
     assert asked == ["typed"]
     assert "damaged" not in capsys.readouterr().out.lower()
+
+
+def test_a_blob_credential_does_not_stop_the_start(folder):
+    from kompany.core.engine import KompanyEngine
+    from kompany.state.credentials import CredentialDoesNotOpen
+
+    data, _backup = folder
+    first = KompanyEngine()
+    first.credentials.set("openai_api_key", "example value")
+    first.credentials.set("anthropic_api_key", "example other value")
+    first.db.close()
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'anthropic_api_key'",
+                 (sqlite3.Binary(b"\x00\x01\x02"),))
+    conn.commit()
+    conn.close()
+    engine = KompanyEngine()
+    try:
+        assert "anthropic_api_key" in engine.settings._unopened_credentials
+        with pytest.raises(CredentialDoesNotOpen, match="anthropic_api_key"):
+            engine.credentials.get("anthropic_api_key")
+    finally:
+        engine.db.close()
+
+
+def test_doctor_reads_stored_credentials_through_the_locked_database():
+    from types import SimpleNamespace
+
+    from kompany.core.doctor import check_access, check_stored_credentials
+
+    class Result:
+        def fetchall(self):
+            return []
+
+    class LockedDb:
+        @property
+        def conn(self):
+            raise AssertionError("doctor read through the raw connection")
+
+        def execute(self, sql, params=()):
+            assert "credential_vault" in sql
+            return Result()
+
+    engine = SimpleNamespace(
+        db=LockedDb(),
+        settings=SimpleNamespace(vault_key=None, _unopened_credentials=(), web_dashboard_token="example"))
+    assert check_stored_credentials(engine)["status"] == "ok"
+    assert check_access(engine)["status"] == "ok"

@@ -167,7 +167,8 @@ class CredentialVaultStore:
             return None
         try:
             return self._fernet().decrypt(row["ciphertext"].encode("utf-8")).decode("utf-8")
-        except InvalidToken as exc:
+        except (InvalidToken, AttributeError, ValueError, TypeError) as exc:
+            # A value that is not a text token (for example a BLOB) does not open either.
             raise CredentialDoesNotOpen(name) from exc
 
     def delete(self, name: str) -> dict[str, Any]:

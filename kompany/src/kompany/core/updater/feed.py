@@ -108,6 +108,9 @@ def _headers(token: str | None, accept: str = "application/vnd.github+json") -> 
 
 def _get(url: str, *, token: str | None, accept: str, fetch: Callable[..., Any] | None, **kw: Any) -> Any:
     """GET through the SSRF guard (redirect hops re-checked); ``fetch`` is httpx.get-compatible."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("update feed")
     import httpx
 
     from kompany.core.agent_tools.net_guard import fetch_with_guard

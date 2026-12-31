@@ -23,9 +23,17 @@ def vault_status(
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output"),
 ):
     """Every key's id, status and backups, and any unfinished step. Works when the engine cannot start."""
+    from kompany.core.data_folder import FolderBusy, data_folder
     from kompany.core.vault_admin import status
 
-    result = status(_data_dir(config))
+    data_dir = _data_dir(config)
+    try:
+        if data_dir.exists():
+            data_folder(data_dir).hold()  # every Kompany command holds the shared lock until it ends
+    except FolderBusy as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    result = status(data_dir)
     if as_json:
         console.print_json(data=result)
         return

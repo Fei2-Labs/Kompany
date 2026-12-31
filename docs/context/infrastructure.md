@@ -89,7 +89,7 @@ Multi-user support is deferred but architecturally unblocked.
 ## backup
 Automatic two-layer backup: local snapshots and optional remote storage.
 
-**Meaning:** Local: engine copies the SQLite file as a timestamped snapshot on each heartbeat, retaining the most recent N copies (default 7 days), auto-cleaning older ones. Remote: user-configurable remote storage (S3, Google Drive, Dropbox) via adapter pattern, uploaded periodically by heartbeat. Backup scope: entire SQLite database (ledger, projects, memories, audit log, checkpoints) + soul files + user configuration. LLM provider credentials are excluded — user manages those separately. Restore via `kompany restore --from <backup_path>`, replacing the current database and resuming from checkpoint on restart. All backup logic is pure code, no LLM dependency.
+**Meaning:** Local: engine copies the SQLite file as a timestamped snapshot on each heartbeat, retaining the most recent N copies (default 7 days), auto-cleaning older ones. Remote: user-configurable remote storage (S3, Google Drive, Dropbox) via adapter pattern, uploaded periodically by heartbeat. Backup scope: entire SQLite database (ledger, projects, memories, audit log, checkpoints) + soul files + user configuration. LLM provider credentials are excluded — user manages those separately. Restore via `kompany restore <backup id>` (flags `--after-failed-restore`, `--keep-current`, `--config`, `--json`), writing the backup into the same database file in one transaction (not replacing the file) and resuming from checkpoint on restart. All backup logic is pure code, no LLM dependency.
 
 **Implication:** Backup is infrastructure-level, same tier as checkpoint-and-resume. Must work even when LLM quota is exhausted.
 

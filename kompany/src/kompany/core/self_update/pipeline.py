@@ -278,6 +278,9 @@ def _run_tests(clone: Path, settings: Any) -> str:
     ``_TEST_TAIL_LINES`` lines of combined output (honest-assessment:
     red tests still get filed, prominently marked — PRD D4).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update test run")
     cmd = shlex.split(str(settings.self_update_test_cmd))
     if cmd and cmd[0] in ("python", "python3"):
         try:

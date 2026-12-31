@@ -810,12 +810,20 @@ class KompanyEngine(
                     await worker.stop()
                 else:
                     stopping = asyncio.ensure_future(worker.stop())
-                    done, _ = await asyncio.wait({stopping}, timeout=max(0.1, deadline - loop.time()))
+
+                    def _start_late(_task, w=worker, call=stop_call):
+                        if call == getattr(self, "_stop_calls", 0) and not (
+                                maintenance.active() and maintenance.copying()):
+                            w.start()
+
+                    try:
+                        done, _ = await asyncio.wait({stopping}, timeout=max(0.1, deadline - loop.time()))
+                    except asyncio.CancelledError:
+                        # The restore request was cancelled while this worker was stopping. It is not in
+                        # _stopped_workers yet; start it again when its stop ends (as for a timeout).
+                        stopping.add_done_callback(_start_late)
+                        raise
                     if not done:
-                        def _start_late(_task, w=worker, call=stop_call):
-                            if call == getattr(self, "_stop_calls", 0) and not (
-                                    maintenance.active() and maintenance.copying()):
-                                w.start()
                         stopping.add_done_callback(_start_late)
                         raise TimeoutError("it did not stop in time")
                     stopping.result()

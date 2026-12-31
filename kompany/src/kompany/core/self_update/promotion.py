@@ -60,6 +60,9 @@ def repo_slug(origin_url: str) -> str | None:
 
 
 def origin_slug(clone: Path) -> str | None:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     proc = _git(clone, "remote", "get-url", "origin")
     return repo_slug(proc.stdout) if proc.returncode == 0 else None
 
@@ -101,6 +104,9 @@ def load_credential(*, ambient_ok: bool, path: Path | None = None) -> tuple[Prom
 
 def push_with_credential(clone: Path, branch: str, cred: PromotionCredential) -> tuple[bool, str]:
     """Push the proposal branch. Never a default branch, whatever the token."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     if not branch.startswith(PROPOSAL_BRANCH_PREFIX):
         return False, "refusing to push a non-proposal branch"
     args: list[str] = []
@@ -146,6 +152,9 @@ def open_pull_request(clone: Path, slug: str, branch: str, title: str, body: str
 
 def export_patch(clone: Path, branch: str, data_dir: Path, proposal_id: str) -> tuple[Path | None, str]:
     """Non-maintainer path: write ``<data_dir>/self_update/patches/<id>.patch``."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     base = default_branch(clone)
     proc = _git(clone, "format-patch", "--stdout", f"{base}..{branch}")
     if proc.returncode != 0:

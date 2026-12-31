@@ -507,10 +507,14 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
     from kompany.state.audit import AuditLog
     from kompany.state.backup import BackupUnderOtherKey, refuse_unless_vault_opens
 
+    if may_copy is not None and not may_copy():
+        # Checked before any write (the backup, its audit row, the copy and the mark).
+        raise RestoreRefused("this restore was given up before the copy; nothing was changed")
     live = hold.conn
     live.execute("PRAGMA synchronous=FULL")
     key = key or _vault_key(data_dir)  # a running engine passes the key its vault store uses
     audit = AuditLog(_HeldConnection(live))
+    swap_error: str | None = None
     prepared = manager.prepare_restore(backup_id)
     try:
         try:
@@ -617,11 +621,21 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
             attempt["auto_backup_sha256"] = attempt["rescue_backup_sha256"]
         chain = mark if (rescue and mark) else {"attempts": []}
         chain["attempts"] = list(chain["attempts"]) + [attempt]
-        if may_copy is not None and not may_copy():
-            raise RestoreRefused("this restore was given up before the copy; nothing was changed")
         _write_mark(data_dir, chain)  # earlier attempts stay until this one is verified
         _check_lock(db_path, "before the copy")
-        _swap(copy.conn, live)  # the commit of this copy is the boundary
+        try:
+            _swap(copy.conn, live)  # the commit of this copy is the boundary
+        except Exception as swap_exc:  # noqa: BLE001 -- the swap may have committed before it was raised
+            committed = False
+            try:
+                row = live.execute("SELECT value FROM company_config WHERE key = ?",
+                                   (RESTORE_ID_KEY,)).fetchone()
+                committed = bool(row and row[0] == restore_id)
+            except Exception:  # noqa: BLE001 -- cannot tell: treated as not committed
+                committed = False
+            if not committed:
+                raise
+            swap_error = f"{type(swap_exc).__name__}: {swap_exc}"
     except (RestoreRefused, RestoreUnverified, BackupUnderOtherKey):
         raise
     except Exception as exc:
@@ -650,11 +664,16 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
               "other_programs": {"checked": hold.report.status, "unreadable": hold.report.unreadable,
                                  **({"note": "Other programs could not be checked; the database lock protected "
                                              "the restore."} if hold.report.status == "unknown" else {})}}
+    after_errors: list[str] = []
+    if swap_error:
+        after_errors.append(f"the copy reported an error after it was written: {swap_error}")
     try:
         _after_the_copy(data_dir, db_path, live, key, attempt, result)
     except Exception as exc:  # noqa: BLE001 -- the restore happened; say what failed after it
-        result["after_restore_error"] = (f"restored; restart Kompany; this step after the restore failed: "
-                                         f"{type(exc).__name__}: {exc}. The mark stays; the next start checks again")
+        after_errors.append(f"this step after the restore failed: {type(exc).__name__}: {exc}. The mark stays; "
+                            "the next start checks again")
+    if after_errors:
+        result["after_restore_error"] = "restored; restart Kompany; " + "; ".join(after_errors)
     return result
 
 
