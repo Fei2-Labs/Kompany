@@ -74,7 +74,7 @@ def _terminal_ask(text: str) -> str:
     """A person at a terminal answers; without a terminal the answer is empty (nothing is chosen)."""
     if not sys.stdin.isatty():
         return ""
-    console.print(text, end="")
+    console.print(text, end=" ", markup=False)  # "[r]" is text here, not a colour
     try:
         return input()
     except EOFError:
@@ -162,3 +162,29 @@ def vault_rotate_key(
         console.print(f"Delete {from_file} once the key is stored safely.")
     for note in report["notes"]:
         console.print(note)
+
+
+@vault_app.command("retire-key")
+def vault_retire_key(
+    key_id: str = typer.Argument(..., help="The key's id (see `kompany vault status`)"),
+    config: str = typer.Option(None, "--config", "-c"),
+    also: list[str] = typer.Option([], "--also", help="One more folder to search for backups (repeatable)"),
+):
+    """Withdraw a previous key for good, when no backup uses it. Kompany must be stopped; needs a terminal."""
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.vault_admin import VaultCommandRefused
+    from kompany.core.vault_retire import retire_key
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
+    from kompany.state.vault_keyring import KeyringError
+
+    if not sys.stdin.isatty():
+        console.print("[red]retiring a key needs a person at a terminal; nothing was changed[/red]")
+        raise typer.Exit(1)
+    try:
+        lines = retire_key(_data_dir(config), key_id, [Path(a) for a in also], _terminal_ask)
+    except (VaultCommandRefused, FolderInUse, FolderBusy, KeyringError, DescriptorCheckFailed,
+            GuardedFileOpened) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    for line in lines:
+        console.print(line, markup=False)

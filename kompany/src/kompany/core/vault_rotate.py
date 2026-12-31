@@ -134,8 +134,8 @@ def save_new_key(path_text: str, key: str, data_dir: Path) -> Path:
     return path
 
 
-def enough_space(data_dir: Path) -> str | None:
-    """``None`` when the disk has room for the rotation (twice the database, plus 10 MB); else why not."""
+def enough_space(data_dir: Path, times: int = 2) -> str | None:
+    """``None`` when the disk has room (``times`` the database, plus 10 MB); else why not."""
     import shutil
 
     size = 0
@@ -144,7 +144,7 @@ def enough_space(data_dir: Path) -> str | None:
             size += os.stat(Path(data_dir) / name).st_size  # stat only: SQLite's lock may be held
         except FileNotFoundError:
             pass
-    need = 2 * size + 10 * 1024 * 1024
+    need = times * size + 10 * 1024 * 1024
     free = shutil.disk_usage(data_dir).free
     if free < need:
         return (f"there is not enough free disk space in {data_dir} ({free // (1024 * 1024)} MB free, about "
