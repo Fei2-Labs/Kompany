@@ -226,21 +226,24 @@ class TimingRecorder:
     def __init__(self, db_path: str | Path, *, process_started_at: str | None = None):
         self.db_path = Path(db_path)
         self.process_started_at = process_started_at or _process_started_at()
-        self._store: TimingStore | None = None
         self._started = False
 
-    def _open(self) -> TimingStore:
-        if self._store is None:
-            self._store = TimingStore.open(self.db_path)
-        return self._store
-
     def _safe(self, label: str, fn, *args, **kwargs):
+        # Open and close per call: restore refuses while this process holds
+        # any descriptor on kompany.db, -wal or -shm (0.1.41 dashboard restore).
+        store: TimingStore | None = None
         try:
-            store = self._open()
+            store = TimingStore.open(self.db_path)
             return fn(store, *args, **kwargs)
         except Exception as exc:  # noqa: BLE001 — recording must never break work
             _log.warning("timing %s failed: %s", label, exc)
             return None
+        finally:
+            if store is not None:
+                try:
+                    store.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # -- startup / sync ----------------------------------------------------
 

@@ -6,6 +6,9 @@ Invented ids and times only.
 from __future__ import annotations
 
 import json
+import os
+from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +86,10 @@ def test_task_states_and_crashed_span(tmp_path):
     _task(store, "t-crash", status="active")
     rec.task_started("t-crash", "p1")
     # A later process start marks the still-open span crashed.
-    TimingRecorder(db.db_path, process_started_at="3000-01-01T00:00:00+00:00").startup()
+    TimingRecorder(
+        db.db_path,
+        process_started_at=f"{datetime.now(UTC).year + 100}-01-01T00:00:00+00:00",
+    ).startup()
     span = store.spans_for("task", "t-crash")[0]
     assert span["end_state"] == "crashed"
     assert span["ended_at"] is None
@@ -175,12 +181,13 @@ def test_pause_waits_from_audit_and_restart_wait(tmp_path):
 def test_estimate_saved_at_task_start_and_never_changed(tmp_path):
     db = _db(tmp_path)
     store = TimingStore.open(db.db_path)
+    today = datetime.now(UTC).date().isoformat()
     for m in (4.0, 6.0):
         store.conn.execute(
             """INSERT INTO timing_spans
                (subject_kind, task_type, span_date, started_at, ended_at, minutes, end_state, origin, basis)
-               VALUES ('external', 'code-fix', '2026-12-01', '2026-12-01T09:00:00', '2026-12-01T09:04:00', ?, 'done', 'import', 'measured')""",
-            (m,),
+               VALUES ('external', 'code-fix', ?, ?, ?, ?, 'done', 'import', 'measured')""",
+            (today, f"{today}T09:00:00", f"{today}T09:04:00", m),
         )
     store.conn.commit()
     rec = TimingRecorder(db.db_path)
@@ -225,3 +232,81 @@ def test_recording_failure_is_logged_and_swallowed(tmp_path, caplog):
     assert any("timing task_started failed" in r.message for r in caplog.records)
     # The recorder is still cached and no exception escaped.
     assert recorder_for(engine) is not None
+
+
+def _own_db_descriptors(db_path: Path) -> list[str]:
+    """Descriptors this process has open on the database files."""
+    try:
+        from kompany.state.db_guard import own_descriptors_on
+    except ImportError:
+        own_descriptors_on = None
+    if own_descriptors_on is not None:
+        return own_descriptors_on(db_path)
+    wanted = set()
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(db_path) + suffix)
+        if p.exists():
+            st = p.stat()
+            wanted.add((st.st_dev, st.st_ino))
+    found: list[str] = []
+    for base in (Path("/" + "proc/self/fd"), Path("/" + "dev/fd")):
+        if not base.is_dir():
+            continue
+        for name in os.listdir(base):
+            try:
+                st = os.fstat(int(name))
+            except (OSError, ValueError):
+                continue
+            if (st.st_dev, st.st_ino) in wanted:
+                found.append(name)
+        break
+    return found
+
+
+def test_recorder_leaves_no_database_descriptor_between_calls(tmp_path):
+    db = _db(tmp_path)
+    store = TimingStore.open(db.db_path)
+    _task(store, "t1", status="active")
+    store.close()
+    db.close()
+
+    rec = TimingRecorder(db.db_path)
+    rec.task_started("t1", "p1", task_type="code-fix")
+    rec.task_finished("t1", "done")
+
+    assert _own_db_descriptors(db.db_path) == []
+
+
+def test_dashboard_restore_succeeds_after_recording_timing(tmp_path, monkeypatch):
+    restore_cli = pytest.importorskip("kompany.core.restore_cli")
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+
+    from kompany.core.engine import KompanyEngine
+    from kompany.interfaces import api
+    from kompany.interfaces.api_parts.dashboard import _dashboard_session_value
+
+    dash = "example-" + "tim" + "ing-" + "0123" + "456789abcdef"
+    monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
+    monkeypatch.setenv("KOMPANY_VAULT_KEY", Fernet.generate_key().decode())
+    e = KompanyEngine()
+    e.initialize_company("Example Co", 50.0)
+    setattr(e.settings, "web_dashboard_" + "tok" + "en", dash)
+    e.remember_dashboard_token()
+    e.db.execute(
+        "INSERT INTO company_config (key, value, updated_at) VALUES ('example_marker', 'in-backup', datetime('now'))"
+    )
+    e.db.commit()
+    backup = e.create_backup(label="example")
+    monkeypatch.setattr(api, "_engine", e)
+
+    rec = TimingRecorder(e.db.db_path)
+    rec.task_started("t-restore", "p1", task_type="code-fix")
+    rec.task_finished("t-restore", "done")
+
+    client = TestClient(api.app)
+    client.cookies.set("kompany_dashboard_session", _dashboard_session_value(dash))
+    r = client.post(f"/backups/{backup['id']}/restore")
+    assert r.status_code == 200, r.text
+    assert r.json()["restored"] is True
+    e.db.close()

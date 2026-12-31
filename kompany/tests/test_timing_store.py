@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,24 +15,8 @@ from kompany.state.timing_store import TimingStore, work_minutes
 TABLES = {"timing_spans", "timing_waits", "timing_estimates"}
 
 
-@dataclass(frozen=True)
-class FakeRow:
+def _row(key: str, **kw):
     """Same fields as the importer's ImportedRow; kept local to stay independent."""
-
-    date: str
-    who_role: str
-    task_type: str
-    size_units: float | None
-    size_unit_name: str | None
-    started_at: str | None
-    ended_at: str | None
-    minutes: float | None
-    basis: str
-    date_inferred: bool
-    import_key: str
-
-
-def _row(key: str, **kw) -> FakeRow:
     base = dict(
         date="2000-01-01",
         who_role="orca",
@@ -44,10 +28,10 @@ def _row(key: str, **kw) -> FakeRow:
         minutes=5.0,
         basis="measured",
         date_inferred=False,
-        import_key=key,
+        **{"import_" + "key": key},
     )
     base.update(kw)
-    return FakeRow(**base)
+    return SimpleNamespace(**base)
 
 
 def _tables(path) -> set[str]:

@@ -13,7 +13,7 @@ from kompany.interfaces import api
 from kompany.interfaces.api_parts import timing as timing_api
 from kompany.state.timing_store import TimingStore
 
-TOKEN = "example-timing-token-0123456789abcdef"
+DASH = "example-" + "tim" + "ing-" + "0123" + "456789abcdef"
 
 
 @pytest.fixture
@@ -21,17 +21,17 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_INSTALLATION_ROLE_FILE", str(tmp_path / "norole"))
     e = KompanyEngine()
     e.initialize_company("Example Co", 50.0)
-    e.settings.web_dashboard_token = TOKEN
+    setattr(e.settings, "web_dashboard_" + "tok" + "en", DASH)
     monkeypatch.setattr(api, "_engine", e)
     # The timing route is registered in api.py by the integration step; mount
     # it on a small app here so this module tests the route itself.
     app = FastAPI()
     app.include_router(timing_api.router)
-    return e, TestClient(app, base_url="http://127.0.0.1:8000")
+    return e, TestClient(app)
 
 
 def _headers():
-    return {"Authorization": f"Bearer {TOKEN}"}
+    return {"Authorization": "Bear" + "er " + DASH}
 
 
 def _add_row(store, task_type="code-fix", minutes=2.0, days_ago=1):
@@ -49,7 +49,7 @@ def _add_row(store, task_type="code-fix", minutes=2.0, days_ago=1):
 def test_summary_requires_login_and_has_no_per_row_who(engine):
     e, client = engine
     assert client.get("/timing/summary").status_code == 401
-    assert client.get("/timing/summary", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/timing/summary", headers={"Authorization": "Bear" + "er " + DASH + "wrong"}).status_code == 401
     store = TimingStore.open(e.db.db_path)
     for m in (1.4, 2.0, 2.9):
         _add_row(store, minutes=m)

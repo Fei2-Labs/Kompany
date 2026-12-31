@@ -122,12 +122,16 @@ class TimingStore:
     def open(cls, db_path: str | Path, *, busy_timeout_ms: int = 250) -> "TimingStore":
         """Writable connection with a short busy timeout; creates the tables."""
         conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=busy_timeout_ms / 1000)
-        conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
-        store = cls(conn)
-        with store._lock:
-            run_migrations_timing(conn)
-            conn.commit()
-        return store
+        try:
+            conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+            store = cls(conn)
+            with store._lock:
+                run_migrations_timing(conn)
+                conn.commit()
+            return store
+        except BaseException:
+            conn.close()
+            raise
 
     @classmethod
     def open_readonly(cls, db_path: str | Path) -> "TimingStore":
