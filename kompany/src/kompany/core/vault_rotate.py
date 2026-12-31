@@ -92,25 +92,64 @@ def new_key(*, ask: bool, from_stdin: bool, from_file: str | None) -> tuple[str,
         return sys.stdin.readline().strip(), "standard input"
     if from_file:
         path = Path(from_file)
-        kr.check_private(path)
-        return path.read_text().strip(), "key file given"
+        try:
+            kr.check_private(path)
+            return path.read_text().strip(), "key file given"
+        except FileNotFoundError as exc:
+            raise RotationRefused(f"{path} does not exist. Nothing was changed") from exc
+        except kr.KeyringError as exc:
+            raise RotationRefused(f"{exc}. Nothing was changed") from exc
+        except OSError as exc:
+            raise RotationRefused(f"{path} cannot be read ({exc.strerror}). Nothing was changed") from exc
     return Fernet.generate_key().decode("utf-8"), "generated"
 
 
-def save_new_key(path_text: str, key: str, data_dir: Path) -> Path:
-    """Keep a copy of a generated key (0600, new file, not in a data folder), fsync file and folder."""
+def check_save_path(path_text: str, data_dir: Path) -> Path:
+    """Where a copy of a generated key may go: a new file outside every data folder (nothing is written)."""
     path = Path(path_text).expanduser().resolve()
     for folder in [Path(data_dir).resolve()] + [f.resolve() for f in registered_data_folders() if f.exists()]:
         if folder == path.parent or folder in path.parents:
             raise RotationRefused(f"{path} is inside the data folder {folder}, where backups and exports could "
                                   "take it along; choose another place. Nothing was changed")
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # an existing file: refused
+    if path.exists() or path.is_symlink():
+        raise RotationRefused(f"{path} already exists; Kompany writes the copy only into a new file. Nothing was "
+                              "changed")
+    if not path.parent.is_dir():
+        raise RotationRefused(f"the folder {path.parent} does not exist. Nothing was changed")
+    return path
+
+
+def save_new_key(path_text: str, key: str, data_dir: Path) -> Path:
+    """Keep a copy of a generated key (0600, new file, not in a data folder), fsync file and folder."""
+    path = check_save_path(path_text, data_dir)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # an existing file: refused
+    except FileExistsError as exc:
+        raise RotationRefused(f"{path} already exists; Kompany writes the copy only into a new file") from exc
     with os.fdopen(fd, "w") as fh:
         fh.write(key)
         fh.flush()
         os.fsync(fh.fileno())
     kr._fsync_folder(path.parent)
     return path
+
+
+def enough_space(data_dir: Path) -> str | None:
+    """``None`` when the disk has room for the rotation (twice the database, plus 10 MB); else why not."""
+    import shutil
+
+    size = 0
+    for name in ("kompany.db", "kompany.db-wal"):
+        try:
+            size += os.stat(Path(data_dir) / name).st_size  # stat only: SQLite's lock may be held
+        except FileNotFoundError:
+            pass
+    need = 2 * size + 10 * 1024 * 1024
+    free = shutil.disk_usage(data_dir).free
+    if free < need:
+        return (f"there is not enough free disk space in {data_dir} ({free // (1024 * 1024)} MB free, about "
+                f"{need // (1024 * 1024) + 1} MB needed)")
+    return None
 
 
 # -- the rotation ------------------------------------------------------------------------
@@ -142,7 +181,8 @@ def describe_state(data_dir: Path, old_fp: str, new_fp: str) -> str:
     s = _state(data_dir)
     if s["database"] == new_fp:
         tail = ("the database already uses the new key {new}; " + (
-            "the key file holds it too. It is done" if s["key_file"] == new_fp else
+            "the key ring and the key file hold it too. The rotation took effect; the next start of Kompany "
+            "finishes the rest (no command needed)" if s["key_file"] == new_fp and s["ring_current"] == new_fp else
             "the key file does not yet: the next start of Kompany corrects it (no command needed)"))
     elif s["database"] == old_fp:
         tail = ("the database still uses the old key {old}. Kompany keeps using it; run "
@@ -152,10 +192,54 @@ def describe_state(data_dir: Path, old_fp: str, new_fp: str) -> str:
     return tail.format(new=kr.key_id(new_fp), old=kr.key_id(old_fp))
 
 
+def _checks(data_dir: Path, ring: dict | None, fp1: str) -> None:
+    """Everything that refuses before a change; run before the lock (early answer) and again inside it."""
+    progress = read_progress(data_dir)
+    if (progress or {}).get("flow") == "compromised":
+        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
+                              "--compromised --resume` first. Nothing was changed")
+    if progress is not None:
+        raise RotationRefused("an earlier rotation has not finished; start Kompany once (it finishes or settles "
+                              "it) or run `kompany vault status`. Nothing was changed")
+    if ring is None:
+        raise RotationRefused("this folder has no key ring yet; start Kompany once (it sets the ring up), then "
+                              "rotate. Nothing was changed")
+    if any(e["status"] == "retiring" for e in ring["keys"]):
+        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
+                              "--compromised --resume` first. Nothing was changed")
+    if kr.find(ring, fp1) is not None:
+        raise RotationRefused("the new key was used before in this folder; use a new one. Nothing was changed")
+    if sum(1 for e in ring["keys"] if e["status"] == "previous") >= MAX_PREVIOUS:
+        raise RotationRefused(f"there are already {MAX_PREVIOUS} previous keys; retire the ones no backup uses "
+                              "(`kompany vault status`, `kompany vault retire-key <id>`) first. Nothing was changed")
+
+
+def _load_ring(data_dir: Path) -> dict | None:
+    try:
+        return kr.load_keyring(data_dir)
+    except kr.KeyringError as exc:
+        raise RotationRefused(f"{exc}. Nothing was changed") from exc
+    except OSError as exc:
+        raise RotationRefused(f"the key ring cannot be read ({type(exc).__name__}: {exc}). Nothing was changed") \
+            from exc
+
+
+def _done_anyway(data_dir: Path, fp1: str) -> None:
+    """After an error late in the rotation: when the disk shows the new key everywhere, the progress file goes."""
+    try:
+        s = _state(data_dir)
+        if s["database"] == s["ring_current"] == s["key_file"] == fp1:
+            progress_path(data_dir).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 — the next start settles it instead
+        pass
+
+
 def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_file: str | None = None,
            save_to: str | None = None) -> dict:
-    from kompany.core.vault_admin import folder_alone
-    from kompany.core.vault_start import _opens_all, _rows
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.vault_admin import VaultCommandRefused, folder_alone
+    from kompany.core.vault_start import _opens, _rows
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
 
     data_dir = Path(data_dir)
     if save_to and (ask or from_stdin or from_file):
@@ -163,67 +247,94 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     key1, source = new_key(ask=ask, from_stdin=from_stdin, from_file=from_file)
     if not kr.is_valid_key(key1):
         raise RotationRefused("the new key is not a valid vault key; nothing was changed")
-    if (read_progress(data_dir) or {}).get("flow") == "compromised":
-        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
-                              "--compromised --resume` first. Nothing was changed")
-    if read_progress(data_dir) is not None:
-        raise RotationRefused("an earlier rotation has not finished; start Kompany once (it finishes or settles "
-                              "it) or run `kompany vault status`. Nothing was changed")
-    try:
-        ring = kr.load_keyring(data_dir)
-    except kr.KeyringError as exc:
-        raise RotationRefused(f"{exc}. Nothing was changed") from exc
-    if ring is None:
-        raise RotationRefused("this folder has no key ring yet; start Kompany once (it sets the ring up), then "
-                              "rotate. Nothing was changed")
-    if any(e["status"] == "retiring" for e in ring["keys"]):
-        raise RotationRefused("a rotation after a compromised key has not finished; run `kompany vault rotate-key "
-                              "--compromised --resume` first. Nothing was changed")
     fp1 = key_fingerprint(key1)
-    if kr.find(ring, fp1) is not None:
-        raise RotationRefused("the new key was used before in this folder; use a new one. Nothing was changed")
-    if sum(1 for e in ring["keys"] if e["status"] == "previous") >= MAX_PREVIOUS:
-        raise RotationRefused(f"there are already {MAX_PREVIOUS} previous keys; retire the ones no backup uses "
-                              "(`kompany vault status`, `kompany vault retire-key <id>`) first. Nothing was changed")
+    _checks(data_dir, _load_ring(data_dir), fp1)  # an early answer; repeated with the folder alone
+    if save_to:
+        check_save_path(save_to, data_dir)
     saved = None
-    with folder_alone(data_dir) as held:
-        conn = held.conn
-        cur = kr.current(ring)
-        key0, fp0 = cur["key"], cur["fingerprint"]
-        if kr.db_fingerprint(conn) != fp0 or kr.read_key_file(data_dir) != key0:
-            raise RotationRefused("the database, the key ring and the key file do not agree; start Kompany once "
-                                  "(it settles that) and try again. Nothing was changed")
-        rows = _rows(conn)
-        if rows and not _opens_all(key0, rows):
-            raise RotationRefused("not every stored credential opens with the current key (see `kompany doctor`); "
-                                  "set those entries again first. Nothing was changed")
-        progress = {"flow": "rotate", "from": fp0, "to": fp1, "started_at": datetime.now(UTC).isoformat()}
-        if save_to:
-            saved = save_new_key(save_to, key1, data_dir)
-            progress["saved_file"] = {"path": str(saved), "id": kr.key_id(fp1)}
-        write_progress(data_dir, progress)
-        if saved:
-            ring.setdefault("saved_files", []).append({"path": str(saved), "id": kr.key_id(fp1),
-                                                       "recorded_at": kr.now()})
-        cur["status"] = "previous"
-        ring["keys"].append(kr.entry(key1, source, "current"))
-        kr.save_keyring(data_dir, ring)
-        try:
+    began = False
+    fp0 = None
+    try:
+        with folder_alone(data_dir) as held:
+            conn = held.conn
+            ring = _load_ring(data_dir)  # read again with the folder alone: another key command may have run
+            _checks(data_dir, ring, fp1)
+            cur = kr.current(ring)
+            key0, fp0 = cur["key"], cur["fingerprint"]
+            if kr.db_fingerprint(conn) != fp0 or kr.read_key_file(data_dir) != key0:
+                raise RotationRefused("the database, the key ring and the key file do not agree; start Kompany "
+                                      "once (it settles that) and try again. Nothing was changed")
+            rows = _rows(conn)
+            closed = [name for name, token in rows if not _opens(key0, token)]
+            if closed:
+                older = [e["key"] for e in kr.usable(ring) if e["key"] != key0]
+                changeable = [n for n, t in rows if n in closed and any(_opens(k, t) for k in older)]
+                lost = [n for n in closed if n not in changeable]
+                parts = []
+                if lost:
+                    parts.append(f"no known key opens {', '.join(lost)}: set them again with `kompany "
+                                 "credential-set <name>`")
+                if changeable:
+                    parts.append(f"{', '.join(changeable)} still use an older key of the ring: start Kompany once "
+                                 "with no other Kompany program open, and they are changed")
+                raise RotationRefused("not every stored credential opens with the current key; " + "; ".join(parts)
+                                      + ". Nothing was changed")
+            space = enough_space(data_dir)
+            if space:
+                raise RotationRefused(f"{space}. Nothing was changed")
+            progress = {"flow": "rotate", "from": fp0, "to": fp1, "started_at": datetime.now(UTC).isoformat()}
+            if save_to:
+                target = check_save_path(save_to, data_dir)
+                progress["saved_file"] = {"path": str(target), "id": kr.key_id(fp1)}
+            write_progress(data_dir, progress)  # the path is named before the copy is written
+            began = True
+            if save_to:
+                try:
+                    saved = save_new_key(save_to, key1, data_dir)
+                except RotationRefused:
+                    progress_path(data_dir).unlink(missing_ok=True)
+                    raise
+                ring.setdefault("saved_files", []).append({"path": str(saved), "id": kr.key_id(fp1),
+                                                           "recorded_at": kr.now()})
+            cur["status"] = "previous"
+            ring["keys"].append(kr.entry(key1, source, "current"))
+            kr.save_keyring(data_dir, ring)
             _reencrypt(conn, key0, key1, rows, fp0, fp1)
-            kr.write_key_file(data_dir, key1)
-        except Exception as exc:
-            raise RotationStopped(f"the rotation stopped ({type(exc).__name__}: {exc}): "
-                                  + describe_state(data_dir, fp0, fp1)) from exc
+            kr.set_key_file(data_dir, key1)
+    except RotationRefused:
+        raise
+    except Exception as exc:
+        if not began and isinstance(exc, (FolderInUse, FolderBusy, VaultCommandRefused, DescriptorCheckFailed,
+                                          GuardedFileOpened)):
+            raise  # these say themselves why, and that nothing was changed
+        if not began:
+            raise RotationStopped(f"the rotation stopped before it changed anything ({type(exc).__name__}: {exc}); "
+                                  "the old key is still in use") from exc
+        text = describe_state(data_dir, fp0, fp1)
+        _done_anyway(data_dir, fp1)
+        raise RotationStopped(f"the rotation stopped ({type(exc).__name__}: {exc}): " + text) from exc
     report = {"from": kr.key_id(fp0), "to": kr.key_id(fp1), "source": source,
               "saved_file": str(saved) if saved else None, "notes": []}
-    report["notes"] += _keychain_report(key0)
+    try:
+        report["notes"] += _keychain_report(key0, data_dir, {"from": kr.key_id(fp0), "to": kr.key_id(fp1)})
+    except Exception as exc:  # the keychain is only looked at for the report; the rotation is done
+        report["notes"].append(f"the keychain was not looked at ({type(exc).__name__})")
     if os.environ.get("KOMPANY_VAULT_KEY", "").strip():
         report["notes"].append("KOMPANY_VAULT_KEY is still set: remove it from the start settings (0.1.40 would "
                                "use it instead of the key file)")
-    s = _state(data_dir)
-    if not (s["database"] == s["ring_current"] == s["key_file"] == fp1):
-        raise RotationStopped("the check after the rotation does not agree: " + describe_state(data_dir, fp0, fp1))
-    progress_path(data_dir).unlink()
+    try:
+        s = _state(data_dir)
+        if not (s["database"] == s["ring_current"] == s["key_file"] == fp1):
+            raise RotationStopped("the check after the rotation does not agree: "
+                                  + describe_state(data_dir, fp0, fp1))
+        progress_path(data_dir).unlink()
+    except RotationStopped:
+        raise
+    except Exception as exc:
+        text = describe_state(data_dir, fp0, fp1)
+        _done_anyway(data_dir, fp1)
+        raise RotationStopped(f"the rotation stopped at its last check ({type(exc).__name__}: {exc}): "
+                              + text) from exc
     if saved:
         report["notes"].append(f"the new key is also in {saved}: store it in your password manager, check that it "
                                "is stored, then delete the file")
@@ -254,17 +365,36 @@ def _reencrypt(conn, key0: str, key1: str, rows, fp0: str, fp1: str) -> None:
         raise
 
 
-def _keychain_report(old_key: str) -> list[str]:
+def _keychain_report(old_key: str, data_dir: Path | None = None, ids: dict | None = None) -> list[str]:
+    """Look at the keychain for the report only (never changed); an audit row says what was found."""
     from kompany.state.keychain_probe import read_keychain
 
     answer = read_keychain()
     if answer["answer"] == "found":
-        if answer.get("key") == old_key:
-            return ["the keychain still holds an older key; another data folder may use it, so it is left as it is"]
-        return []
-    if answer["answer"] == "unknown":
-        return [f"the keychain could not be looked at ({answer.get('why')})"]
-    return []
+        state = "old-key" if answer.get("key") == old_key else "other-key"
+        notes = (["the keychain still holds an older key; another data folder may use it, so it is left as it is"]
+                 if state == "old-key" else [])
+    elif answer["answer"] == "unknown":
+        state = "not-looked-at"
+        notes = [f"the keychain was not looked at: it could not be read ({answer.get('why')})"]
+    else:
+        state, notes = "none", []
+    if data_dir is not None:
+        _audit_short(data_dir, "credential_vault.keychain_looked_at", "Keychain after a vault key rotation",
+                     {"state": state, **(ids or {})})
+    return notes
+
+
+def _audit_short(data_dir: Path, event: str, action: str, detail: dict) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(str(Path(data_dir) / "kompany.db"), timeout=10)
+    try:
+        conn.execute("INSERT INTO audit_log (event_type, action, detail) VALUES (?, ?, ?)",
+                     (event, action, json.dumps(detail)))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # -- at start: a rotation that was cut off (R2 to R8, K1 to K3) ----------------------------
@@ -278,6 +408,10 @@ def settle_at_start(data_dir: Path, db) -> list[str]:
         aside = leftover.with_name(leftover.name.replace(".tmp-", ".interrupted-"))
         os.replace(leftover, aside)
         notes.append(f"a half-written file was kept aside for a person to look at: {aside.name}")
+    for leftover in data_dir.glob(PROGRESS_FILENAME + ".tmp-*"):  # holds no key: removed
+        leftover.unlink(missing_ok=True)
+        if not progress_path(data_dir).exists():
+            notes.append("the last vault key rotation did not begin; the key in use did not change")
     progress = read_progress(data_dir)
     if progress is None or progress.get("flow") != "rotate":
         return notes
@@ -289,6 +423,9 @@ def settle_at_start(data_dir: Path, db) -> list[str]:
         kr.save_keyring(data_dir, ring)
     if fp_db == progress.get("to"):
         notes.append("the vault key rotation that was cut off had already changed the database; it is finished now")
+    elif ring is not None and kr.find(ring, progress.get("to", "")) is None:
+        notes.append("the last vault key rotation did not begin; the key in use did not change. Run "
+                     "`kompany vault rotate-key` again")
     else:
         notes.append("the last vault key rotation did not take effect; the old key is still in use. Run "
                      "`kompany vault rotate-key` again")

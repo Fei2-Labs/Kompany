@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
@@ -114,7 +115,9 @@ def problems(ring: dict) -> list[str]:
                 out.append(f"key {key_id(fp)} does not match its fingerprint")
     if currents != 1:
         out.append(f"there must be exactly one current key, there are {currents}")
-    if not isinstance(ring.get("saved_files", []), list):
+    saved = ring.get("saved_files", [])
+    if not isinstance(saved, list) or not all(isinstance(f, dict) and isinstance(f.get("path"), str)
+                                              for f in saved):
         out.append("the list of saved key files has a wrong shape")
     return out
 
@@ -223,9 +226,19 @@ def read_key_file(data_dir: Path) -> str | None:
 
 
 def write_key_file(data_dir: Path, key: str) -> None:
-    """Make ``.vault-master.key`` hold ``key``; an invalid old content is kept aside, never lost."""
+    """Make ``.vault-master.key`` hold ``key``; an invalid old content is kept aside, never lost.
+
+    A usable old key that is in no entry of the key ring on disk is never
+    overwritten: :class:`KeyringError` (``kind="key-file"``). Callers use
+    :func:`set_key_file`, which puts such a key into the ring first.
+    """
     path = key_file_path(data_dir)
     old = read_key_file(data_dir)
+    if old and old != key and is_valid_key(old):
+        ring = load_keyring(data_dir)
+        if ring is None or find(ring, key_fingerprint(old)) is None:
+            raise KeyringError("key-file", f"{path} holds a usable key ({key_id(key_fingerprint(old))}) that is not "
+                                           "in the key ring; it is not overwritten")
     if old and not is_valid_key(old):
         aside = path.with_name(f"{path.name}.replaced-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%f')}")
         write_private_atomic(aside, old.encode("utf-8"))
@@ -234,14 +247,41 @@ def write_key_file(data_dir: Path, key: str) -> None:
         raise OSError(f"{path.name} did not read back as written")
 
 
+def set_key_file(data_dir: Path, key: str) -> bool:
+    """The only way the key file is changed: a usable old key goes into the ring first, then the file.
+
+    The old key is added as ``previous`` (source ``key file``) unless the ring
+    already has its fingerprint (in any status: a retired key is not taken
+    back). Needs a key ring on disk. Returns ``True`` when the ring was changed.
+    """
+    ring = load_keyring(data_dir)
+    if ring is None:
+        raise KeyringError("rules", "the key file is only changed when a key ring exists")
+    old = read_key_file(data_dir)
+    added = False
+    if old and old != key and is_valid_key(old) and find(ring, key_fingerprint(old)) is None:
+        ring["keys"].append(entry(old, "key file", "previous"))
+        save_keyring(data_dir, ring)
+        added = True
+    write_key_file(data_dir, key)
+    return added
+
+
 # -- the database's fingerprint ---------------------------------------------------------
+
+def no_such_table(exc: BaseException) -> bool:
+    """Only a missing table means "nothing there yet"; every other database error goes out."""
+    return isinstance(exc, sqlite3.OperationalError) and "no such table" in str(exc)
+
 
 def db_fingerprint(conn) -> str | None:
     """The fingerprint recorded in the database (``conn``: sqlite3 connection or Database)."""
     try:
         row = conn.execute("SELECT value FROM company_config WHERE key = ?", (FINGERPRINT_KEY,)).fetchone()
-    except Exception:  # noqa: BLE001 — no table yet: no fingerprint
-        return None
+    except sqlite3.OperationalError as exc:
+        if no_such_table(exc):
+            return None
+        raise
     return row[0] if row else None
 
 
@@ -256,5 +296,7 @@ def write_db_fingerprint(conn, key: str) -> None:
 def vault_rows(conn) -> int:
     try:
         return conn.execute("SELECT count(*) FROM credential_vault").fetchone()[0]
-    except Exception:  # noqa: BLE001
-        return 0
+    except sqlite3.OperationalError as exc:
+        if no_such_table(exc):
+            return 0
+        raise

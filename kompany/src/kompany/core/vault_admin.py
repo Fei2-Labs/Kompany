@@ -258,7 +258,7 @@ def repair(data_dir: Path, *, from_stdin: bool = False, from_file: str | None = 
         if old_ring is not None:
             ring["saved_files"] = old_ring.get("saved_files", [])
         kr.save_keyring(data_dir, ring)
-        kr.write_key_file(data_dir, key)
+        kr.set_key_file(data_dir, key)
         kr.write_db_fingerprint(conn, key)
         AuditLog(_HeldConnection(conn)).record(
             "credential_vault.repaired", "The key ring was connected to the data again",

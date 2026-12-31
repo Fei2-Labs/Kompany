@@ -337,7 +337,7 @@ def _reencrypt_live(data_dir: Path, conn, progress: dict, k0: str, k1: str) -> N
     steps.setdefault("database", kr.now())
     _write_progress(data_dir, progress)
     if kr.read_key_file(data_dir) != k1:
-        kr.write_key_file(data_dir, k1)
+        kr.set_key_file(data_dir, k1)
         steps["key_file_replaced_at"] = time.time()
         _write_progress(data_dir, progress)
     elif "key_file_replaced_at" not in steps:
