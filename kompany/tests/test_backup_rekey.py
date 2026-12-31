@@ -822,7 +822,7 @@ def test_a_half_written_rekey_new_file_under_100_bytes_is_listed(folder):
     assert found[left].kind == "leftover" and found[left].problem == "leftover"
 
 
-def test_scan_copies_under_another_root_and_direct_files_are_cleaned_or_listed(folder, tmp_path):
+def test_scan_copies_under_another_root_and_direct_files_are_listed_not_deleted(folder, tmp_path):
     import time
 
     data, _k0, _ = folder
@@ -840,8 +840,9 @@ def test_scan_copies_under_another_root_and_direct_files_are_cleaned_or_listed(f
     fresh_file = scan / "fresh-direct.db"
     fresh_file.write_bytes(b"fresh")
     found = {b.path: b for b in br.find_backups(data, also=[other])}
-    assert not dead.exists() and not old_file.exists()
-    assert found[fresh_file].kind == "leftover"
+    assert dead.exists() and old_file.exists()
+    for p in (dead, old_file, fresh_file):
+        assert found[p].kind == "leftover"
 
 
 @pytest.mark.parametrize("bad_name", ["q?.db", "p#1.db", "p%23.db"])
@@ -887,7 +888,7 @@ def test_a_missing_also_folder_appears_once_in_check_backups(folder, tmp_path):
     assert len(hits) == 1
 
 
-def test_nested_login_scan_and_restore_under_an_also_root_are_cleaned_or_listed(folder, tmp_path):
+def test_nested_login_scan_and_restore_under_an_also_root_are_listed_not_deleted(folder, tmp_path):
     import time
 
     from kompany.core import vault_retire
@@ -906,13 +907,16 @@ def test_nested_login_scan_and_restore_under_an_also_root_are_cleaned_or_listed(
     stale = restore / "inspect-999999999-abc"
     stale.mkdir()
     (stale / "copy.db").write_bytes(b"old")
+    os.utime(stale, (old, old))
     live = restore / f"inspect-{os.getpid()}-busy"
     live.mkdir()
     found = {b.path: b for b in br.find_backups(data, also=[parent])}
-    assert not dead.exists() and not stale.exists() and live.exists()
-    assert found[live].kind == "leftover"
+    assert dead.exists() and stale.exists() and live.exists()
+    for p in (dead, stale, live):
+        assert found[p].kind == "leftover"
     check = vault_retire.check_backups(data, [parent], k0)
-    assert str(live) in " ".join(check.hard)
+    for p in (dead, stale, live):
+        assert str(p) in " ".join(check.hard)
 
 
 # -- symlink edges (review: broken backups/, symlinked scan/restore folders, non-backup links) -----------------
@@ -931,7 +935,7 @@ def test_a_broken_backups_symlink_is_listed_as_unseen(folder, tmp_path):
     assert str(data2 / "backups") in check.to_confirm
 
 
-def test_a_symlinked_login_scan_and_restore_are_cleaned_and_listed(folder, tmp_path):
+def test_a_symlinked_login_scan_and_restore_are_listed_as_unseen_and_targets_untouched(folder, tmp_path):
     import time
 
     _data, k0, _ = folder
@@ -946,16 +950,24 @@ def test_a_symlinked_login_scan_and_restore_are_cleaned_and_listed(folder, tmp_p
     fresh = scan_target / "kompany-login-scan-fresh"
     fresh.mkdir()
     (fresh / "kompany.db").write_bytes(b"fresh copy")
+    old_file = scan_target / "old-file.txt"
+    old_file.write_bytes(b"keep me")
+    os.utime(old_file, (old, old))
     (data2 / ".login-scan").symlink_to(scan_target, target_is_directory=True)
     restore_target = tmp_path / "restore-target"
     stale = restore_target / "inspect-999999999-abc"
     stale.mkdir(parents=True)
     (stale / "copy.db").write_bytes(b"old")
+    os.utime(stale, (old, old))
     (data2 / ".kompany-restore").symlink_to(restore_target, target_is_directory=True)
+    before = {p: p.read_bytes() for p in list(scan_target.rglob("*")) + list(restore_target.rglob("*"))
+              if p.is_file()}
     found = {b.path: b for b in br.find_backups(data2)}
-    assert not dead.exists() and not stale.exists()
-    assert found[data2 / ".login-scan" / "kompany-login-scan-fresh"].kind == "leftover"
-    assert not any(str(p).startswith(str(restore_target)) for p in found)
+    for link in (data2 / ".login-scan", data2 / ".kompany-restore"):
+        assert found[link].problem == "unseen" and found[link].state == "unknown"
+    assert {p: p.read_bytes() for p in list(scan_target.rglob("*")) + list(restore_target.rglob("*"))
+            if p.is_file()} == before
+    assert dead.exists() and fresh.exists() and old_file.exists() and stale.exists()
 
 
 def test_a_non_backup_symlinked_directory_is_not_listed_as_unseen(folder, tmp_path):
@@ -1035,3 +1047,53 @@ def test_real_sigkill_at_the_four_conversion_moments(folder, tmp_path, stage):
         br.reencrypt_backup(db, k0, k1, lambda d: None)
         assert _values(db, k1) == SECRETS and json.loads(side.read_text())["sha256"] == _sha(db)
     assert sorted(p.name for p in db.parent.iterdir()) == ["a.db", "a.json"]
+
+
+# -- B3-7: foreign names in .login-scan, --also leftovers, symlinks not entered -------------------------------
+
+def test_b3_7_login_scan_keeps_foreign_names_and_lists_them(folder):
+    import time
+
+    data, _k0, _ = folder
+    scan = data / ".login-scan"
+    scan.mkdir()
+    foreign_dir = scan / "some-old-folder"
+    foreign_dir.mkdir()
+    (foreign_dir / "keep.txt").write_bytes(b"keep")
+    foreign_file = scan / "old-note.txt"
+    foreign_file.write_bytes(b"keep too")
+    old = time.time() - 7200
+    os.utime(foreign_dir, (old, old))
+    os.utime(foreign_file, (old, old))
+    found = {b.path: b for b in br.find_backups(data)}
+    assert foreign_dir.exists() and (foreign_dir / "keep.txt").read_bytes() == b"keep"
+    assert foreign_file.exists() and foreign_file.read_bytes() == b"keep too"
+    assert found[foreign_dir].kind == "leftover" and found[foreign_file].kind == "leftover"
+
+
+def test_b3_7_also_leftovers_are_listed_not_deleted(folder, tmp_path):
+    import time
+
+    data, _k0, _ = folder
+    other = tmp_path / "copies"
+    scan = other / ".login-scan"
+    scan.mkdir(parents=True)
+    dead = scan / "kompany-login-scan-dead"
+    dead.mkdir()
+    (dead / "kompany.db").write_bytes(b"keep")
+    old_file = scan / "kompany-login-scan-old-file"
+    old_file.write_bytes(b"keep file")
+    restore = other / ".kompany-restore"
+    restore.mkdir()
+    inspect = restore / "inspect-999999999-abc"
+    inspect.mkdir()
+    (inspect / "copy.db").write_bytes(b"keep inspect")
+    old = time.time() - 7200
+    for p in (dead, old_file, inspect):
+        os.utime(p, (old, old))
+    before = {p: p.read_bytes() for p in other.rglob("*") if p.is_file()}
+    found = {b.path: b for b in br.find_backups(data, also=[other])}
+    assert dead.exists() and old_file.exists() and inspect.exists()
+    assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
+    for p in (dead, old_file, inspect):
+        assert found[p].kind == "leftover"

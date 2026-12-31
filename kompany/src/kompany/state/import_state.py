@@ -67,6 +67,12 @@ def _remove_progress(data_dir: Path) -> None:
     kr._fsync_folder(data_dir)
 
 
+def _readonly_uri(path: Path, *, immutable: bool = False) -> str:
+    """A SQLite read-only URI that survives ``#``, ``?`` and ``%`` in the path."""
+    uri = Path(path).absolute().as_uri()
+    return uri + "?mode=ro" + ("&immutable=1" if immutable else "")
+
+
 def number_in_database(data_dir: Path) -> str | None:
     db = Path(data_dir) / DB_FILENAME
     if not db.exists():
@@ -74,8 +80,8 @@ def number_in_database(data_dir: Path) -> str | None:
     try:
         wal = db.with_name(db.name + "-wal")
         # No log with content: ``immutable=1`` reads the main file without making -wal/-shm beside it.
-        quiet = "" if wal.exists() and wal.stat().st_size else "&immutable=1"
-        conn = sqlite3.connect(f"file:{db}?mode=ro{quiet}", uri=True, timeout=5)
+        conn = sqlite3.connect(_readonly_uri(db, immutable=not (wal.exists() and wal.stat().st_size)),
+                               uri=True, timeout=5)
         try:
             row = conn.execute("SELECT value FROM company_config WHERE key = ?", (IMPORT_ID_KEY,)).fetchone()
         finally:

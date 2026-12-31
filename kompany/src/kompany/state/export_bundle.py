@@ -708,6 +708,12 @@ class ImportRefused(ValueError):
     """The import was refused or undone; the folder is as it was before."""
 
 
+def _readonly_uri(path: Path, *, immutable: bool = False) -> str:
+    """A SQLite read-only URI that survives ``#``, ``?`` and ``%`` in the path."""
+    uri = Path(path).absolute().as_uri()
+    return uri + "?mode=ro" + ("&immutable=1" if immutable else "")
+
+
 def _folder_has_vault_data(data_dir: Path) -> bool:
     import sqlite3
 
@@ -718,8 +724,7 @@ def _folder_has_vault_data(data_dir: Path) -> bool:
         return False
     try:
         wal = db.with_name(db.name + "-wal")
-        quiet = "" if wal.exists() and wal.stat().st_size else "&immutable=1"
-        conn = sqlite3.connect(f"file:{db}?mode=ro{quiet}", uri=True)
+        conn = sqlite3.connect(_readonly_uri(db, immutable=not (wal.exists() and wal.stat().st_size)), uri=True)
         try:
             return conn.execute("SELECT count(*) FROM credential_vault").fetchone()[0] > 0
         finally:

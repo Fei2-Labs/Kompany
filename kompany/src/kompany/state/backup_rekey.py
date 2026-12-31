@@ -69,6 +69,7 @@ LOG_SUFFIXES = ("-wal", "-shm", "-journal")
 WORK_MARK = ".rekey-"          # <name>.rekey-work-<pid>-<id>, <name>.rekey-new-<pid>-<id>
 RESTORE_DIRNAME = ".kompany-restore"
 SCAN_DIRNAME = ".login-scan"            # private copies of a login scan (config/workspaces.py)
+SCAN_PREFIX = "kompany-login-scan-"    # the only names a scan makes inside .login-scan
 SKIP_NAMES = {kr.KEYRING_FILENAME, kr.KEY_FILENAME, ".vault-rotation.json", ".kompany.lock",
               ".kompany-restore-pending.json"}
 
@@ -330,7 +331,10 @@ def _candidates(root: Path, live: set[tuple[int, int]]
         for name in sorted(dirs):
             p = Path(folder) / name
             if name in (RESTORE_DIRNAME, SCAN_DIRNAME):
-                special.append((p, "restore" if name == RESTORE_DIRNAME else "scan"))
+                if p.is_symlink():
+                    unseen.append((p, "it is a symbolic link; not followed (not seen)"))
+                else:
+                    special.append((p, "restore" if name == RESTORE_DIRNAME else "scan"))
                 continue
             if p.is_symlink() and _backup_like_link(p, root):
                 unseen.append((p, "it is a symbolic link; not followed (not seen)"))
@@ -388,13 +392,14 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
         scanned_backups = data_dir if index == 0 else None   # also roots may hold a live folder under backups/
         candidates, unseen, special = _candidates(root, own)
         # Every .login-scan and .kompany-restore met in the walk is cleaned; copies still in use are named.
+        clean = index == 0   # only this data folder's own leftovers are removed; --also ones are only listed
         for where, kind in special:
             if kind == "restore":
                 out += [BackupFile(p, None, None, problem="leftover", why="a copy of a restore check")
-                        for p in _remove_stale_inspect_copies(where)]
+                        for p in _remove_stale_inspect_copies(where, clean=clean)]
             else:
                 out += [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
-                        for p in _remove_stale_scan_copies(where)]
+                        for p in _remove_stale_scan_copies(where, clean=clean)]
         for path, why in unseen:
             out.append(BackupFile(path, None, None, problem="unseen", why=why))
         for path, header_ok in candidates:
@@ -434,13 +439,24 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     return out
 
 
-def _remove_stale_inspect_copies(work_root: Path) -> list[Path]:
+def _remove_stale_inspect_copies(work_root: Path, *, clean: bool = True) -> list[Path]:
     """Inspection copies left by a killed program (``inspect-<pid>-*`` of a pid that no longer runs, or of the
-    old form without a pid) are removed (CISO 7.3 supplement, F9). Returns the copies that are still in use."""
+    old form without a pid) are removed only when ``clean``; others are listed. Returns the copies that stay."""
     if not work_root.is_dir():
         return []
+    entries = sorted(work_root.glob("inspect-*"))
+    if not clean:
+        return entries
     stays, removed = [], False
-    for left in work_root.glob("inspect-*"):
+    for left in entries:
+        if left.is_symlink():
+            stays.append(left)
+            continue
+        if not left.is_dir():
+            with contextlib.suppress(OSError):
+                left.unlink()
+                removed = True
+            continue
         part = left.name.split("-")[1] if left.name.count("-") >= 2 else ""
         if part.isdigit():
             pid = int(part)
@@ -458,27 +474,33 @@ def _remove_stale_inspect_copies(work_root: Path) -> list[Path]:
                 continue
         shutil.rmtree(left, ignore_errors=True)
         removed = True
+        if left.exists():
+            stays.append(left)
     if removed:
         kr._fsync_folder(work_root)
     return stays
 
 
-def _remove_stale_scan_copies(root: Path) -> list[Path]:
-    """Remove copies of another workspace's database that a killed login scan left (CISO 7.7, point 7).
+def _remove_stale_scan_copies(root: Path, *, clean: bool = True) -> list[Path]:
+    """Copies of another workspace's database that a killed login scan left (CISO 7.7, point 7).
 
     A running scan holds an exclusive ``flock`` on ``lock`` in its folder: such a copy stays. A folder
-    without a lock file stays too while it is younger than an hour (a scan of this moment). Files directly
-    under ``.login-scan`` are handled the same way: old ones are removed, recent ones are listed. Returns
-    the copies that stay.
+    without a lock file stays too while it is younger than an hour (a scan of this moment). Only names a
+    scan itself makes (``kompany-login-scan-*``) are removed; anything else in ``.login-scan`` is only
+    listed, never deleted. With ``clean=False`` (an ``--also`` folder) nothing is deleted, all entries
+    are listed. Returns the copies that stay.
     """
     import fcntl
     import time
 
     if not root.is_dir():
         return []
+    if not clean:
+        return sorted(root.iterdir())
     stay, removed = [], False
     for left in sorted(root.iterdir()):
-        if left.is_symlink():
+        if left.is_symlink() or not left.name.startswith(SCAN_PREFIX):
+            stay.append(left)
             continue
         if not left.is_dir():
             with contextlib.suppress(OSError):
