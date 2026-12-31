@@ -968,3 +968,70 @@ def test_a_non_backup_symlinked_directory_is_not_listed_as_unseen(folder, tmp_pa
     (data2 / "extras").symlink_to(target, target_is_directory=True)
     found = br.find_backups(data2)
     assert [b for b in found if b.path == data2 / "extras"] == []
+
+
+# -- real SIGKILL at the four conversion moments (CISO 7.3) ---------------------------------
+
+@pytest.mark.parametrize("stage", ["after-work", "after-clean", "after-note", "after-replace"])
+def test_real_sigkill_at_the_four_conversion_moments(folder, tmp_path, stage):
+    import signal
+
+    data, k0, k1 = folder
+    db = _backup(data, "a", k0)
+    old_sha = _sha(db)
+    noted_path = tmp_path / "noted.json"
+    pid = os.fork()
+    if pid == 0:
+        try:
+            def write_note(d):
+                noted_path.write_text(json.dumps(d))
+
+            if stage == "after-work":
+                real = br._copy_private
+
+                def copy(src, dst):
+                    real(src, dst)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                br._copy_private = copy
+            elif stage == "after-clean":
+                real = br._convert
+
+                def convert(*a, **kw):
+                    real(*a, **kw)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                br._convert = convert
+            elif stage == "after-note":
+                br._replace_synced = lambda *a, **kw: os.kill(os.getpid(), signal.SIGKILL)
+            else:
+                br._write_sidecar = lambda *a, **kw: os.kill(os.getpid(), signal.SIGKILL)
+            br.reencrypt_backup(db, k0, k1, write_note)
+        except BaseException:
+            os._exit(97)
+        os._exit(98)
+    _pid, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    side = db.with_suffix(".json")
+    leftovers = [p for p in db.parent.iterdir() if br.WORK_MARK in p.name]
+    found = {b.path: b for b in br.find_backups(data)}
+    for p in leftovers:
+        assert found[p].kind == "leftover"
+    if stage == "after-replace":
+        assert _values(db, k1) == SECRETS and _sha(db) != old_sha
+        assert json.loads(side.read_text())["sha256"] == old_sha and not leftovers
+        noted = json.loads(noted_path.read_text())
+        assert br.resume_reencrypt(db, noted) == "checksum-only"
+        assert json.loads(side.read_text())["sha256"] == _sha(db)
+        assert br.resume_reencrypt(db, noted) == "done"
+    else:
+        assert _values(db, k0) == SECRETS and _sha(db) == old_sha
+        assert json.loads(side.read_text())["sha256"] == old_sha
+        if stage in ("after-work", "after-clean"):
+            assert leftovers
+        noted = json.loads(noted_path.read_text()) if noted_path.exists() else {}
+        assert br.resume_reencrypt(db, noted) == "again"
+        assert not any(p.exists() for p in leftovers)
+        br.reencrypt_backup(db, k0, k1, lambda d: None)
+        assert _values(db, k1) == SECRETS and json.loads(side.read_text())["sha256"] == _sha(db)
+    assert sorted(p.name for p in db.parent.iterdir()) == ["a.db", "a.json"]
