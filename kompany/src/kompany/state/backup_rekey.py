@@ -688,6 +688,9 @@ def _refuse_live(path: Path) -> None:
 def _describe(path: Path, ring: dict, work_root: Path) -> BackupFile | None:
     """Tell the key by decrypting every row; a recorded fingerprint is only a hint (CISO 7.3, B3-1)."""
     logs = _logs_beside(path)
+    if Path(work_root).is_symlink() and any(Path(str(path) + s).exists() for s in LOG_SUFFIXES):
+        return BackupFile(path, None, None, problem="unseen", logs_beside=logs,
+                          why="the .kompany-restore folder is a symbolic link; it is not entered (not seen)")
     try:
         with _opened(path, work_root) as conn:
             if not _has_vault(conn):
