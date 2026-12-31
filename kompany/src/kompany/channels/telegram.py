@@ -17,6 +17,7 @@ Replay protection reuses ``remote_command_replays`` keyed by update_id.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import logging
@@ -91,6 +92,9 @@ class TelegramWorker:
         self._task: asyncio.Task[None] | None = None
         self._event_task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        # Handler threads already running: cancellation of the asyncio task does
+        # not stop a thread, so stop() waits for them before it returns.
+        self._pending_threads: set[concurrent.futures.Future] = set()
         self.offset: int = 0
         self.last_update_at: str | None = None
         self.updates_handled: int = 0
@@ -124,6 +128,30 @@ class TelegramWorker:
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        loop = asyncio.get_running_loop()
+        while self._pending_threads:
+            pending = list(self._pending_threads)
+            await asyncio.gather(*(asyncio.wrap_future(future, loop=loop) for future in pending),
+                                 return_exceptions=True)
+
+    def _in_thread(self, fn: Callable[..., Any], *args: Any) -> Awaitable[Any]:
+        """Run ``fn(*args)`` in a thread and keep its future so :meth:`stop` can wait for it."""
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        self._pending_threads.add(future)
+        future.add_done_callback(self._pending_threads.discard)
+
+        def run() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                result = fn(*args)
+            except BaseException as exc:  # noqa: BLE001 -- handed to the awaiting task
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+
+        asyncio.get_running_loop().run_in_executor(None, run)
+        return asyncio.wrap_future(future)
 
     @property
     def running(self) -> bool:
@@ -755,7 +783,7 @@ class TelegramWorker:
         try:
             while not self._stopped.is_set():
                 try:
-                    handled = await asyncio.to_thread(self.poll_once)
+                    handled = await self._in_thread(self.poll_once)
                 except Exception:  # noqa: BLE001 — transport hiccups must not kill the loop
                     log.exception("telegram poll failed")
                     handled = []
@@ -777,9 +805,9 @@ class TelegramWorker:
                 None,
             )
             if list_blockers:
-                blockers = await asyncio.to_thread(list_blockers)
+                blockers = await self._in_thread(list_blockers)
                 for blocker in blockers:
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_credential_action_event,
                         blocker,
                     )
@@ -790,12 +818,12 @@ class TelegramWorker:
                     "delegation.milestone",
                     "delegation.completed",
                 }:
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_delegation_event,
                         event["data"],
                     )
                 elif event["type"] == "credential.action_required":
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_credential_action_event,
                         event["data"],
                     )

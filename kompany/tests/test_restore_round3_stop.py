@@ -236,6 +236,373 @@ def test_a_tick_that_ends_before_the_limit_lets_the_restore_run(dashboard, monke
     assert state["ticks"] == 1 and not engine.ticker.running
 
 
+def test_a_scheduled_workflow_that_does_not_finish_refuses_the_restore(dashboard, monkeypatch):
+    import threading
+
+    from kompany.core import maintenance, restore_cli
+    from kompany.core.drain import get_drain_registry
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 0.5)
+    held, release = threading.Event(), threading.Event()
+
+    def run():
+        with get_drain_registry().track("workflow_run"):
+            held.set()
+            release.wait(30)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert held.wait(10)
+    engine.db.execute("INSERT OR REPLACE INTO company_config (key, value, updated_at) "
+                      "VALUES ('refusal_marker', 'live', datetime('now'))")
+    engine.db.commit()
+    try:
+        r = client.post(f"/backups/{backup['id']}/restore")
+    finally:
+        release.set()
+        worker.join(10)
+    assert r.status_code == 409 and "did not finish in time" in r.json()["detail"], r.text
+    assert "workflow_run" in r.json()["detail"] and "Nothing was changed" in r.json()["detail"]
+    assert not maintenance.active()
+    assert _company_value(engine, "refusal_marker") == "live"
+    assert engine.db.execute("SELECT 1 FROM audit_log WHERE event_type = 'backup.restored'").fetchone() is None
+
+
+def test_a_telegram_message_that_does_not_finish_refuses_the_restore(dashboard, monkeypatch):
+    import threading
+
+    from kompany.channels.telegram import TelegramWorker
+    from kompany.core import maintenance, restore_cli
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 0.5)
+    held, release = threading.Event(), threading.Event()
+    worker = TelegramWorker(engine, transport=lambda *a, **k: {"result": []}, idle_sleep_seconds=0.05)
+
+    def inner(update):
+        held.set()
+        release.wait(30)
+        return {"status": "ok"}
+
+    worker._handle_update_inner = inner
+    polls = {"n": 0}
+
+    def poll_once():
+        polls["n"] += 1
+        return [worker.handle_update({"update_id": 1})] if polls["n"] == 1 else []
+
+    worker.poll_once = poll_once
+    engine.telegram_worker = worker
+    engine.db.execute("INSERT OR REPLACE INTO company_config (key, value, updated_at) "
+                      "VALUES ('refusal_marker', 'live', datetime('now'))")
+    engine.db.commit()
+
+    async def scenario():
+        worker.start()
+        await _until(held.is_set)
+        async with _async_client(client) as c:
+            r = await c.post(f"/backups/{backup['id']}/restore")
+        release.set()
+        await asyncio.sleep(0.1)
+        if worker.running:
+            await worker.stop()
+        return r
+
+    try:
+        r = asyncio.run(scenario())
+    finally:
+        release.set()
+    assert r.status_code == 409 and "did not stop in time" in r.json()["detail"], r.text
+    assert "telegram worker" in r.json()["detail"] and "Nothing was changed" in r.json()["detail"]
+    assert not maintenance.active()
+    assert _company_value(engine, "refusal_marker") == "live"
+    assert engine.db.execute("SELECT 1 FROM audit_log WHERE event_type = 'backup.restored'").fetchone() is None
+
+
+def _company_value(engine, key: str):
+    conn = sqlite3.connect(str(engine.db.db_path), timeout=30)
+    try:
+        row = conn.execute("SELECT value FROM company_config WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def _write_row(db_path: str, key: str, value: str) -> None:
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        conn.execute("INSERT OR REPLACE INTO company_config (key, value, updated_at) "
+                     "VALUES (?, ?, datetime('now'))", (key, value))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_scheduled_workflow_write_does_not_land_in_the_restored_database(dashboard, monkeypatch):
+    """F8: a running scheduled workflow is waited for before the copy; its late write is not restored."""
+    import threading
+
+    from kompany.core import maintenance, restore_cli
+    from kompany.core.drain import get_drain_registry
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 30.0)
+    started, release = threading.Event(), threading.Event()
+    db_path = engine.db.db_path
+
+    def run():
+        with get_drain_registry().track("workflow_run"):
+            started.set()
+            release.wait(30)
+            _write_row(db_path, "late_workflow", "old-run")
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    assert started.wait(10)
+
+    async def scenario():
+        async with _async_client(client) as c:
+            restore = asyncio.ensure_future(c.post(f"/backups/{backup['id']}/restore"))
+            await _until(maintenance.active)
+            await asyncio.sleep(0.3)
+            early = restore.done()
+            release.set()
+            r = await restore
+            return early, r
+
+    try:
+        early, r = asyncio.run(scenario())
+    finally:
+        release.set()
+        worker.join(10)
+    assert not early, "the restore ran while a scheduled workflow was still running"
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    assert _company_value(engine, "late_workflow") is None
+
+
+def test_a_telegram_write_does_not_land_in_the_restored_database(dashboard, monkeypatch):
+    """F8: a Telegram message still handled is waited for before the copy; its late write is not restored."""
+    import threading
+
+    from kompany.channels.telegram import TelegramWorker
+    from kompany.core import maintenance, restore_cli
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 30.0)
+    started, release = threading.Event(), threading.Event()
+    db_path = engine.db.db_path
+    worker = TelegramWorker(engine, transport=lambda *a, **k: {"result": []}, idle_sleep_seconds=0.05)
+
+    def inner(update):
+        started.set()
+        release.wait(30)
+        _write_row(db_path, "late_telegram", "old-message")
+        return {"status": "ok"}
+
+    worker._handle_update_inner = inner
+    polls = {"n": 0}
+
+    def poll_once():
+        polls["n"] += 1
+        return [worker.handle_update({"update_id": 1})] if polls["n"] == 1 else []
+
+    worker.poll_once = poll_once
+    engine.telegram_worker = worker
+
+    async def scenario():
+        worker.start()
+        await _until(started.is_set)
+        async with _async_client(client) as c:
+            restore = asyncio.ensure_future(c.post(f"/backups/{backup['id']}/restore"))
+            await _until(maintenance.active)
+            await asyncio.sleep(0.3)
+            early = restore.done()
+            release.set()
+            r = await restore
+            return early, r
+
+    try:
+        early, r = asyncio.run(scenario())
+    finally:
+        release.set()
+    assert not early, "the restore ran while a Telegram message was still handled"
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    assert _company_value(engine, "late_telegram") is None
+
+
+def test_a_scheduled_job_write_does_not_land_in_the_restored_database(dashboard, monkeypatch):
+    """A tick that is running when the restore starts finishes before the copy; its write is not restored."""
+    from kompany.core import maintenance, restore_cli
+
+    import threading
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 60.0)
+    started, release = threading.Event(), threading.Event()
+    db_path = engine.db.db_path
+    state = {"ticks": 0}
+
+    def tick_once():
+        state["ticks"] += 1
+        started.set()
+        release.wait(60)
+        _write_row(db_path, "late_job", "old-tick")
+        return {}
+
+    async def sleeper(_seconds):
+        await asyncio.sleep(0.02)
+
+    engine.ticker.tick_once = tick_once
+    engine.ticker._sleeper = sleeper
+
+    async def scenario():
+        engine.ticker.start()
+        await _until(started.is_set)
+        async with _async_client(client) as c:
+            restore = asyncio.ensure_future(c.post(f"/backups/{backup['id']}/restore"))
+            await _until(maintenance.active)
+            await asyncio.sleep(0.3)
+            early = restore.done()
+            release.set()
+            r = await restore
+            return early, r
+
+    try:
+        early, r = asyncio.run(scenario())
+    finally:
+        release.set()
+    assert not early
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    assert _company_value(engine, "late_job") is None
+
+
+def test_a_running_request_with_an_open_write_waits_before_the_copy(dashboard, monkeypatch):
+    """An unfinished request holding an open write across the restore finishes before the copy."""
+    import threading
+
+    from kompany.core import maintenance, restore_cli
+
+    engine, backup, client = dashboard
+    monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 30.0)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    db_path = engine.db.db_path
+
+    def request():
+        conn = sqlite3.connect(str(db_path), timeout=30)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR REPLACE INTO company_config (key, value, updated_at) "
+                         "VALUES ('late_request', ?, datetime('now'))", ("old-request",))
+            started.set()
+            release.wait(30)
+            conn.commit()
+        finally:
+            conn.close()
+            maintenance.request_finished()
+            finished.set()
+
+    maintenance.request_started()
+    request_thread = threading.Thread(target=request, daemon=True)
+    request_thread.start()
+    assert started.wait(10)
+
+    async def scenario():
+        async with _async_client(client) as c:
+            restore = asyncio.ensure_future(c.post(f"/backups/{backup['id']}/restore"))
+            await _until(maintenance.active)
+            await asyncio.sleep(0.3)
+            early = restore.done()
+            release.set()
+            r = await restore
+            return early, r
+
+    try:
+        early, r = asyncio.run(scenario())
+    finally:
+        release.set()
+        request_thread.join(10)
+        if not finished.is_set():
+            maintenance.request_finished()
+    assert not early
+    assert r.status_code == 200 and r.json()["restored"] is True, r.text
+    assert _company_value(engine, "late_request") is None
+
+
+def test_a_late_stopping_worker_is_not_started_after_a_second_stop_or_a_restore():
+    """F11: a worker whose stop ended after the limit starts again only when no stop came later and nothing was restored."""
+    from kompany.core import maintenance
+    from kompany.core.engine import EngineStopIncomplete, KompanyEngine
+
+    class SlowWorker:
+        def __init__(self):
+            self.stops = 0
+            self.started = 0
+            self.release = None
+
+        async def stop(self):
+            self.stops += 1
+            if self.stops == 1:
+                await self.release.wait()
+
+        def start(self):
+            self.started += 1
+
+    async def first_stop_times_out(engine, worker):
+        with pytest.raises(EngineStopIncomplete):
+            await engine.stop(limit=0.2)
+        assert worker.stops == 1
+
+    def new_engine():
+        engine = KompanyEngine.__new__(KompanyEngine)
+        engine.watchdog = engine.ticker = None
+        worker = SlowWorker()
+        worker.release = asyncio.Event()
+        engine.telegram_worker = worker
+        return engine, worker
+
+    async def stopped_for_a_second_stop():
+        engine, worker = new_engine()
+        maintenance.enter("example one")
+        await first_stop_times_out(engine, worker)
+        maintenance.leave()
+        maintenance.enter("example two")
+        token = maintenance.current()
+        assert maintenance.begin_copy(token)
+        await engine.stop(limit=5)
+        worker.release.set()
+        await asyncio.sleep(0.1)
+        return worker.started
+
+    async def stopped_for_a_restore_without_a_second_stop():
+        engine, worker = new_engine()
+        maintenance.enter("example")
+        await first_stop_times_out(engine, worker)
+        token = maintenance.current()
+        assert maintenance.begin_copy(token)
+        worker.release.set()
+        await asyncio.sleep(0.1)
+        return worker.started
+
+    async def restarted_after_a_refusal():
+        engine, worker = new_engine()
+        maintenance.enter("example")
+        await first_stop_times_out(engine, worker)
+        maintenance.leave()
+        worker.release.set()
+        await asyncio.sleep(0.1)
+        return worker.started
+
+    try:
+        assert asyncio.run(stopped_for_a_second_stop()) == 0
+        maintenance._reset_for_tests()
+        assert asyncio.run(stopped_for_a_restore_without_a_second_stop()) == 0
+        maintenance._reset_for_tests()
+        assert asyncio.run(restarted_after_a_refusal()) == 1
+    finally:
+        maintenance._reset_for_tests()
+
+
 def test_an_attempt_that_was_given_up_does_not_copy(dashboard):
     from kompany.core import maintenance
     from kompany.core.approval_identity import DASHBOARD, Actor

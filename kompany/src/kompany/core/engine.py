@@ -786,11 +786,20 @@ class KompanyEngine(
 
         With ``limit`` (seconds; the dashboard restore) nothing is stopped while
         the ticker still runs a task after that time: the ticker goes on as
-        before and the refusal names it. A worker whose stop takes longer than
-        the limit is started again once when it has stopped after all.
+        before and the refusal names it. Running agent work outside a tick
+        (scheduled workflows, Telegram handlers) is waited for within the same
+        limit; if it does not finish, the stop is refused. A worker whose stop
+        takes longer than the limit is started again once when it has stopped
+        after all, but only if no later stop was asked and no restore is running
+        or waits for its restart.
         """
+        from kompany.core import maintenance
+        from kompany.core.drain import get_drain_registry
+
         failures: list[str] = []
         self._stopped_workers = []
+        self._stop_calls = getattr(self, "_stop_calls", 0) + 1
+        stop_call = self._stop_calls
         loop = asyncio.get_running_loop()
         deadline = None if limit is None else loop.time() + limit
         if deadline is not None and hasattr(self.ticker, "drain") and not await self.ticker.drain(limit):
@@ -803,7 +812,11 @@ class KompanyEngine(
                     stopping = asyncio.ensure_future(worker.stop())
                     done, _ = await asyncio.wait({stopping}, timeout=max(0.1, deadline - loop.time()))
                     if not done:
-                        stopping.add_done_callback(lambda _t, w=worker: w.start())
+                        def _start_late(_task, w=worker, call=stop_call):
+                            if call == getattr(self, "_stop_calls", 0) and not (
+                                    maintenance.active() and maintenance.copying()):
+                                w.start()
+                        stopping.add_done_callback(_start_late)
                         raise TimeoutError("it did not stop in time")
                     stopping.result()
             except Exception as exc:  # noqa: BLE001 -- the others are still stopped, then it is raised
@@ -813,3 +826,14 @@ class KompanyEngine(
                 self._stopped_workers.append(name)
         if failures:
             raise EngineStopIncomplete("these background workers did not stop: " + ", ".join(failures))
+        if deadline is not None:
+            registry = get_drain_registry()
+            while True:
+                counts = {name: count for name, count in registry.counts().items() if count}
+                if not counts:
+                    break
+                if loop.time() >= deadline:
+                    busy = ", ".join(f"{name}: {count}" for name, count in sorted(counts.items()))
+                    raise EngineStopIncomplete(
+                        f"running agent work did not finish in time ({busy})")
+                await asyncio.sleep(0.05)

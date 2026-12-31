@@ -455,16 +455,18 @@ PROTECTED_NOTE = ("Log out everywhere (Settings, or `kompany dashboard-logout-ev
                   "old login sessions.")
 
 
-def _live_is_damaged(live, key: str | None) -> str | None:
-    """The live database fails its own check: integrity_check, or the key check (none opens, r313).
+def _live_is_damaged(live, key: str | None, *, keys: bool = False) -> str | None:
+    """The live database fails its own check: integrity_check, or (``keys``) the key check.
 
-    Only this leads to the typed confirmation, and in a rescue to the raw-copy way (row 4).
+    An ordinary restore counts only integrity_check as damage: a wrong key is a
+    plain refusal, as before (CISO supplement 2 part 2 point 2; F9). In a rescue
+    the key check counts too (supplement 7 reading 3): none opens -> raw-copy way.
     """
     try:
         verdict = live.execute("PRAGMA integrity_check").fetchone()[0]
         if verdict != "ok":
             return f"integrity_check: {verdict}"
-        if not key_check(live, key)["passes"]:
+        if keys and not key_check(live, key)["passes"]:
             return NONE_OPENS
     except sqlite3.DatabaseError as exc:
         return str(exc)
@@ -534,7 +536,7 @@ def _while_held(data_dir, db_path, hold, manager, meta, backup_id, *, raw, mark,
                    "started_at": datetime.now(UTC).isoformat(), "raw_copy": str(raw) if raw else None}
         if rescue:
             # Whatever is live now (also writes after an unchecked restore) is kept first.
-            damage = _live_is_damaged(live, key)
+            damage = _live_is_damaged(live, key, keys=True)
             if damage is None:
                 safety, why = _verified_backup(manager, live, key, UNVERIFIED_LABEL)
                 if safety is None:

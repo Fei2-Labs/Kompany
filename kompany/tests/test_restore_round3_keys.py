@@ -61,6 +61,26 @@ def _hashes(data: Path) -> dict:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(data.glob("kompany.db*"))}
 
 
+def _database_and_key_hashes(data: Path) -> dict:
+    files = list(data.glob("kompany.db*")) + [p for p in data.iterdir()
+                                               if p.is_file() and (p.name.startswith(".vault") or p.suffix == ".key")]
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(files)}
+
+
+def test_an_ordinary_restore_with_a_wrong_key_refuses_before_overwriting(folder):
+    """F9 (r337 point 1): a wrong key is a plain refusal, not a damaged database; nothing is written."""
+    data, backup = folder
+    _break_every_credential(data)
+    before = _database_and_key_hashes(data)
+    answer = _run({"data": str(data), "backup": backup["id"]})
+    assert not answer["ok"] and answer["error"] == "RestoreRefused", answer
+    assert answer["asked"] == [], "no confirmation may pass a wrong key"
+    assert "none of the stored credentials opens" in answer["text"]
+    assert "damaged" not in answer["text"]
+    assert _marker(data) == "live" and _mark(data) is None
+    assert _database_and_key_hashes(data) == before
+
+
 DOCTOR = textwrap.dedent('''
     import json
     from kompany.core.doctor import check_stored_credentials

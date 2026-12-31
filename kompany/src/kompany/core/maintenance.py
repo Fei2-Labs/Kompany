@@ -32,6 +32,11 @@ def active() -> bool:
     return _state["on"]
 
 
+def copying() -> bool:
+    """The restore that turned the state on has begun its copy (it will not be given up)."""
+    return _state["copying"]
+
+
 def request_started() -> None:
     with _lock:
         _state["in_flight"] += 1
