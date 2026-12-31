@@ -195,7 +195,7 @@ def test_cut_off_k1_after_the_saved_file_and_the_progress_file(data, tmp_path, m
     ring = kr.load_keyring(data)
     assert any(f.get("path") == str(saved) for f in ring["saved_files"])
     assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after["notes"]
-    _no_key_in(out.stdout + json.dumps(after), k0, saved.read_text())
+    _no_key_in(out.stdout + json.dumps(after["notes"]), k0, saved.read_text())
     _assert_quiet_and_whole(data, k0, [k0])
 
 

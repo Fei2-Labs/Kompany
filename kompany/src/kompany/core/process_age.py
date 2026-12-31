@@ -12,7 +12,6 @@ time cannot be read while its command names Kompany makes the answer
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime
@@ -21,32 +20,19 @@ from pathlib import Path
 PROC = Path("/proc")
 
 
-_CODE = re.compile(r"\b(from|import)\s+kompany\b")
-_APP = re.compile(r"^\S*kompany[^/]*\.app/contents/macos/", re.IGNORECASE)
+#: What such a program is, for the text shown to a person: refusing once too often is fine, missing one is not.
+WHAT_IT_IS = "a program whose command line names kompany; it may be a shell or an editor: close it or check it"
 
 
 def _is_kompany(command: str) -> bool:
-    """A Kompany program: its executable is ``kompany*`` (or inside a Kompany app), a Python running a
-    ``kompany*`` script, ``-m kompany...`` or ``-c`` code importing ``kompany``. A shell or an editor
-    that only has a path with "kompany" in its arguments is not one."""
-    tokens = command.split()
-    if not tokens:
-        return False
-    names = [os.path.basename(t).lower() for t in tokens]
-    if names[0].startswith("kompany") or _APP.match(command):
-        return True
-    if not names[0].startswith("python"):
-        return False
-    rest = tokens[1:]
-    for i, token in enumerate(rest):
-        if token == "-m":
-            return i + 1 < len(rest) and rest[i + 1].lower().startswith("kompany")
-        if token == "-c":
-            return bool(_CODE.search(" ".join(rest[i + 1:])))
-        if token.startswith("-"):
-            continue
-        return os.path.basename(token).lower().startswith("kompany")  # the script
-    return False
+    """Every command line that contains "kompany" (CISO 6.3 point 8; design section 5 step 6 point 3).
+
+    Deliberately wide: ``uvicorn kompany.interfaces.api:app``, gunicorn,
+    ``python -X dev -m kompany...`` or a Python path with a space must never
+    be missed, or the key change goes on beside an old engine. A shell, an
+    editor or a wrapper that only names a kompany path is listed too.
+    """
+    return "kompany" in command.lower()
 
 
 def boot_time() -> float | None:
@@ -133,7 +119,7 @@ def _processes() -> list[tuple[int, str, float | None]] | None:
 
 
 def kompany_processes_started_before(when: float) -> list[tuple[int, str]] | None:
-    """``(pid, command)`` of Kompany programs started before ``when``; ``None`` = cannot tell.
+    """``(pid, command)`` of programs naming kompany started before ``when`` (:data:`WHAT_IT_IS`); ``None`` = cannot tell.
 
     This program itself is left out. A Kompany program whose start time
     cannot be read, or a process whose command cannot be read at all, makes

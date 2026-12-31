@@ -376,23 +376,31 @@ def test_f3_each_none_answer_says_what_was_looked_at(chain, monkeypatch, why, ex
         assert ("no Kompany entry" in texts[0]) if why == "no entry" else ("no keychain for Kompany" in texts[0])
 
 
-@pytest.mark.parametrize("command,expected", [
-    ("/usr/local/bin/kompany serve", True),
-    ("/opt/kompany/.venv/bin/python /opt/kompany/.venv/bin/kompany vault status", True),
-    ("python3 -m kompany.interfaces.remote --port 8000", True),
-    ("/usr/bin/python3 -c from kompany.interfaces.cli import app; app()", True),
-    ("/Applications/Kompany.app/Contents/MacOS/kompany-sidecar", True),
-    ("/Applications/Kompany.app/Contents/MacOS/Kompany", True),
-    ("kompany-mcp", True),
-    ("sh -c cd kompany && make test", False),
-    ("bash /home/u/orca/workspaces/kompany-engine/run.sh", False),
-    ("vim /home/u/kompany/src/kompany/core/vault_retire.py", False),
-    ("tmux new -s kompany", False),
-    ("bwrap --bind /home/u/kompany /home/u/kompany -- sh", False),
-    ("python3 /home/u/scripts/report.py --data /home/u/.kompany", False),
+@pytest.mark.parametrize("command", [
+    "uvicorn kompany.interfaces.api:app --host 127.0.0.1 --port 8000",
+    "/opt/venv/bin/python /opt/venv/bin/gunicorn -k uvicorn.workers.UvicornWorker kompany.interfaces.api:app",
+    "python3 -W ignore -m kompany.interfaces.remote",
+    "python3 -X dev -m kompany",
+    "/Users/u/My Python/bin/python3 -m kompany.interfaces.mcp_server",
+    "/usr/local/bin/kompany serve",
+    "/opt/venv/bin/python /opt/venv/bin/kompany vault status",
+    "python3 -c from kompany.interfaces.cli import app; app()",
+    "/Applications/Kompany.app/Contents/MacOS/kompany-sidecar",
+    "KOMPANY-MCP",
+    # Named too, on purpose: refusing once too often is fine, missing one is not.
+    "vim /home/u/kompany/src/kompany/core/vault_retire.py",
+    "sh -c cd kompany && make test",
 ])
-def test_f7_only_kompany_programs_count(command, expected):
-    assert process_age._is_kompany(command) is expected
+def test_f12_every_command_line_that_names_kompany_counts(monkeypatch, command):
+    now = time.time()
+    monkeypatch.setattr(process_age, "_processes", lambda: [(4321, command, now - 60)])
+    assert process_age.kompany_processes_started_before(now) == [(4321, command)]
+    assert "shell or an editor" in process_age.WHAT_IT_IS and "close it or check it" in process_age.WHAT_IT_IS
+
+
+def test_a_command_line_without_kompany_does_not_count(monkeypatch):
+    monkeypatch.setattr(process_age, "_processes", lambda: [(1, "/usr/bin/vim notes.txt", 0.0)])
+    assert process_age.kompany_processes_started_before(time.time()) == []
 
 
 def test_the_delete_child_runs_isolated(monkeypatch):
