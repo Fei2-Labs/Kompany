@@ -1,4 +1,4 @@
-"""Parse a Markdown timing table into rows that may be stored (issue #211).
+"""Parse a Markdown timing table into rows that may be stored.
 
 Only one table shape is read: eight columns named ``date, who, type, size,
 start, end, minutes, notes``. Every data row is first checked with the fixed
@@ -62,23 +62,33 @@ BASIS_UNMEASURED = "unmeasured"
 
 # Words that mark a start, end or notes cell as not measured by the clock.
 _APPROX_MARKERS = re.compile(
-    r"~|约|\bapprox|\bestimated\b|\bnot kept\b|\bnot measured\b", re.IGNORECASE
+    r"~|约|\bapprox\w*\.?|\bestimated\b|\bnot kept\b|\bnot measured\b", re.IGNORECASE
 )
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A full time needs a clock part: a bare date would read as midnight.
+_DATE_AND_CLOCK = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _CLOCK = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 _MINUTES_NUMBER = re.compile(
     r"^(\d+(?:[.,]\d+)?)\s*(?:m|min|mins|minutes)?$", re.IGNORECASE
 )
 _MINUTES_BOUND = re.compile(r"^<\s*(\d+(?:[.,]\d+)?)\s*(?:m|min|mins|minutes)?$", re.IGNORECASE)
 _MINUTES_APPROX = re.compile(
-    r"^(?:~|约|approx\.?|about|ca\.?)\s*(\d+(?:[.,]\d+)?)\s*(?:m|min|mins|minutes)?$",
+    r"^(?:~|约|approx\w*\.?|about|ca\.?)\s*(\d+(?:[.,]\d+)?)\s*(?:m|min|mins|minutes)?$",
     re.IGNORECASE,
 )
 _NOT_MEASURED = re.compile(r"^not measured$", re.IGNORECASE)
 _EMPTY_TIME = {"", "-", "?", "n/a", "none"}
 _SIZE = re.compile(
-    r"(?<![\w.])(\d+(?:\.\d+)?)\s*(char|file|test|line|row|item)s?\b", re.IGNORECASE
+    r"(?<![\w.,/-])(\d+(?:\.\d+)?)\s*(char(?:acter)?|file|test|line|row|item)s?\b",
+    re.IGNORECASE,
+)
+# A size with one of these is not read clearly: approximate, a bound, a range,
+# a thousands separator (also a space), a fraction or a multiplier.
+_SIZE_UNCLEAR = re.compile(
+    r"~|约|<|>|\bapprox|\babout\b|\d[,.]\d{3}\b|\d\s*(?:[-–/+x×]|\bto\b|\bor\b|\s)\s*\d"
+    r"|\d\s*[km]\b",
+    re.IGNORECASE,
 )
 _SEPARATOR_CELL = re.compile(r"^:?-{1,}:?$")
 _WHO_LEAD = re.compile(r"[a-z]+")
@@ -109,6 +119,7 @@ class ParseReport:
     rows_line_numbers: list[int] = field(default_factory=list)
     rejected_lines: list[int] = field(default_factory=list)
     unparseable_lines: list[int] = field(default_factory=list)
+    outside_table_lines: list[int] = field(default_factory=list)
     who_other: int = 0
     type_other: int = 0
     size_not_parsed: int = 0
@@ -158,7 +169,8 @@ def iter_table_rows(lines: Iterable[str]) -> Iterator[tuple[int, str, list[str] 
     A table starts at an eight-column header. Each following line that still
     looks like a table line belongs to it; ``cells`` is ``None`` when the
     line does not have exactly eight cells. A repeated header or a separator
-    is skipped. The table ends at the first line with no ``|``.
+    is skipped. The table ends at the first line with no ``|``; a broken line
+    with a single ``|`` is still part of it, so the rows after it are read.
     """
     in_table = False
     for number, line in enumerate(lines, start=1):
@@ -168,12 +180,12 @@ def iter_table_rows(lines: Iterable[str]) -> Iterator[tuple[int, str, list[str] 
             continue
         if not in_table:
             continue
-        if cells is None:
+        if "|" not in line:
             in_table = False
             continue
         if is_separator(cells):
             continue
-        yield number, line, (cells if len(cells) == len(COLUMNS) else None)
+        yield number, line, (cells if cells and len(cells) == len(COLUMNS) else None)
 
 
 # --------------------------------------------------------------------------
@@ -200,11 +212,16 @@ def map_type(text: str) -> str:
 
 def parse_size(text: str) -> tuple[float | None, str | None]:
     """Return one number and one fixed unit, or ``(None, None)``."""
+    if _SIZE_UNCLEAR.search(text):
+        return None, None
     found = _SIZE.findall(text)
     if len(found) != 1:
         return None, None
     number, unit = found[0]
-    return _number(number), unit.lower() + "s"
+    unit = unit.lower()
+    if unit == "character":
+        unit = "char"
+    return _number(number), unit + "s"
 
 
 def _number(text: str) -> float:
@@ -235,11 +252,25 @@ def _parse_time(text: str, day: date) -> tuple[datetime | None, bool, bool]:
         except ValueError:
             raise _CellError("time") from None
         return moment, True, approximate
+    if not _DATE_AND_CLOCK.match(value):
+        raise _CellError("time")
     try:
         moment = datetime.fromisoformat(value)
     except ValueError:
         raise _CellError("time") from None
     return moment, False, approximate
+
+
+def _ends_before(start: datetime | None, end: datetime | None) -> bool:
+    """True when both are known and ``end`` is earlier.
+
+    When only one has a UTC offset, the clock readings are compared.
+    """
+    if start is None or end is None:
+        return False
+    if (start.tzinfo is None) != (end.tzinfo is None):
+        start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)
+    return end < start
 
 
 def _parse_minutes(text: str) -> tuple[float | None, str]:
@@ -266,11 +297,17 @@ def _iso(moment: datetime | None) -> str | None:
 def _fmt_number(value: float | None) -> str:
     if value is None:
         return ""
-    return format(value, "g")
+    # 15 digits: large sizes that differ must not share one key.
+    return format(value, ".15g")
 
 
 def make_import_key(fields: tuple[str, ...], occurrence: int) -> str:
-    """sha256 over the normalised stored values plus the occurrence number."""
+    """sha256 over the normalised stored values plus ``occurrence``.
+
+    ``occurrence`` is the count of equal rows before this one in the same
+    file, so two equal rows get two keys and the same file gives the same
+    keys on every import.
+    """
     payload = "|".join(fields + (str(occurrence),))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -297,11 +334,6 @@ def _key_fields(
     )
 
 
-def _stored_cells(cells: list[str]) -> list[str]:
-    """The cells that would be stored in some form: all but ``notes``."""
-    return cells[: COLUMNS.index("notes")]
-
-
 # --------------------------------------------------------------------------
 # Whole file
 
@@ -309,13 +341,17 @@ def _stored_cells(cells: list[str]) -> list[str]:
 def parse_timing_table(text: str) -> ParseReport:
     """Parse ``text`` and return rows plus counts. Writes nothing."""
     report = ParseReport()
-    lines = text.splitlines()
+    # Not splitlines(): it also breaks at characters that editors do not count
+    # as line ends, which would cut a row in two and shift the line numbers.
+    lines = re.split(r"\r\n|\n|\r", text)
     report.tables_found = sum(1 for line in lines if is_header(split_row(line)))
     seen: Counter[tuple[str, ...]] = Counter()
 
+    in_table: set[int] = set()
     for number, raw, cells in iter_table_rows(lines):
-        # R2: the raw line (notes included) and every stored cell.
-        if scan_hits(raw) or (cells and any(scan_hits(c) for c in _stored_cells(cells))):
+        in_table.add(number)
+        # Scan the raw line and every cell (notes included).
+        if scan_hits(raw) or (cells and any(scan_hits(c) for c in cells)):
             report.rejected_lines.append(number)
             continue
         if cells is None:
@@ -323,14 +359,15 @@ def parse_timing_table(text: str) -> ParseReport:
             continue
         try:
             parsed = _parse_cells(cells)
-        except _CellError:
+        except (_CellError, ValueError, OverflowError, TypeError):
+            # Broken input never raises; the line number is all that is kept.
             report.unparseable_lines.append(number)
             continue
 
         key_fields, values, flags = parsed
+        occurrence = seen[key_fields]  # equal rows before this one
         seen[key_fields] += 1
-        occurrence = seen[key_fields]
-        if occurrence > 1:
+        if occurrence > 0:
             report.repeated_in_file += 1
         if flags["who_other"]:
             report.who_other += 1
@@ -342,6 +379,19 @@ def parse_timing_table(text: str) -> ParseReport:
             ImportedRow(**values, import_key=make_import_key(key_fields, occurrence))
         )
         report.rows_line_numbers.append(number)
+
+    # Rows that a blank line or text cut off from the table are not read, but
+    # they are reported, so that nothing goes missing silently.
+    for number, line in enumerate(lines, start=1):
+        cells = split_row(line)
+        if (
+            number not in in_table
+            and cells is not None
+            and len(cells) == len(COLUMNS)
+            and not is_header(cells)
+            and not is_separator(cells)
+        ):
+            report.outside_table_lines.append(number)
     return report
 
 
@@ -353,18 +403,17 @@ def _parse_cells(cells: list[str]) -> tuple[tuple[str, ...], dict, dict]:
     size_units, size_unit_name = parse_size(c_size)
     start, start_inferred, start_approx = _parse_time(c_start, day)
     end, end_inferred, end_approx = _parse_time(c_end, day)
-    if start is not None and end is not None and start_inferred and end_inferred and end < start:
+    if end_inferred and _ends_before(start, end):
         end += timedelta(days=1)
-    if (
-        start is not None
-        and end is not None
-        and (start.tzinfo is None) == (end.tzinfo is None)
-        and end < start
-    ):
+    if _ends_before(start, end):
         raise _CellError("time order")
     minutes, basis = _parse_minutes(c_minutes)
     if basis == BASIS_MEASURED and (
-        start_approx or end_approx or _APPROX_MARKERS.search(c_notes)
+        start is None
+        or end is None
+        or start_approx
+        or end_approx
+        or _APPROX_MARKERS.search(c_notes)
     ):
         basis = BASIS_ESTIMATED
 
@@ -394,15 +443,24 @@ def _parse_cells(cells: list[str]) -> tuple[tuple[str, ...], dict, dict]:
 
 def read_timing_file(path: str) -> ParseReport:
     """Read and parse a UTF-8 Markdown file. Errors name no content."""
+    # Raised outside the ``except`` blocks: the original errors hold the path
+    # and the file bytes, and must not travel along as exception context.
+    data: bytes | None = None
     try:
         with open(path, "rb") as handle:
             data = handle.read()
     except OSError:
-        raise TimingImportError("cannot read the timing file") from None
+        pass
+    if data is None:
+        raise TimingImportError("cannot read the timing file")
+    text: str | None = None
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise TimingImportError("the timing file is not UTF-8 text") from None
+        pass
+    del data
+    if text is None:
+        raise TimingImportError("the timing file is not UTF-8 text")
     return parse_timing_table(text)
 
 
@@ -437,6 +495,10 @@ def preview_lines(report: ParseReport, known_keys: set[str] | frozenset[str]) ->
         (
             f"could not parse: {len(report.unparseable_lines)} rows, "
             f"lines {_line_list(report.unparseable_lines)}"
+        ),
+        (
+            f"outside a timing table, not read: {len(report.outside_table_lines)} rows, "
+            f"lines {_line_list(report.outside_table_lines)}"
         ),
     ]
     return lines
