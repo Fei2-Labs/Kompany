@@ -393,3 +393,13 @@ def test_f3_each_none_answer_says_what_was_looked_at(chain, monkeypatch, why, ex
 ])
 def test_f7_only_kompany_programs_count(command, expected):
     assert process_age._is_kompany(command) is expected
+
+
+def test_the_delete_child_runs_isolated(monkeypatch):
+    """CISO 7.2: the child starts with -I; an answer that cannot be read counts as not known."""
+    assert kc._delete_command()[1:3] == ["-I", "-m"]
+
+    class Out:
+        stdout = "something else\n"
+    monkeypatch.setattr(kc.subprocess, "run", lambda *a, **k: Out())
+    assert kc._delete(_new())["answer"] == "unknown"

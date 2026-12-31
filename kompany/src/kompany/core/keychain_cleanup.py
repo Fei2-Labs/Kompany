@@ -203,7 +203,8 @@ def folders_with_the_same_key(key: str, data_dir: Path) -> list[Path]:
 def _delete_command() -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "keychain-delete"]
-    return [sys.executable, "-m", "kompany.core.keychain_cleanup"]
+    # -I: neither the current folder nor PYTHON* variables can put code into the child (CISO 7.2).
+    return [sys.executable, "-I", "-m", "kompany.core.keychain_cleanup"]
 
 
 def _delete(key: str) -> dict:

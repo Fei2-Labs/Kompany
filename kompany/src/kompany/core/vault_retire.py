@@ -66,8 +66,38 @@ def _pick(ring: dict, wanted: str) -> dict:
     return found[0]
 
 
+CONVERSION_MARK = ".rekey-"  # leftovers of an interrupted backup conversion (state/backup_rekey.py)
+
+
 def _backups_using(data_dir: Path, also: list[Path], kid: str) -> list[str]:
-    return [str(b.path) for b in _find_backups(data_dir, also) if b.opened_by == kid]
+    """Every backup that keeps the key alive, with the reason; empty = none.
+
+    Not only backups opened by this key: a backup no known key opens (damaged
+    or unknown), a mixed one (rows under more than one key), one without a
+    fingerprint, and the leftover copies of an interrupted conversion may all
+    still hold rows under it (review F9, F10; CISO 7.3 point 2).
+    """
+    found = _find_backups(data_dir, also)
+    out = []
+    for b in found:
+        state = str(getattr(b, "state", "") or "")
+        if b.opened_by == kid:
+            out.append(f"{b.path} (uses it)")
+        elif b.opened_by == "no-vault":
+            continue
+        elif b.opened_by is None or state in ("unknown", "not known"):
+            out.append(f"{b.path} (no known key opens it; it may hold rows under this key)")
+        elif state == "mixed" or getattr(b, "mixed", False):
+            out.append(f"{b.path} (mixed: rows under more than one key)")
+        elif b.fingerprint is None or state == "no-fingerprint":
+            out.append(f"{b.path} (no fingerprint; which keys its rows need is not recorded)")
+    folders = {Path(b.path).parent for b in found} | {Path(data_dir) / "backups"} | {Path(f) for f in also}
+    leftovers = set()
+    for folder in folders:
+        if folder.is_dir():
+            leftovers |= {p for p in folder.rglob(f"*{CONVERSION_MARK}*") if p.is_file()}
+    out += [f"{p} (left over from an interrupted conversion)" for p in sorted(leftovers)]
+    return out
 
 
 def _ask_exact(ask: Callable[[str], str], prompt: str, expected: str, what: str) -> None:
@@ -98,8 +128,8 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
                        "backups, the keychain and older programs. Nothing was changed")
     using = _backups_using(data_dir, also, kid)
     if using:
-        raise _refused(f"key {kid} is still used by these backups: {', '.join(using)}. Delete them, or keep the "
-                       "key. Nothing was changed")
+        raise _refused(f"key {kid} may still be needed by these backups: {'; '.join(using)}. Re-encrypt or delete "
+                       "them (or finish the interrupted conversion), or keep the key. Nothing was changed")
     _ask_exact(ask, f"Retiring key {kid} deletes it for good; {UNSEEN_WARNING}.", kid, "the key id")
     with _folder_alone(data_dir) as held_folder:
         conn = held_folder.conn
@@ -114,7 +144,8 @@ def retire_key(data_dir: Path, key_id: str, also: list[Path], ask: Callable[[str
         _no_row_needs(conn, entry["key"], current["key"], kid)
         using = _backups_using(data_dir, also, kid)
         if using:
-            raise _refused(f"key {kid} is still used by these backups: {', '.join(using)}. Nothing was changed")
+            raise _refused(f"key {kid} may still be needed by these backups: {'; '.join(using)}. Nothing was "
+                           "changed")
         entry.pop("key", None)
         entry["status"] = "retired"
         entry["retired_at"] = kr.now()

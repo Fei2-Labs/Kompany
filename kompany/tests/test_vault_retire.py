@@ -113,7 +113,8 @@ def test_retire_key_needs_a_typed_id_and_no_backup(data, backups, tmp_path):
     with pytest.raises(VaultCommandRefused, match="old.db"):
         vault_retire.retire_key(d.dir, d.id0, [extra], Answers(d.id0))
     assert backups.calls[-1] == (d.dir, [extra])
-    backups.files = [BackupFile(d.dir / "backups" / "new.db", key_fingerprint(d.k1), kr.key_id(key_fingerprint(d.k1)))]
+    backups.files = [BackupFile(d.dir / "backups" / "new.db", key_fingerprint(d.k1), kr.key_id(key_fingerprint(d.k1))),
+                     BackupFile(d.dir / "backups" / "empty.db", None, "no-vault")]
     with pytest.raises(VaultCommandRefused, match="not confirmed"):
         vault_retire.retire_key(d.dir, d.id0, [], Answers("something else"))
     assert _status(d) == "previous"
@@ -242,3 +243,100 @@ def test_a_retired_key_never_opens_the_data_again(data, backups):
     ring = kr.load_keyring(d.dir)
     assert kr.find(ring, key_fingerprint(d.k0))["status"] == "retired"
     assert kr.current(ring)["key"] == d.k1
+
+
+@pytest.mark.parametrize("where", ["also-folder", "raw-copy"])
+def test_a_backup_without_a_check_file_or_fingerprint_still_counts(data, backups, tmp_path, where):
+    """CISO 7.3 point 2: old backups with no fingerprint (found by trying keys) keep their key."""
+    d = data
+    path = tmp_path / "copies" / "old.db" if where == "also-folder" else d.dir / "backups" / "raw-20261230.db"
+    backups.files = [BackupFile(path, None, d.id0)]
+    with pytest.raises(VaultCommandRefused, match=str(path.name)):
+        vault_retire.retire_key(d.dir, d.id0, [tmp_path / "copies"], Answers(d.id0))
+    assert _status(d) == "previous"
+
+
+def test_a_ring_changed_before_the_lock_is_read_again_inside_it(data, backups, monkeypatch):
+    """CISO 7.2 I1S-1: retire-key reads the ring under the lock; a change made before it is kept."""
+    d = data
+    real = vault_retire._folder_alone
+    added = Fernet.generate_key().decode()
+
+    class Changed:
+        def __init__(self, data_dir):
+            self.cm = real(data_dir)
+
+        def __enter__(self):
+            ring = kr.load_keyring(d.dir)  # another command changed the ring just before the lock
+            ring["keys"].append(kr.entry(added, "test", "previous"))
+            kr.save_keyring(d.dir, ring)
+            return self.cm.__enter__()
+
+        def __exit__(self, *exc):
+            return self.cm.__exit__(*exc)
+    monkeypatch.setattr(vault_retire, "_folder_alone", Changed)
+    vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    ring = kr.load_keyring(d.dir)
+    assert _status(d) == "retired" and kr.find(ring, key_fingerprint(added))["status"] == "previous"
+
+
+def test_a_key_retired_meanwhile_is_not_written_back(data, backups, monkeypatch):
+    """The entry is looked at again under the lock: retired meanwhile means nothing is written."""
+    d = data
+    real = vault_retire._folder_alone
+
+    class Retired:
+        def __init__(self, data_dir):
+            self.cm = real(data_dir)
+
+        def __enter__(self):
+            ring = kr.load_keyring(d.dir)
+            e = kr.find(ring, key_fingerprint(d.k0))
+            e.pop("key"); e["status"] = "retired"
+            kr.save_keyring(d.dir, ring)
+            return self.cm.__enter__()
+
+        def __exit__(self, *exc):
+            return self.cm.__exit__(*exc)
+    monkeypatch.setattr(vault_retire, "_folder_alone", Retired)
+    before = None
+    with pytest.raises(VaultCommandRefused, match="changed meanwhile"):
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    assert d.k0 not in kr.keyring_path(d.dir).read_text()
+
+
+@dataclass
+class StateBackupFile(BackupFile):  # stand-in until B3 hands over its exact result fields
+    state: str | None = None
+
+
+@pytest.mark.parametrize("case", ["not-known", "mixed", "no-fingerprint", "conversion-leftover",
+                                  "conversion-leftover-in-also"])
+def test_retire_key_refuses_on_unknown_mixed_unfingerprinted_or_half_converted_backups(data, backups, tmp_path, case):
+    """Review F9, F10: a backup that may still hold rows under the key keeps it, and is named."""
+    d = data
+    id1 = kr.key_id(key_fingerprint(d.k1))
+    (d.dir / "backups").mkdir(exist_ok=True)
+    also = tmp_path / "copies"
+    also.mkdir()
+    named = d.dir / "backups" / "b.db"
+    if case == "not-known":
+        backups.files = [BackupFile(named, None, None)]
+    elif case == "mixed":
+        backups.files = [StateBackupFile(named, key_fingerprint(d.k1), id1, "mixed")]
+    elif case == "no-fingerprint":
+        backups.files = [BackupFile(named, None, id1)]
+    elif case == "conversion-leftover":
+        backups.files = [BackupFile(named, key_fingerprint(d.k1), id1)]
+        named = d.dir / "backups" / "b.db.rekey-work-99-dead"
+        named.write_bytes(b"x")
+    else:
+        named = also / "nested" / "c.db.rekey-new-12-beef"
+        named.parent.mkdir()
+        named.write_bytes(b"x")
+    ring_before = kr.keyring_path(d.dir).read_bytes()
+    ask = Answers(d.id0)
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [also], ask)
+    assert str(named) in str(refused.value) and "Nothing was changed" in str(refused.value)
+    assert kr.keyring_path(d.dir).read_bytes() == ring_before and ask.prompts == []
