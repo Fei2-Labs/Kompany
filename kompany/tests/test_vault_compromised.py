@@ -824,3 +824,191 @@ def test_a_missing_also_folder_refuses_the_retirement(data, tmp_path):
     done = _run(resume=True, answers=ALL, env=env)
     assert "lines" in done, done
     assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+@pytest.mark.parametrize("case", ["import", "rotate", "unreadable"])
+def test_compromised_does_not_overwrite_another_unfinished_flow(data, case):
+    """B1-C1: only a compromised record with an untouched ring may be replaced; others are refused unchanged."""
+    path = data / ".vault-rotation.json"
+    if case == "unreadable":
+        path.write_bytes(b"\xff\xfe{")
+    elif case == "import":
+        path.write_text(json.dumps({"flow": "import", "import_id": "i1", "target": "example",
+                                    "files": [], "folders": [], "stage": ".kompany-import-i1"}))
+    else:
+        path.write_text(json.dumps({"flow": "rotate", "from": "a" * 64, "to": "b" * 64,
+                                    "started_at": "2026-12-31T00:00:00+00:00"}))
+    before = path.read_bytes()
+    ring_before = kr.keyring_path(data).read_bytes()
+    res = _run(answers=ALL)
+    assert res.get("stopped") == "CompromisedRefused", res
+    assert "start Kompany once first" in res["text"], res
+    assert path.read_bytes() == before and kr.keyring_path(data).read_bytes() == ring_before
+
+
+def test_a_missing_noted_backup_needs_a_typed_confirmation(data):
+    """B1-C2: not found may be an unmounted disk; nothing is settled or audited until a person confirms."""
+    k0 = kr.read_key_file(data)
+    cut = _run(answers=ALL, point="L6b")
+    assert cut.get("killed")
+    progress = json.loads((data / ".vault-rotation.json").read_text())
+    noted = [p for p, r in progress["backups"].items() if r.get("state") == "noting"]
+    assert len(noted) == 1
+    path = Path(noted[0])
+    path.unlink()
+    stopped = _run(resume=True, answers={"type": False})
+    assert stopped.get("stopped") == "CompromisedStopped", stopped
+    assert "not found" in stopped["text"] and "not mounted" in stopped["text"], stopped
+    assert not [r for r in _audit(data, "credential_vault.compromised_backup_deleted")
+                if r.get("backup") == str(path)]
+    assert json.loads((data / ".vault-rotation.json").read_text())["backups"][str(path)]["state"] == "noting"
+    done = _run(resume=True, answers=ALL)
+    assert "lines" in done, done
+    rows = [r for r in _audit(data, "credential_vault.compromised_backup_deleted") if r.get("backup") == str(path)]
+    assert rows and rows[-1].get("not_found") is True and rows[-1].get("confirmed_deleted") is True
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+def test_a_noted_backup_whose_disk_comes_back_continues(data, tmp_path):
+    """B1-C2: the file comes back (the disk is mounted again): the resume goes on without any confirmation."""
+    k0 = kr.read_key_file(data)
+    cut = _run(answers=ALL, point="L6b")
+    assert cut.get("killed")
+    progress = json.loads((data / ".vault-rotation.json").read_text())
+    path = Path([p for p, r in progress["backups"].items() if r.get("state") == "noting"][0])
+    parked = tmp_path / "parked.db"
+    path.replace(parked)
+    stopped = _run(resume=True, answers={"type": False})
+    assert stopped.get("stopped") == "CompromisedStopped" and "not found" in stopped["text"], stopped
+    parked.replace(path)
+    done = _run(resume=True, answers=ALL)
+    assert "lines" in done, done
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+@pytest.mark.parametrize("case", ["missing", "unreadable", "symlink"])
+def test_unseen_backup_places_are_not_offered_for_delete(data, tmp_path, case):
+    """B1-C3: an unseen place is only described, never offered for delete; the retirement refuses."""
+    k0 = kr.read_key_file(data)
+    if case == "missing":
+        unseen = tmp_path / "unmounted"
+        env = {"ALSO": json.dumps([str(unseen)])}
+        restore = None
+    elif case == "unreadable":
+        ext = tmp_path / "ext"
+        ext.mkdir()
+        unseen = ext / "u.db"
+        unseen.write_bytes((data / "kompany.db").read_bytes())
+        unseen.chmod(0)
+        env = {"ALSO": json.dumps([str(ext)])}
+        restore = lambda: unseen.chmod(0o600)
+    else:
+        real = tmp_path / "real-backups"
+        (data / "backups").rename(real)
+        unseen = data / "backups"
+        unseen.symlink_to(real, target_is_directory=True)
+        env = {}
+        restore = None
+    try:
+        first = _run(answers=ALL, env=env)
+        assert "lines" in first, first
+        assert not any("[d]" in q and str(unseen) in q for q in first["asked"]), first["asked"]
+        assert not [r for r in _audit(data, "credential_vault.compromised_backup_deleted")
+                    if str(unseen) in str(r.get("backup", ""))]
+        assert any(str(unseen) in line for line in first["lines"]), first["lines"]
+        refused = _run(resume=True, answers=ALL, env=env)
+        text = "\n".join(refused.get("lines", [])) + refused.get("text", "")
+        assert "is not retired yet" in text and str(unseen) in text and "could not be checked" in text, refused
+        assert not [r for r in _audit(data, "credential_vault.compromised_backup_deleted")
+                    if str(unseen) in str(r.get("backup", ""))]
+        assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
+        if case == "symlink":
+            assert unseen.is_symlink() and any(real.iterdir())
+    finally:
+        if restore is not None:
+            restore()
+
+
+def test_saved_cleanup_only_cleans_the_run_that_wrote_the_progress(data, tmp_path):
+    """B1-C4: another run's progress and saved copy are never removed by a refused command."""
+    from kompany.core import vault_compromised
+
+    k0 = kr.read_key_file(data)
+    other_key = Fernet.generate_key().decode()
+    saved = (tmp_path / "other.key").resolve()
+    saved.write_text(other_key)
+    saved.chmod(0o600)
+    progress = {"flow": "compromised", "from": key_fingerprint(k0), "to": key_fingerprint(other_key),
+                "started_at": "2026-12-31T01:00:00+00:00",
+                "saved_file": {"path": str(saved), "id": kr.key_id(key_fingerprint(other_key))}}
+    path = data / ".vault-rotation.json"
+    kr.write_private_atomic(path, json.dumps(progress).encode())
+    before = path.read_bytes()
+    # Not this run's progress (a refused command that wrote nothing): touches nothing.
+    assert vault_compromised._saved_after_error(data, progress, mine={}) == ("", False)
+    assert vault_compromised._saved_after_error(
+        data, progress, mine={"flow": "compromised", "from": key_fingerprint(k0),
+                              "to": key_fingerprint(other_key), "started_at": "other"}) == ("", False)
+    assert saved.exists() and path.read_bytes() == before
+    # This run's own progress: the useless copy and the progress go, as designed.
+    note, deleted = vault_compromised._saved_after_error(
+        data, progress, mine={"flow": "compromised", "from": key_fingerprint(k0),
+                              "to": key_fingerprint(other_key),
+                              "started_at": "2026-12-31T01:00:00+00:00"})
+    assert deleted and "was deleted" in note and not saved.exists() and not path.exists()
+
+
+def test_restarting_with_the_same_key_as_the_saved_copy_keeps_it(data, tmp_path):
+    """B1-C5: --from-file with the same key as the old saved copy does not delete that copy."""
+    saved = (tmp_path / "same.key").resolve()
+    saved.parent.mkdir(exist_ok=True)
+    cut = _run(point="L1", mode="kill", answers=ALL, env={"SOURCE": json.dumps({"save_to": str(saved)})})
+    assert cut.get("killed") and saved.exists()
+    res = _run(answers=ALL, env={"SOURCE": json.dumps({"from_file": str(saved)})})
+    assert "lines" in res, res
+    assert saved.exists() and saved.read_text().strip() == kr.read_key_file(data)
+    assert any(f.get("path") == str(saved) for f in kr.load_keyring(data)["saved_files"])
+
+
+def test_a_saved_copy_on_a_disk_that_is_not_mounted_is_not_forgotten(data, tmp_path):
+    """B1-C6: a missing file whose folder is gone stays in the table; a missing file in a present folder is removed."""
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    saved = usb / "new.key"
+    k_other = Fernet.generate_key().decode()
+    saved.write_text(k_other)
+    saved.chmod(0o600)
+    ring = kr.load_keyring(data)
+    ring["saved_files"].append({"path": str(saved), "id": kr.key_id(key_fingerprint(k_other))})
+    kr.save_keyring(data, ring)
+    assert any(str(saved) in n for n in _start()["notes"])
+    saved.unlink()
+    usb.rmdir()
+    missing_usb = _start()
+    assert not any(str(saved) in n for n in missing_usb["notes"])
+    assert any(f.get("path") == str(saved) for f in kr.load_keyring(data)["saved_files"])
+    usb.mkdir()
+    saved.write_text(k_other)
+    saved.chmod(0o600)
+    assert any(str(saved) in n for n in _start()["notes"])
+    saved.unlink()
+    gone = _start()
+    assert not any(str(saved) in n for n in gone["notes"])
+    assert not any(f.get("path") == str(saved) for f in kr.load_keyring(data)["saved_files"])
+
+
+def test_the_confirmation_for_a_backup_carries_the_reason(data):
+    """B3-8 in the compromised flow: confirm_unneeded receives check.reasons and shows why the backup is uncertain."""
+    import shutil
+
+    k0 = kr.read_key_file(data)
+    loose = data / "loose.db"
+    shutil.copyfile(data / "kompany.db", loose)
+    Path(str(loose) + "-shm").write_bytes(b"x")
+    first = _run(answers=ALL)
+    assert "lines" in first, first
+    done = _run(resume=True, answers=ALL)
+    assert "lines" in done, done
+    prompt = next((q for q in done["asked"] if "could not prove that" in q), "")
+    assert "The reason:" in prompt and "-shm" in prompt and "Delete it by hand" in prompt, done["asked"]
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"

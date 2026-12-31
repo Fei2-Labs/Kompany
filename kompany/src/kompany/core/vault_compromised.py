@@ -141,17 +141,20 @@ def run_compromised(data_dir: Path, *, resume: bool, source: dict, also: list[Pa
     data_dir = Path(data_dir)
     also = [Path(a) for a in also]
     lines: list[str] = []
+    mine: dict = {}
     if resume:
         progress, k0, k1 = _resume_state(data_dir)
         if progress is None:
             return [k0]  # already retired: the text says so
+        mine = {"flow": FLOW, "from": progress.get("from"), "to": progress.get("to"),
+                "started_at": progress.get("started_at")}
     else:
         begin_lines: list[str] = []
         try:
-            progress, k0, k1, begin_lines = _begin(data_dir, source)
+            progress, k0, k1, begin_lines = _begin(data_dir, source, mine)
         except (CompromisedRefused, CompromisedStopped) as exc:
             now = _read_progress(data_dir)
-            note = _saved_after_error(data_dir, now)[0] if now and now.get("flow") == FLOW else ""
+            note = _saved_after_error(data_dir, now, mine)[0] if now and now.get("flow") == FLOW else ""
             if note and note not in str(exc):
                 raise type(exc)(f"{exc} {note}") from exc
             raise
@@ -159,13 +162,15 @@ def run_compromised(data_dir: Path, *, resume: bool, source: dict, also: list[Pa
             now = _read_progress(data_dir)
             if now is None:
                 raise  # nothing was written: the lock, the process check or the disk says why itself
-            note = _saved_after_error(data_dir, now)[0]
+            note = _saved_after_error(data_dir, now, mine)[0]
             state = (describe_state(data_dir, now) if now and now.get("from") else
                      "Run `kompany vault status` to see the state")
             if note:
                 state = f"{state}. {note}"
             raise CompromisedStopped(f"the rotation after a compromised key stopped ({type(exc).__name__}: {exc}). "
                                      + state) from exc
+        mine = {"flow": FLOW, "from": progress.get("from"), "to": progress.get("to"),
+                "started_at": progress.get("started_at")}
         lines += begin_lines
         lines.append(f"The live database uses the new key {kr.key_id(progress['to'])} (source: "
                      f"{progress['source']}); the compromised key {kr.key_id(progress['from'])} is kept as retiring "
@@ -183,7 +188,7 @@ def run_compromised(data_dir: Path, *, resume: bool, source: dict, also: list[Pa
             lines.append(f"Retiring the compromised key {kr.key_id(progress['from'])} is a step of its own: when "
                          f"the list above is done, run `{RESUME_COMMAND}`")
     except (CompromisedRefused, CompromisedStopped) as exc:
-        note = _saved_after_error(data_dir, progress)[0]
+        note = _saved_after_error(data_dir, progress, mine)[0]
         if note and note not in str(exc):
             raise type(exc)(f"{exc} {note}") from exc
         raise
@@ -191,7 +196,7 @@ def run_compromised(data_dir: Path, *, resume: bool, source: dict, also: list[Pa
         # A lock refusal says "Nothing was changed"; that is true for its step only.
         text = str(exc).replace("Nothing was changed", "This step changed nothing").replace(
             "nothing was changed", "this step changed nothing")
-        note = _saved_after_error(data_dir, progress)[0]
+        note = _saved_after_error(data_dir, progress, mine)[0]
         state = describe_state(data_dir, progress) + (f". {note}" if note else "")
         raise CompromisedStopped(f"the rotation after a compromised key stopped ({type(exc).__name__}: {text}). "
                                  + state) from exc
@@ -281,10 +286,22 @@ def _settle_stale_saved(data_dir: Path, stale: dict) -> tuple[str, bool]:
     return f"The unused copy {path} of key {kr.key_id(expected)} from the rotation that did not begin was deleted", True
 
 
-def _saved_after_error(data_dir: Path, progress: dict) -> tuple[str, bool]:
-    """Read the real state after an error and decide the saved copy (design section 7 table)."""
+def _same_progress(progress: dict | None, mine: dict | None) -> bool:
+    """Is ``progress`` on disk the one this run wrote (flow, from, to and started_at)?"""
+    if not isinstance(progress, dict) or not isinstance(mine, dict) or not mine:
+        return False
+    return all(progress.get(key) == mine.get(key) for key in ("flow", "from", "to", "started_at"))
+
+
+def _saved_after_error(data_dir: Path, progress: dict, mine: dict | None = None) -> tuple[str, bool]:
+    """Read the real state after an error and decide the saved copy (design section 7 table).
+
+    Only the progress file this run wrote may be cleaned or removed (B1-C4); cleanup takes the folder's lock.
+    """
     from kompany.core.vault_rotate import _state
 
+    if mine is not None and not _same_progress(progress, mine):
+        return "", False
     saved = progress.get("saved_file") or {}
     path_text = saved.get("path")
     if not path_text:
@@ -293,23 +310,32 @@ def _saved_after_error(data_dir: Path, progress: dict) -> tuple[str, bool]:
     expected, old = progress.get("to", ""), progress.get("from", "")
     state = _state(data_dir)
     if state["database"] == old and state["ring_current"] == old:
-        what = _saved_copy_state(path, expected)
-        if what == "missing":
-            _progress_path(data_dir).unlink(missing_ok=True)
-            return "", True
-        if what == "same":
-            try:
-                path.unlink()
-                kr._fsync_folder(path.parent)
-            except OSError as exc:
-                return f"The unused copy {path} could not be deleted ({exc.strerror}); it was left as it is", False
-            _progress_path(data_dir).unlink(missing_ok=True)
-            return (f"The database and the key ring still use {kr.key_id(old)}; the unused copy {path} "
-                    f"(key {kr.key_id(expected)}) was deleted"), True
-        if what == "different":
-            return (f"The copy {path} holds another key than the generated one ({kr.key_id(expected)}); "
-                    "it was left as it is"), False
-        return f"The copy {path} could not be read; it was left as it is", False
+        own = mine if mine is not None else progress
+        try:
+            with _file_lock_alone(data_dir):
+                latest = _read_progress(data_dir)
+                if not _same_progress(latest, own):
+                    return (f"The copy {path} was left as it is: another rotation has started meanwhile"), False
+                what = _saved_copy_state(path, expected)
+                if what == "missing":
+                    _progress_path(data_dir).unlink(missing_ok=True)
+                    return "", True
+                if what == "same":
+                    try:
+                        path.unlink()
+                        kr._fsync_folder(path.parent)
+                    except OSError as exc:
+                        return (f"The unused copy {path} could not be deleted ({exc.strerror}); "
+                                "it was left as it is"), False
+                    _progress_path(data_dir).unlink(missing_ok=True)
+                    return (f"The database and the key ring still use {kr.key_id(old)}; the unused copy {path} "
+                            f"(key {kr.key_id(expected)}) was deleted"), True
+                if what == "different":
+                    return (f"The copy {path} holds another key than the generated one ({kr.key_id(expected)}); "
+                            "it was left as it is"), False
+                return f"The copy {path} could not be read; it was left as it is", False
+        except Exception as exc:  # noqa: BLE001 — the data folder is in use or cannot be locked
+            return f"The copy {path} was left as it is: the data folder cannot be locked ({type(exc).__name__})", False
     if state["database"] == expected:
         return (f"The copy {path} holds the new key {kr.key_id(expected)}: store it in your password manager, "
                 "check that it is stored, then delete the file"), False
@@ -320,7 +346,7 @@ def _saved_after_error(data_dir: Path, progress: dict) -> tuple[str, bool]:
             "so the file was left as it is"), False
 
 
-def _begin(data_dir: Path, source: dict) -> tuple[dict, str, str, list[str]]:
+def _begin(data_dir: Path, source: dict, mine: dict | None = None) -> tuple[dict, str, str, list[str]]:
     """Checks that change nothing, the new key, then the progress file and the ring (step 1)."""
     from kompany.core.vault_admin import folder_alone
     from kompany.core.vault_rotate import RotationRefused, check_save_path, enough_space, new_key, save_new_key
@@ -363,11 +389,29 @@ def _begin(data_dir: Path, source: dict) -> tuple[dict, str, str, list[str]]:
             old_entry = kr.find(ring, stale.get("from", "")) if stale.get("from") else None
             new_entry = kr.find(ring, stale.get("to", "")) if stale.get("to") else None
             if old_entry is not None and old_entry["status"] == "current" and new_entry is None:
-                note, _deleted = _settle_stale_saved(data_dir, stale)
-                if note:
-                    begin_lines.append(note)
+                if stale.get("to") == fp1 and stale.get("saved_file"):
+                    # B1-C5: the new key is the same key as in the old copy (from_file): keep the copy.
+                    old_saved = stale["saved_file"]
+                    old_path = Path(old_saved.get("path", ""))
+                    what = _saved_copy_state(old_path, fp1) if old_saved.get("path") else "missing"
+                    if what == "same":
+                        if not any(f.get("path") == old_saved["path"] for f in ring.setdefault("saved_files", [])):
+                            ring["saved_files"].append({**old_saved, "recorded_at": kr.now()})
+                        begin_lines.append(f"The copy {old_path} holds the new key {kr.key_id(fp1)}: it is kept")
+                    elif what == "different":
+                        begin_lines.append(f"The copy {old_path} from the earlier attempt holds another key; "
+                                           "it was left as it is")
+                    elif what == "unreadable":
+                        begin_lines.append(f"The copy {old_path} from the earlier attempt cannot be read; "
+                                           "it was left as it is")
+                else:
+                    note, _deleted = _settle_stale_saved(data_dir, stale)
+                    if note:
+                        begin_lines.append(note)
         progress = {"flow": FLOW, "from": fp0, "to": fp1, "started_at": datetime.now(UTC).isoformat(),
                     "source": origin, "steps": {}, "backups": {}}
+        if mine is not None:
+            mine.update({"flow": FLOW, "from": fp0, "to": fp1, "started_at": progress["started_at"]})
         if save_to:
             target = _plain(check_save_path, save_to, data_dir)
             progress["saved_file"] = {"path": str(target), "id": kr.key_id(fp1)}
@@ -406,8 +450,8 @@ def _refuse_first(data_dir: Path, fp1: str) -> dict:
     """Everything that refuses before a change; returns the ring. (At most 10 previous keys does not apply here.)"""
     progress = _read_progress(data_dir)
     if progress is not None and progress.get("flow") != FLOW:
-        raise CompromisedRefused("an earlier rotation has not finished; start Kompany once (it finishes or settles "
-                                 "it) or run `kompany vault status`. Nothing was changed")
+        raise CompromisedRefused("another flow (an import or a routine rotation) has not finished; start Kompany "
+                                 "once first (it finishes or settles it). Nothing was changed")
     try:
         ring = kr.load_keyring(data_dir)
     except kr.KeyringError as exc:
@@ -629,7 +673,7 @@ def _has_fingerprint(path: Path) -> bool:
         conn.close()
 
 
-def _finish_cut_off_backups(data_dir: Path, progress: dict) -> None:
+def _finish_cut_off_backups(data_dir: Path, progress: dict, ask: Callable[[str], str]) -> None:
     """Backups whose replacement was noted: decided from their SHA-256 now (rows L6b, L7a to L7c)."""
     from kompany.state import backup_rekey
 
@@ -638,13 +682,22 @@ def _finish_cut_off_backups(data_dir: Path, progress: dict) -> None:
             continue
         path = Path(path_text)
         if not path.is_file():
-            # Row L7c: the person deleted the noted backup (the message allowed it): settled.
+            # Row L7c: not found may mean an unmounted disk: a person confirms in writing that it is deleted.
+            sentence = f"{path} is deleted"
+            typed = (ask(f"The backup {path} noted before is not found: maybe its disk is not mounted. If it is "
+                         f"deleted for good, type exactly: {sentence}\n> ") or "").strip()
+            if typed != sentence:
+                raise CompromisedStopped(
+                    f"The backup {path} noted before is not found: maybe its disk is not mounted. Type exactly "
+                    f"`{sentence}` when it is deleted for good, then run `{RESUME_COMMAND}`")
             with contextlib.suppress(Exception):
                 backup_rekey.delete_backup(path)
             record["state"] = "deleted"
+            record["not_found_confirmed_deleted"] = True
             _write_progress(data_dir, progress)
             _audit_short(data_dir, "credential_vault.compromised_backup_deleted",
-                         "An old backup was deleted after a compromised vault key", {**_ids(progress), "backup": path_text})
+                         "An old backup was not found and a person confirmed it deleted after a compromised vault key",
+                         {**_ids(progress), "backup": path_text, "not_found": True, "confirmed_deleted": True})
             continue
         try:
             what = backup_rekey.resume_reencrypt(path, record)
@@ -664,7 +717,7 @@ def _old_backups(data_dir: Path, progress: dict, k0: str, k1: str, also: list[Pa
     k0_id = kr.key_id(progress["from"])
     noted = progress.setdefault("backups", {})
     with _file_lock_alone(data_dir):
-        _finish_cut_off_backups(data_dir, progress)
+        _finish_cut_off_backups(data_dir, progress, ask)
         found = backup_rekey.find_backups(data_dir, also)
         for b in found:
             # A work file of a re-encryption that was cut off before its note (row L6a): it holds the old rows.
@@ -678,6 +731,9 @@ def _old_backups(data_dir: Path, progress: dict, k0: str, k1: str, also: list[Pa
             if b.problem == "leftover":
                 if b.path.exists():
                     lines.append(f"Left over from an interrupted step, delete it: {name}")
+                continue
+            if b.problem == "unseen":  # not read (disk not mounted, unreadable, symlink): never offered for delete
+                lines.append(f"Not seen (not offered for delete): {name}: {b.why}")
                 continue
             if b.problem in ("other-data-folder", "maybe-live"):  # never offered for a change
                 lines.append(f"Not touched: {name}: {b.why}")
@@ -706,7 +762,12 @@ def _delete_when_typed(data_dir: Path, progress: dict, path: Path, ask: Callable
     typed = (ask(f"Deleting {path}{extra} cannot be undone. Type `{sentence}` to delete it: ") or "").strip()
     if typed != sentence:
         return _left(data_dir, progress, path, "the text was not typed exactly, so it was not deleted")
-    backup_rekey.delete_backup(path)
+    try:
+        backup_rekey.delete_backup(path)
+    except (backup_rekey.BackupRekeyRefused, OSError) as exc:
+        return _left(data_dir, progress, path, str(exc))
+    if path.exists() or path.is_symlink():
+        return _left(data_dir, progress, path, f"{path} is still there after deleting")
     progress["backups"][str(path)] = {"state": "deleted"}
     _write_progress(data_dir, progress)
     _audit_short(data_dir, "credential_vault.compromised_backup_deleted",
@@ -918,6 +979,7 @@ def _retire_if_allowed(data_dir: Path, progress: dict, k0: str, k1: str, also: l
     check, kept = _open_backups(data_dir, progress, also, k0)
     unseen = [t for t in check.other_folders if "could not be checked:" in t]
     missing = [f"this file may still need it: {t}" for t in check.hard]
+    missing += [f"this backup place could not be checked: {t}" for t in check.unseen]
     missing += [f"this backup place could not be checked: {t}" for t in unseen]
     holds = keychain_cleanup.keychain_holds(k0)
     if holds != "no":
@@ -932,7 +994,7 @@ def _retire_if_allowed(data_dir: Path, progress: dict, k0: str, k1: str, also: l
     if missing:
         return others + not_yet(*missing)
     try:
-        confirmed = confirm_unneeded(check.to_confirm, ask)
+        confirmed = confirm_unneeded(check.to_confirm, ask, check.reasons)
     except VaultCommandRefused as exc:
         return others + not_yet(str(exc))
     questions = []

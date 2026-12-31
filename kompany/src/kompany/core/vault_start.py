@@ -228,15 +228,19 @@ def _saved_file_reminders(data_dir: Path, current_key: str) -> list[str]:
         ring = kr.load_keyring(data_dir)
     except kr.KeyringError:
         return []
+    def really_gone(path_text: str) -> bool:
+        path = Path(path_text)
+        return not path.exists() and path.parent.is_dir()
+
     saved = (ring or {}).get("saved_files", [])
-    if any(not Path(f.get("path", "")).exists() for f in saved):
+    if any(really_gone(f.get("path", "")) for f in saved):
         try:
             held = _held_alone(data_dir)
             if held is not None:
                 with held:
                     fresh = kr.load_keyring(data_dir)
                     if fresh is not None:
-                        kept = [f for f in fresh.get("saved_files", []) if Path(f.get("path", "")).exists()]
+                        kept = [f for f in fresh.get("saved_files", []) if not really_gone(f.get("path", ""))]
                         if len(kept) != len(fresh.get("saved_files", [])):
                             fresh["saved_files"] = kept
                             kr.save_keyring(data_dir, fresh)
