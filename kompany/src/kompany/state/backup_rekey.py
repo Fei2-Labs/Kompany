@@ -90,9 +90,10 @@ class BackupFile:
     opened_by: str | None     # key id; None = no known key (listed for a person); "no-vault" = nothing stored
     recorded: str | None = None          # fingerprint written in the backup or its sidecar; None = no fingerprint
     recorded_in: str | None = None       # "database" | "sidecar" | None
-    problem: str | None = None           # None | "no-known-key" | "mixed" | "retired-key" | "damaged"
+    problem: str | None = None           # None | "no-known-key" | "mixed" | "retired-key" | "damaged" | "unseen"
     #   "no-known-key": no key in the ring opens a row;  "mixed": rows under more than one key (see keys_in_rows);
     #   "retired-key": recorded under a retired key, nothing opens;  "damaged": SQLite cannot read it;
+    #   "unseen": the folder or file could not be read (not listed as "no backup");
     #   "maybe-live": it may be a live database (never opened, never changed: a person looks);
     #   "other-data-folder": the main database of another data folder (never opened: run the flow there);
     #   "leftover": a work file of a cut-off re-encryption (see leftover_of; removed by reencrypt/resume/delete)
@@ -116,7 +117,7 @@ class BackupFile:
         ``unknown``: not opened (``maybe-live``, ``other-data-folder``). ``no-fingerprint``: the key was proved by
         trying, nothing is recorded in the file or a sidecar (CISO 7.3 (b) 2).
         """
-        if self.problem in ("maybe-live", "other-data-folder"):
+        if self.problem in ("maybe-live", "other-data-folder", "unseen"):
             return "unknown"
         if self.problem in ("no-known-key", "retired-key"):
             return "no-known-key"
@@ -132,7 +133,7 @@ class BackupFile:
     def needs_person(self) -> bool:
         """True when the flow cannot decide on its own: no proved key, a log beside it, or it may be live."""
         return (self.opened_by is None and self.problem != "leftover") or bool(self.logs_beside) \
-            or self.problem in ("maybe-live", "other-data-folder")
+            or self.problem in ("maybe-live", "other-data-folder", "unseen")
 
     def may_need(self, key_id: str) -> bool:
         """For retiring a key: True unless it is proved that no row of this file needs ``key_id``."""
@@ -247,6 +248,12 @@ def _unlink_quiet(*paths: Path) -> None:
             p.unlink()
 
 
+def _readonly_uri(path: Path, *, immutable: bool = False) -> str:
+    """A SQLite read-only URI that survives ``#``, ``?`` and ``%`` in the path."""
+    uri = Path(path).absolute().as_uri()
+    return uri + "?mode=ro" + ("&immutable=1" if immutable else "")
+
+
 def _copy_private(src: Path, dst: Path) -> None:
     fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with open(src, "rb") as s, os.fdopen(fd, "wb") as d:
@@ -261,7 +268,7 @@ def _opened(path: Path, work_root: Path):
     path = Path(path)
     logs = [Path(str(path) + s) for s in ("-wal", "-shm", "-journal") if Path(str(path) + s).exists()]
     if not logs:
-        conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+        conn = sqlite3.connect(_readonly_uri(path, immutable=True), uri=True)
         try:
             yield conn
         finally:
@@ -295,28 +302,49 @@ def _live_identities(data_dir: Path) -> set[tuple[int, int]]:
     return out
 
 
-def _candidates(root: Path, live: set[tuple[int, int]]) -> list[Path]:
-    found = []
-    for folder, dirs, files in os.walk(root, followlinks=False):
+def _looks_like_backup(path: Path, root: Path) -> bool:
+    """A file name that may hold a backup even when its header cannot be read."""
+    return (path.suffix in (".db", ".sqlite", ".sqlite3") or WORK_MARK in path.name
+            or sidecar_of(path) is not None or _inside_backups(path, root))
+
+
+def _candidates(root: Path, live: set[tuple[int, int]]) -> tuple[list[tuple[Path, bool]], list[tuple[Path, str]]]:
+    """Files to inspect: SQLite headers and expected backups with a bad/short header; unreadable names."""
+    found: list[tuple[Path, bool]] = []
+    unseen: list[tuple[Path, str]] = []
+
+    def onerror(exc) -> None:
+        where = Path(str(getattr(exc, "filename", "") or root))
+        unseen.append((where, f"the folder could not be read ({type(exc).__name__})"))
+
+    for folder, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
         dirs[:] = sorted(d for d in dirs if d not in (RESTORE_DIRNAME, SCAN_DIRNAME))
         for name in sorted(files):
             if name in SKIP_NAMES or name.endswith(LOG_SUFFIXES) or ".tmp-" in name:
                 continue
             p = Path(folder) / name
+            expected = (WORK_MARK in name or sidecar_of(p) is not None
+                        or (p.suffix == ".db" and _inside_backups(p, root)))
             try:
                 st = os.lstat(p)
-            except OSError:
+            except OSError as exc:
+                if _looks_like_backup(p, root):
+                    unseen.append((p, f"the file could not be read ({type(exc).__name__})"))
                 continue
-            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in live or st.st_size < 100:
+            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in live:
                 continue
             try:
                 with open(p, "rb") as fh:
-                    if fh.read(16) != SQLITE_HEADER:
-                        continue
-            except OSError:
+                    head = fh.read(16)
+            except OSError as exc:
+                if _looks_like_backup(p, root):
+                    unseen.append((p, f"the file could not be read ({type(exc).__name__})"))
                 continue
-            found.append(p)
-    return found
+            if head == SQLITE_HEADER:
+                found.append((p, True))
+            elif expected:
+                found.append((p, False))   # sidecar-backed or backups/*.db with a bad/short header: damaged
+    return found, unseen
 
 
 def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
@@ -329,35 +357,52 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     ring = kr.load_keyring(data_dir) or {"keys": []}
     own = _live_identities(data_dir)
     live = own | _registered_live_identities()
-    _remove_stale_inspect_copies(data_dir / RESTORE_DIRNAME)
     seen: set[tuple[int, int]] = set()
-    # A copy that a scan still holds is named as a leftover, so a key is not retired over it.
-    out = [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
-           for p in _remove_stale_scan_copies(data_dir / SCAN_DIRNAME)]
-    for root in [data_dir, *[Path(a) for a in also]]:
+    out: list[BackupFile] = []
+    roots = [data_dir, *[Path(a) for a in also]]
+    for index, root in enumerate(roots):
+        _remove_stale_inspect_copies(root / RESTORE_DIRNAME)
+        # A copy that a scan still holds is named as a leftover, so a key is not retired over it.
+        out += [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
+                for p in _remove_stale_scan_copies(root / SCAN_DIRNAME)]
         if not root.is_dir():
+            out.append(BackupFile(root, None, None, problem="unseen",
+                                  why="the folder is not there or cannot be read"))
             continue
-        for path in _candidates(root, own):
-            st = os.stat(path)
+        scanned_backups = data_dir if index == 0 else None   # also roots may hold a live folder under backups/
+        candidates, unseen = _candidates(root, own)
+        for path, why in unseen:
+            out.append(BackupFile(path, None, None, problem="unseen", why=why))
+        for path, header_ok in candidates:
+            try:
+                st = os.stat(path)
+            except OSError as exc:
+                out.append(BackupFile(path, None, None, problem="unseen",
+                                      why=f"the file could not be read ({type(exc).__name__})"))
+                continue
             if (st.st_dev, st.st_ino) in seen:
                 continue
             seen.add((st.st_dev, st.st_ino))
             if (st.st_dev, st.st_ino) in own:
                 continue   # this folder's own live database
             if WORK_MARK in path.name:   # a work file of a cut-off conversion: never a live database
-                item = _describe(path, ring, data_dir / RESTORE_DIRNAME)
+                item = (_describe(path, ring, data_dir / RESTORE_DIRNAME) if header_ok
+                        else BackupFile(path, None, None, problem="damaged", logs_beside=_logs_beside(path)))
                 if item is not None:
                     item.problem = "leftover"
                     item.leftover_of = path.with_name(path.name.split(WORK_MARK, 1)[0])
                     out.append(item)
                 continue
-            why = live_reason(path, live, data_dir=root)
+            why = live_reason(path, live, data_dir=scanned_backups)
             if why is not None:   # never opened, converted or deleted; listed apart for a person
                 if why.startswith("doubt: "):
                     out.append(BackupFile(path, None, None, problem="maybe-live", why=why[len("doubt: "):]))
                 else:
                     out.append(BackupFile(path, None, None, problem="other-data-folder",
                                           why=f"another data folder ({why}); run the flow there on its own"))
+                continue
+            if not header_ok:
+                out.append(BackupFile(path, None, None, problem="damaged", logs_beside=_logs_beside(path)))
                 continue
             item = _describe(path, ring, data_dir / RESTORE_DIRNAME)
             if item is not None:
@@ -394,8 +439,9 @@ def _remove_stale_scan_copies(root: Path) -> list[Path]:
     """Remove copies of another workspace's database that a killed login scan left (CISO 7.7, point 7).
 
     A running scan holds an exclusive ``flock`` on ``lock`` in its folder: such a copy stays. A folder
-    without a lock file stays too while it is younger than an hour (a scan of this moment). Returns
-    the folders that stay.
+    without a lock file stays too while it is younger than an hour (a scan of this moment). Files directly
+    under ``.login-scan`` are handled the same way: old ones are removed, recent ones are listed. Returns
+    the copies that stay.
     """
     import fcntl
     import time
@@ -404,7 +450,15 @@ def _remove_stale_scan_copies(root: Path) -> list[Path]:
         return []
     stay, removed = [], False
     for left in sorted(root.iterdir()):
-        if left.is_symlink() or not left.is_dir():
+        if left.is_symlink():
+            continue
+        if not left.is_dir():
+            with contextlib.suppress(OSError):
+                if time.time() - left.stat().st_mtime > 3600:
+                    left.unlink()
+                    removed = True
+                else:
+                    stay.append(left)
             continue
         fd = None
         try:
@@ -560,7 +614,9 @@ def live_reason(path: Path, live: set[tuple[int, int]] | None = None, *,
     if beside and path.name == "kompany.db":
         return f"it lies next to the files of a data folder ({', '.join(beside)})"
     known_copy = in_backups or WORK_MARK in path.name or sidecar_of(path) is not None
-    if not known_copy and Path(str(path) + "-shm").exists():
+    shm = Path(str(path) + "-shm")
+    wal = Path(str(path) + "-wal")
+    if not known_copy and shm.exists() and not wal.exists():
         return "doubt: a -shm file beside it: a program may have it open"
     for p in (path, Path(str(path) + "-wal")):
         if p.exists():
@@ -683,7 +739,7 @@ def _convert(src: Path, key_from: str, key_to: str, work: Path, out: Path) -> No
 
 
 def _check_converted(out: Path, key_to: str, before: dict[str, str], has_config: bool, name: str) -> None:
-    conn = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+    conn = sqlite3.connect(_readonly_uri(out), uri=True)
     try:
         ok = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         after = _digests(_rows(conn), key_to) if ok else None
@@ -796,7 +852,7 @@ def _remove_leftovers(path: Path) -> None:
 
 
 def _file_fingerprint(path: Path) -> str | None:
-    conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(_readonly_uri(path, immutable=True), uri=True)
     try:
         return kr.db_fingerprint(conn)
     finally:

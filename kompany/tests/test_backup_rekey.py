@@ -72,7 +72,7 @@ def _backup(data: Path, name: str, key: str | None, *, fingerprint: bool = True,
 
 
 def _values(path: Path, key: str) -> dict[str, str]:
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(br._readonly_uri(path), uri=True)
     try:
         f = Fernet(key.encode())
         return {n: f.decrypt(c.encode()).decode() for n, c in conn.execute("SELECT name, ciphertext FROM credential_vault")}
@@ -738,3 +738,120 @@ def test_a_registered_workspace_is_followed_through_its_own_config_even_with_the
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(data))
     found = {b.path: b for b in br.find_backups(data, also=[redirected])}
     assert found[db].kind == "other-data-folder"
+
+
+# -- review recheck on 65368a8: --also roots, damaged/short/missing, .rekey-* short, login-scan, URI escaping ------
+
+def _sidecar_for(db: Path) -> None:
+    meta = {"id": db.stem, "path": str(db), "sha256": _sha(db), "size_bytes": db.stat().st_size}
+    db.with_suffix(".json").write_text(json.dumps(meta))
+
+
+def test_an_also_root_holding_a_live_folder_under_backups_is_not_opened(folder, tmp_path):
+    data, k0, k1 = folder
+    parent = tmp_path / "parent"
+    live = _make_db(parent / "backups" / "company" / "kompany.db", k0)
+    before = _all_files(parent)
+    found = {b.path: b for b in br.find_backups(data, also=[parent])}
+    item = found[live]
+    assert item.problem == "maybe-live" and item.opened_by is None
+    assert item.kind == "backup" and item.state == "unknown" and item.needs_person
+    for call in (lambda: br.reencrypt_backup(live, k0, k1, lambda d: None),
+                 lambda: br.delete_backup(live),
+                 lambda: br.converted_copy(live, k0, k1, data / ".kompany-restore")):
+        with pytest.raises(br.BackupRekeyRefused):
+            call()
+    assert _all_files(parent) == before
+
+
+def test_a_backup_in_an_also_root_with_wal_and_shm_is_a_backup_and_deleted_with_its_logs(folder, tmp_path):
+    data, k0, _ = folder
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    db = _make_db(usb / "old.db", k0)
+    Path(str(db) + "-wal").write_bytes(b"x" * 64)
+    Path(str(db) + "-shm").write_bytes(b"y" * 64)
+    found = {b.path: b for b in br.find_backups(data, also=[usb])}
+    item = found[db]
+    assert item.problem is None and item.opened_by == kr.key_id(key_fingerprint(k0))
+    assert item.logs_beside == ["old.db-wal"]
+    br.delete_backup(db)
+    assert sorted(p.name for p in usb.iterdir()) == []
+
+
+def test_damaged_short_and_missing_backups_are_listed_for_a_person(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    bad = ext / "a.db"
+    bad.write_bytes(b"\x00" * 16 + b"x" * 200)
+    _sidecar_for(bad)
+    short = ext / "short.db"
+    short.write_bytes(b"short")
+    _sidecar_for(short)
+    missing = tmp_path / "not-mounted"
+    found = {b.path: b for b in br.find_backups(data, also=[ext, missing])}
+    assert found[bad].problem == "damaged" and found[bad].state == "damaged" and found[bad].needs_person
+    assert found[short].problem == "damaged" and found[short].state == "damaged"
+    assert found[missing].problem == "unseen" and found[missing].state == "unknown" and found[missing].needs_person
+    check = vault_retire.check_backups(data, [ext, missing], k0)
+    assert str(bad) in check.to_confirm and str(short) in check.to_confirm and str(missing) in check.to_confirm
+
+
+def test_an_unreadable_backup_file_is_listed_as_unseen(folder, tmp_path):
+    data, k0, _ = folder
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    db = _make_db(ext / "u.db", k0)
+    db.chmod(0)
+    try:
+        found = {b.path: b for b in br.find_backups(data, also=[ext])}
+        assert found[db].problem == "unseen" and found[db].state == "unknown"
+    finally:
+        db.chmod(0o600)
+
+
+def test_a_half_written_rekey_new_file_under_100_bytes_is_listed(folder):
+    data, _k0, _ = folder
+    (data / "backups").mkdir(exist_ok=True)
+    left = data / "backups" / "a.db.rekey-new-9-dead"
+    left.write_bytes(b"half")
+    found = {b.path: b for b in br.find_backups(data)}
+    assert found[left].kind == "leftover" and found[left].problem == "leftover"
+
+
+def test_scan_copies_under_another_root_and_direct_files_are_cleaned_or_listed(folder, tmp_path):
+    import time
+
+    data, _k0, _ = folder
+    other = tmp_path / "other"
+    scan = other / ".login-scan"
+    scan.mkdir(parents=True)
+    dead = scan / "kompany-login-scan-dead"
+    dead.mkdir()
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    old_file = scan / "old-direct.db"
+    old_file.write_bytes(b"old direct")
+    os.utime(old_file, (old, old))
+    fresh_file = scan / "fresh-direct.db"
+    fresh_file.write_bytes(b"fresh")
+    found = {b.path: b for b in br.find_backups(data, also=[other])}
+    assert not dead.exists() and not old_file.exists()
+    assert found[fresh_file].kind == "leftover"
+
+
+@pytest.mark.parametrize("bad_name", ["q?.db", "p#1.db", "p%23.db"])
+def test_backup_paths_with_hash_question_and_percent_open_and_convert(folder, tmp_path, bad_name):
+    data, k0, k1 = folder
+    ext = tmp_path / "backup #2"
+    db = _make_db(ext / bad_name, k0)
+    _sidecar_for(db)
+    found = {b.path: b for b in br.find_backups(data, also=[ext])}
+    assert found[db].opened_by == kr.key_id(key_fingerprint(k0))
+    br.reencrypt_backup(db, k0, k1, lambda d: None)
+    assert _values(db, k1) == SECRETS
+    assert br._file_fingerprint(db) == key_fingerprint(k1)
