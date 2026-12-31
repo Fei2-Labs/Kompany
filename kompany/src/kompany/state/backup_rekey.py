@@ -925,6 +925,8 @@ def delete_backup(path: Path) -> None:
     if side is not None:
         _unlink_quiet(side)
         kr._fsync_folder(path.parent)
+    if path.exists() or path.is_symlink() or (side is not None and side.exists()):
+        raise BackupRekeyRefused(f"{path} is still there after deleting; it was not recorded as deleted")
 
 
 def converted_copy(path: Path, key_from: str, key_to: str, folder: Path) -> Path:

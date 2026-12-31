@@ -87,6 +87,7 @@ class BackupCheck:
     hard: list[str] = field(default_factory=list)
     to_confirm: list[str] = field(default_factory=list)
     other_folders: list[str] = field(default_factory=list)
+    unseen: list[str] = field(default_factory=list)  # backup places that could not be read (not offered for delete)
     reasons: dict[str, str] = field(default_factory=dict)
 
 
@@ -231,6 +232,8 @@ def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
         if kind == "leftover":
             check.hard.append(f"{b.path} (left over from an interrupted conversion)")
             continue
+        if getattr(b, "problem", None) == "unseen":
+            check.unseen.append(f"{b.path} ({getattr(b, 'why', '')})")
         uses = b.opened_by == kid or b.fingerprint == fp
         may_need = getattr(b, "may_need", None)
         logs = list(getattr(b, "logs_beside", None) or [])
@@ -347,6 +350,9 @@ def _refuse_for(check: BackupCheck, kid: str) -> None:
     if check.hard:
         problems.append("these files may still need it: " + "; ".join(check.hard)
                         + " (re-encrypt or delete them, or let the interrupted conversion finish)")
+    if check.unseen:
+        problems.append("these backup places could not be checked: " + "; ".join(check.unseen)
+                        + " (mount the disk or remove `--also`, then try again)")
     if check.other_folders:
         problems.append("these other data folders may use it: " + "; ".join(check.other_folders))
     if problems:
