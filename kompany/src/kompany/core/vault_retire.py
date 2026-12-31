@@ -103,42 +103,84 @@ def _state_of(b) -> str:
     return "ok"
 
 
-def _other_folders_using(data_dir: Path, key: str, fp: str) -> list[str]:
-    """Other data folders (registered, the default one) whose key file, key ring or database use this key."""
+def _folder_use_reasons(folder: Path, key: str, fp: str) -> tuple[list[str], list[str]]:
+    """``(reasons it uses the key, reasons it could not be checked)`` for one data folder."""
     import sqlite3
 
+    from kompany.core.keychain_cleanup import _opens_all, _read_database
+
+    why: list[str] = []
+    not_checked: list[str] = []
+    try:
+        if kr.read_key_file(folder) == key:
+            why.append("its key file")
+    except OSError as exc:
+        not_checked.append(f"its key file cannot be read ({type(exc).__name__})")
+    try:
+        ring = kr.load_keyring(folder)
+        e = kr.find(ring, fp) if ring else None
+        if e is not None and e["status"] != "retired":
+            why.append(f"its key ring ({e['status']})")
+    except kr.KeyringError as exc:
+        not_checked.append(f"its key ring cannot be read ({exc})")
+    db = folder / "kompany.db"
+    if db.exists():
+        try:
+            db_fp, rows = _read_database(db)
+            if db_fp == fp or (db_fp is None and rows and _opens_all(key, rows)):
+                why.append("its database")
+        except sqlite3.Error as exc:
+            not_checked.append(f"its database cannot be read ({type(exc).__name__})")
+    return why, not_checked
+
+
+def _other_folders_using(data_dir: Path, key: str, fp: str, extra: list[Path] | tuple[Path, ...] = (),
+                         proved: list[Path] | tuple[Path, ...] = ()) -> list[str]:
+    """Other data folders (registered, the default one, ``extra``) that use this key or could not be checked.
+
+    A folder given as ``other-data-folder`` by the backup search is only refused
+    when it really uses the key; one that cannot be checked is named too
+    (CISO 7.3, B3-6). Each folder appears once.
+    """
     from kompany.core.keychain_cleanup import checked_folders
 
     here = Path(data_dir).resolve()
-    folders, _problems = checked_folders(data_dir)
-    out = []
-    for folder in folders:
+
+    def norm(folder: Path) -> Path:
+        folder = Path(folder)
+        return folder.resolve() if folder.exists() else folder
+
+    proved_keys = {norm(Path(f)) for f in proved}
+    entries: dict[Path, tuple[Path, list[str]]] = {}
+
+    def add(folder: Path, reason: str) -> None:
+        k = norm(folder)
+        if k == here:
+            return
+        if k not in entries:
+            entries[k] = (Path(folder), [])
+        if reason not in entries[k][1]:
+            entries[k][1].append(reason)
+
+    folders, problems = checked_folders(data_dir)
+    extra_dirs = [Path(f) for f in extra]
+    for folder, why in problems:
+        add(folder, f"could not be checked: {why}")
+    for folder in extra_dirs:
+        if not folder.exists():
+            add(folder, "could not be checked: the folder is not there (not mounted?)")
+    for folder in list(folders) + extra_dirs + [Path(f) for f in proved]:
+        folder = Path(folder)
         if not folder.exists() or folder.resolve() == here:
             continue
-        why = []
-        if kr.read_key_file(folder) == key:
-            why.append("its key file")
-        try:
-            ring = kr.load_keyring(folder)
-            e = kr.find(ring, fp) if ring else None
-            if e is not None and e["status"] != "retired":
-                why.append(f"its key ring ({e['status']})")
-        except kr.KeyringError:
-            pass
-        db = folder / "kompany.db"
-        if db.exists():
-            try:
-                conn = sqlite3.connect(kr.sqlite_uri(db), uri=True, timeout=5)
-                try:
-                    if kr.db_fingerprint(conn) == fp:
-                        why.append("its database")
-                finally:
-                    conn.close()
-            except sqlite3.Error:
-                pass
-        if why:
-            out.append(f"{folder} ({', '.join(why)})")
-    return out
+        why, not_checked = _folder_use_reasons(folder, key, fp)
+        if norm(folder) in proved_keys and "uses it" not in why:
+            why.append("uses it")
+        for r in why:
+            add(folder, r)
+        for r in not_checked:
+            add(folder, f"could not be checked: {r}")
+    return [f"{folder} ({', '.join(reasons)})" for folder, reasons in entries.values() if reasons]
 
 
 def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
@@ -149,31 +191,44 @@ def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
     kid = kr.key_id(fp)
     check = BackupCheck()
     found = _find_backups(data_dir, also)
+    other_dirs: list[Path] = [Path(f) for f in also if not Path(f).exists()]
+    proved_other: list[Path] = []
     for b in found:
         kind = str(getattr(b, "kind", "") or "backup")
         state = _state_of(b)
         if kind == "other-data-folder":
-            if b.opened_by == kid or b.fingerprint == fp or state in NEEDS_A_PERSON:
-                check.other_folders.append(f"{b.path} (another data folder; run the flow there on its own)")
+            folder = Path(b.path).parent
+            other_dirs.append(folder)
+            if b.opened_by == kid or b.fingerprint == fp:
+                proved_other.append(folder)
             continue
         if kind == "leftover":
             check.hard.append(f"{b.path} (left over from an interrupted conversion)")
-        elif b.opened_by == kid or b.fingerprint == fp:
+            continue
+        uses = b.opened_by == kid or b.fingerprint == fp
+        may_need = getattr(b, "may_need", None)
+        logs = list(getattr(b, "logs_beside", None) or [])
+        if uses:
             check.hard.append(f"{b.path} (uses it)")
-        elif state in NEEDS_A_PERSON:
-            check.to_confirm.append(str(b.path))
+        else:
+            # "no-fingerprint" opened by another key is proved safe; for an unknown file keep the person in the loop
+            unproved = state in NEEDS_A_PERSON and not (state == "no-fingerprint" and b.opened_by is not None)
+            if unproved or logs or (callable(may_need) and may_need(kid)):
+                check.to_confirm.append(str(b.path))
     folders = {Path(b.path).parent for b in found} | {Path(data_dir) / "backups"} | {Path(f) for f in also}
     leftovers = set()
+    log_suffixes = ("-wal", "-shm", "-journal")
     for folder in folders:
         if folder.is_dir():
-            leftovers |= {q for q in folder.rglob(f"*{CONVERSION_MARK}*") if q.is_file()}
+            leftovers |= {q for q in folder.rglob(f"*{CONVERSION_MARK}*")
+                          if q.is_file() and not q.name.endswith(log_suffixes)}
     restore = Path(data_dir) / ".kompany-restore"
     if restore.is_dir():
-        leftovers |= {q for q in restore.glob("inspect-*")}
+        leftovers |= {q for q in restore.glob("inspect-*") if q.is_file() and not q.name.endswith(log_suffixes)}
     known = " ".join(check.hard)
     check.hard += [f"{q} (left over from an interrupted conversion or restore check)" for q in sorted(leftovers)
                    if str(q) not in known]
-    check.other_folders += [f for f in _other_folders_using(data_dir, key, fp) if f not in check.other_folders]
+    check.other_folders = _other_folders_using(data_dir, key, fp, extra=other_dirs, proved=proved_other)
     return check
 
 
@@ -182,9 +237,10 @@ def confirm_unneeded(paths: list[str], ask: Callable[[str], str]) -> list[str]:
     confirmed = []
     for path in paths:
         sentence = f"{path} is not needed"
-        answer = (ask(f"No known key opens all of {path} (damaged, mixed or without a fingerprint); it may hold "
-                      "rows under the key that is retired, and they will never open again. Delete it, or type "
-                      f"exactly: {sentence}") or "").strip()
+        answer = (ask(f"Kompany could not prove that {path} has no rows under the key that is retired (it is damaged, "
+                      "mixed, without a fingerprint, has a -wal/-journal beside it, or may be live and could not be "
+                      "opened). It may hold rows under the key that is retired, and they will never open again. "
+                      f"Delete it by hand, or type exactly: {sentence}") or "").strip()
         if answer != sentence:
             raise _refused(f"{path} was neither deleted nor confirmed as not needed; nothing was changed")
         confirmed.append(path)
@@ -253,7 +309,7 @@ def _refuse_for(check: BackupCheck, kid: str) -> None:
         problems.append("these files may still need it: " + "; ".join(check.hard)
                         + " (re-encrypt or delete them, or let the interrupted conversion finish)")
     if check.other_folders:
-        problems.append("these other data folders still use it: " + "; ".join(check.other_folders))
+        problems.append("these other data folders may use it: " + "; ".join(check.other_folders))
     if problems:
         raise _refused(f"key {kid} is not retired: " + ". ".join(problems) + ". Nothing was changed")
 

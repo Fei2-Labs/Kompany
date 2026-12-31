@@ -354,6 +354,19 @@ def test_f2_an_unreadable_database_with_a_valid_key_file_refuses(home, chain, tm
     assert str(c) in " ".join(texts) and "cannot be read" in " ".join(texts)
 
 
+@pytest.mark.parametrize("name", ["backup #2", "backup ?2", "backup %23"])
+def test_b3_2_a_folder_name_with_uri_characters_is_read_correctly(home, chain, tmp_path, name):
+    """CISO 7.3 (B3-2): #, ? and %23 in a path must not hide a folder's database from the checks."""
+    k0, k1 = _new(), _new()
+    b = _folder(tmp_path / "b", k1)
+    c = _folder(tmp_path / name, k1)
+    _register(b, c)
+    chain.value = k0
+    assert kc.workspaces_that_need_it(k0, b) == []
+    status, _ = kc.delete_leaked_entry(k0, b, lambda q: kc.UNREGISTERED_SENTENCE)
+    assert status == "deleted"
+
+
 def test_f3_a_keychain_switched_off_is_unknown_not_absent(home, tmp_path, monkeypatch):
     """With KOMPANY_VAULT_KEYCHAIN=off the keychain was not looked at: never "does not hold"."""
     monkeypatch.setenv("KOMPANY_VAULT_KEYCHAIN", "off")

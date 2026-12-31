@@ -143,9 +143,8 @@ def _opens_all(key: str, rows) -> bool:
 
 def _read_database(db: Path) -> tuple[str | None, list]:
     """Fingerprint and vault rows, read strictly: a file that is not a readable database raises."""
-    from kompany.state import vault_keyring as kr
-
-    conn = sqlite3.connect(kr.sqlite_uri(db), uri=True, timeout=5)
+    uri = Path(db).absolute().as_uri()  # escapes #, ? and % in the folder name (CISO 7.3, B3-2)
+    conn = sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=5)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         fp = None
