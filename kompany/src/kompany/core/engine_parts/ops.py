@@ -414,8 +414,20 @@ class EngineOpsMixin:
         """List all SQLite snapshots, newest first."""
         return self.backups.list_backups()
 
-    def restore_backup(self, backup_id: str, *, actor) -> dict:
-        """Restore a snapshot, automatically creating a pre-restore backup.
+    def restore_backup(self, backup_id: str, *, actor=None) -> dict:
+        """Not a way to restore: it always refuses and touches no file.
+
+        Restoring is done with ``kompany restore`` (Kompany stopped) or from the
+        logged-in dashboard, which uses :meth:`_restore_for_dashboard` inside
+        the maintenance state. The SDK and any program that holds an engine get
+        this refusal, whatever entrance they name.
+        """
+        from kompany.core.restore_cli import SDK_REFUSAL, RestoreRefused
+
+        raise RestoreRefused(SDK_REFUSAL)
+
+    def _restore_for_dashboard(self, backup_id: str, *, actor) -> dict:
+        """The dashboard restore (``POST /backups/{id}/restore``): the route enters the maintenance state first.
 
         Re-binds the stores to the restored database. Settings already loaded
         in the running engine (tokens, chat ids) keep their values until the
@@ -423,25 +435,17 @@ class EngineOpsMixin:
         if the backup does not exist.
 
         A restore replaces login, chat and vault settings, so ``actor`` needs
-        the right to change them (``core/approval_identity.py``): the dashboard
-        login or the command line; the SDK entrance is refused at once, before
-        any lock (``core/restore_cli.refusal_for_entrance``). In this process, restores and
-        changes of those settings for the same data folder run one after the
-        other, through any engine object (``core/data_folder.py``). While the
-        restore runs, every other read and write of the folder's database in
-        this process waits; another program that has the database open makes
-        the restore refuse (stop it first), and one that opens it meanwhile
-        waits. The restore succeeds completely or changes nothing
-        (:meth:`_restore_backup_file`). The note that a dashboard token was
-        seen is read with every writer held and written into the restored
-        content before it becomes live.
+        the right to change them (``core/approval_identity.py``). In this
+        process, restores and changes of those settings for the same data
+        folder run one after the other, through any engine object
+        (``core/data_folder.py``). The restore succeeds completely or changes
+        nothing (``core/restore_cli.restore_in_running_engine``).
         """
         from kompany.core.approval_identity import PROTECTED_SETTING, SDK, require_actor
         from kompany.core.restore_cli import RestoreRefused, refusal_for_entrance
 
         actor = require_actor(actor)
         if actor.entrance == SDK:
-            # Before any lock, copy or mark: the SDK runs inside someone else's program.
             raise RestoreRefused(refusal_for_entrance(SDK))
         self._refuse_if_restore_runs_here()
         with self._protected_settings_lock():

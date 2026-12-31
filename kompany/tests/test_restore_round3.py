@@ -398,6 +398,13 @@ def test_a_request_that_never_ends_lets_the_restore_refuse_and_end_maintenance(d
 
     engine, backup, client = dashboard
     monkeypatch.setattr(restore_cli, "MAINTENANCE_WAIT", 0.5)
+    from kompany.state.models import Project, ProjectType, Task, TaskStatus
+
+    engine.projects.create(Project(id="p1", name="P", type=ProjectType.OPERATIONAL, assigned_agents=["coo"]))
+    engine.projects.create_task(Task(id="t1", project_id="p1", title="Do stuff", assigned_agent="coo",
+                                     status=TaskStatus.ACTIVE))
+    columns = "SELECT status, retry_count, block_reason FROM tasks WHERE id = 't1'"
+    before = tuple(engine.db.execute(columns).fetchone())
     maintenance.request_started()  # a request that does not finish
     try:
         r = client.post(f"/backups/{backup['id']}/restore")
@@ -405,6 +412,7 @@ def test_a_request_that_never_ends_lets_the_restore_refuse_and_end_maintenance(d
         maintenance.request_finished()
     assert r.status_code == 409 and "did not finish in time" in r.json()["detail"]
     assert not maintenance.active()
+    assert tuple(engine.db.execute(columns).fetchone()) == before  # not put back in the queue
 
 
 @pytest.mark.parametrize("where", ["command line", "dashboard"])

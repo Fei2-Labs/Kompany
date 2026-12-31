@@ -303,6 +303,8 @@ class KompanySettings(BaseSettings):
     # token comes from the environment, then the vault, then this file
     # (core/effective_settings.py, pick_dashboard_token).
     _file_dashboard_token: str = PrivateAttr(default="")
+    # Names of stored credentials the vault key does not open (set by the engine at start).
+    _unopened_credentials: tuple[str, ...] = PrivateAttr(default=())
 
     model_config = {
         "env_prefix": "KOMPANY_",

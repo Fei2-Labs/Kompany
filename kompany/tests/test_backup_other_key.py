@@ -74,7 +74,7 @@ def test_a_backup_under_another_key_is_refused_and_nothing_changes(engine, key_a
     backups_before = [b["id"] for b in engine.list_backups()]
 
     with pytest.raises(BackupUnderOtherKey) as refused:
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
     assert "made under another vault key" in str(refused.value)
     assert "Your data was not changed. The refusal was noted in the audit log." in str(refused.value)
@@ -96,7 +96,7 @@ def test_a_snapshot_without_vault_rows_is_judged_by_the_sidecar_fingerprint(engi
     backup = engine.create_backup(label="empty-vault-under-key-a")
     _switch_live_key(engine)
     with pytest.raises(BackupUnderOtherKey):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
 
 def test_an_old_sidecar_without_fingerprint_falls_back_to_the_decrypt_test(engine):
@@ -107,7 +107,7 @@ def test_an_old_sidecar_without_fingerprint_falls_back_to_the_decrypt_test(engin
     meta.pop("vault_key_fingerprint")
     sidecar.write_text(json.dumps(meta))
     # Same key: goes through.
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert engine.credentials.get("telegram_bot_token") == SECRET
     # Another key: the rows decide (after a restart, as a new process would be).
     from kompany.core.restart_needed import _reset_for_tests
@@ -115,7 +115,7 @@ def test_an_old_sidecar_without_fingerprint_falls_back_to_the_decrypt_test(engin
     _reset_for_tests()
     _switch_live_key(engine)
     with pytest.raises(BackupUnderOtherKey):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
 
 def test_an_old_sidecar_and_an_empty_vault_have_nothing_to_lose(engine):
@@ -125,14 +125,14 @@ def test_an_old_sidecar_and_an_empty_vault_have_nothing_to_lose(engine):
     meta.pop("vault_key_fingerprint")
     sidecar.write_text(json.dumps(meta))
     _switch_live_key(engine)
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
 
 def test_a_backup_under_the_live_key_restores(engine):
     engine.set_credential("telegram_bot_token", SECRET, actor=Actor(CLI))
     backup = engine.create_backup(label="same-key")
     engine.set_credential("telegram_bot_token", "example-later", actor=Actor(CLI))
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert engine.credentials.get("telegram_bot_token") == SECRET
 
@@ -273,7 +273,7 @@ def test_a_backup_with_some_rows_that_do_not_open_is_named_damaged_or_mixed(engi
     meta["sha256"] = _sha256(Path(backup["path"]))
     sidecar.write_text(json.dumps(meta))
     with pytest.raises(BackupVaultDamaged) as refused:
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     text = str(refused.value)
     assert "damaged or mixed" in text and "smtp_password" in text and "not simply made under another key" in text
     assert "example-good" not in text
@@ -283,7 +283,7 @@ def test_an_empty_vault_with_another_fingerprint_has_its_own_text(engine):
     backup = engine.create_backup(label="empty-under-key-a")
     _switch_live_key(engine)
     with pytest.raises(BackupUnderOtherKey) as refused:
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert "has no stored credentials, but it records the fingerprint of another vault key" in str(refused.value)
 
 
@@ -296,5 +296,5 @@ def test_a_refused_restore_leaves_leftovers_of_an_earlier_restore_alone(engine):
     leftover = work / "kompany.db.restore-earlier-leftover"
     leftover.write_bytes(b"left over by a cut-off restore")
     with pytest.raises(BackupUnderOtherKey):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert leftover.exists()

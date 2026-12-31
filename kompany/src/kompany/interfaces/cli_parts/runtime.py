@@ -520,10 +520,9 @@ def restore(
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     confirm = None
     if interactive:
-        # Only a person at a terminal can confirm a restore over a damaged database.
+        # Only a person at a terminal confirms; the sentence itself says what is confirmed and why.
         def confirm(sentence: str) -> str:
-            console.print("[yellow]The live database is damaged. To restore over it, type this sentence "
-                          "exactly:[/yellow]")
+            console.print("[yellow]To go on, type this sentence exactly (it says what will be done):[/yellow]")
             console.print(sentence)
             return input("> ")
 
@@ -535,11 +534,16 @@ def restore(
         except (FolderInUse, FolderBusy, RestoreRefused, DescriptorCheckFailed, GuardedFileOpened) as exc:
             console.print(f"[red]{exc}[/red]")
             raise typer.Exit(1) from exc
+        except Exception as exc:  # noqa: BLE001 -- one plain sentence, no traceback
+            console.print(f"[red]Keeping the current data stopped with an error ({type(exc).__name__}: {exc}). "
+                          "Run `kompany doctor` to see whether the mark of the restore is still there.[/red]")
+            raise typer.Exit(1) from exc
         if as_json:
             _emit_json(kept)
             return
         console.print(Panel(f"Kept the database after restore {kept['restore_id']}.\n"
-                            f"Its state is also in backup {kept['safety_backup_id']} (never removed automatically).",
+                            f"Its state is also in backup {kept['safety_backup_id']} (never removed automatically)."
+                            + (f"\n{kept['unopened_note']}" if kept.get("unopened_note") else ""),
                             title="Restore"))
         return
     if not backup_id:
@@ -551,6 +555,16 @@ def restore(
     except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
             RestoreRefused, RestoreUnverified, DescriptorCheckFailed, GuardedFileOpened) as exc:
         console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from exc
+    except Exception as exc:  # noqa: BLE001 -- one plain sentence, no traceback
+        from kompany.core.engine_parts.ops import RestoreNotDone
+
+        if isinstance(exc, RestoreNotDone):
+            console.print(f"[red]{exc}[/red]")  # it says that the data is unchanged and names the extra backup
+        else:
+            # Everything after the commit is reported inside the answer, so an error here came before it.
+            console.print(f"[red]The restore did not happen ({type(exc).__name__}: {exc}); your data is unchanged."
+                          "[/red]")
         raise typer.Exit(1) from exc
     result["note"] = RESTORE_RESTART_NOTE
     if as_json:
@@ -564,6 +578,13 @@ def restore(
                      f"as they were are kept in {result['safety_raw_copy']}")
     if result.get("safety_backup_id"):
         lines.append(f"The database as it was before this rescue is kept in backup {result['safety_backup_id']}")
+    from kompany.core.restore_cli import unopened_text
+
+    for label, key in (("In the database as it was", "safety_unopened_credentials"),
+                       ("In the backup written back", "backup_unopened_credentials"),
+                       ("In the restored database", "unopened_credentials")):
+        if result.get(key):
+            lines.append(f"{label}, {unopened_text(result[key])}")
     if result.get("raw_copy"):
         lines.append(f"Files as they were before: {result['raw_copy']}")
     if result.get("changed_protected_settings") is not None:

@@ -59,7 +59,7 @@ class _MaintenanceGate:
         if maintenance.active() and path != "/health":
             from fastapi.responses import JSONResponse
 
-            return await JSONResponse({"detail": maintenance.TEXT}, status_code=503)(scope, receive, send)
+            return await JSONResponse({"detail": maintenance.text()}, status_code=503)(scope, receive, send)
         if path.startswith(self._LONG_LIVED):
             return await self.inner(scope, receive, send)
         maintenance.request_started()
@@ -93,6 +93,18 @@ async def _folder_not_free(_request, exc: Exception):  # noqa: ANN001
     from fastapi.responses import JSONResponse
 
     return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+from kompany.state.credentials import CredentialDoesNotOpen  # noqa: E402
+
+
+@app.exception_handler(CredentialDoesNotOpen)
+async def _credential_does_not_open(_request, exc: CredentialDoesNotOpen):  # noqa: ANN001
+    """The feature needs a stored credential the vault key does not open: 409 with the command to set it."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
 
 # CORS (07-14 cloud-deploy): when the engine runs on a VPS, the
 # kompany-world UI and other browser clients need cross-origin access.

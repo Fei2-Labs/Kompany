@@ -51,11 +51,17 @@ def _vault_token(settings: Any) -> str | None:
         return None
     if not vault_key:
         return None
+    from kompany.state.credentials import CredentialDoesNotOpen, CredentialVaultStore, closed_token
+
     try:
-        from kompany.state.credentials import CredentialVaultStore
         from kompany.state.database import Database
 
         return CredentialVaultStore(Database(settings.data_dir), vault_key).get("web_dashboard_token")
+    except CredentialDoesNotOpen as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("%s", exc)
+        return closed_token()  # a login exists that cannot be read: stay closed
     except Exception:  # noqa: BLE001 — an unreadable vault gives no token
         return None
 

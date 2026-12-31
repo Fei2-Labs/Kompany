@@ -154,7 +154,7 @@ def test_a_failure_before_the_automatic_backup_changes_nothing_at_all(engine, st
         _break(local, engine, step)
         # A failed automatic backup is a plain refusal (not damage); the others pass the error on.
         with pytest.raises((OSError, RestoreRefused), match="injected failure"):
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
     assert _dump() == before
     assert _audit_events() == events_before  # not one row added
@@ -178,7 +178,7 @@ def test_a_failure_after_the_automatic_backup_says_data_unchanged_and_an_extra_b
     with pytest.MonkeyPatch.context() as local:
         _break(local, engine, step)
         with pytest.raises(RestoreNotDone) as failed:
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
 
     text = str(failed.value)
     assert "did not happen" in text and "Your data is unchanged" in text
@@ -203,7 +203,7 @@ def test_an_outside_writer_makes_the_restore_refuse_plainly(engine):
     assert holder.stdout.readline().strip() == "holding"  # an outside writer, not Kompany
     try:
         with pytest.raises(FolderInUse, match="database is locked"):
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     finally:
         holder.communicate("done\n", timeout=60)
     assert _read_marker() == "live"
@@ -216,7 +216,7 @@ def test_a_snapshot_with_a_write_ahead_log_next_to_it_is_refused(engine):
     before = _dump()
     Path(backup["path"] + "-wal").write_bytes(b"x" * 64)
     with pytest.raises(BackupIntegrityError, match="write-ahead log"):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert _dump() == before
 
 
@@ -226,7 +226,7 @@ def test_a_changed_snapshot_is_refused_and_nothing_changes(engine):
     with open(backup["path"], "ab") as fh:
         fh.write(b"\0")
     with pytest.raises(BackupIntegrityError):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert _read_marker() == "live"
 
 
@@ -269,7 +269,7 @@ def test_the_note_and_the_audit_row_are_in_the_restored_content_and_survive_a_re
         ))
 
     monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert seen_at_swap == [(("1",), 1)]
     assert _copies() == []
@@ -284,7 +284,7 @@ def test_leftover_copies_of_a_cut_off_restore_stay_until_the_next_start(engine):
     stale = _data_dir() / ".kompany-restore" / (backup_module.RESTORE_COPY_PREFIX + "1-stale")
     stale.write_bytes(b"left over")
     backup = engine.create_backup(label="example")
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert stale.exists()
     _hand_over(engine)
     out = subprocess.run([sys.executable, "-c", "from kompany.core.engine import KompanyEngine; KompanyEngine()"],
@@ -301,7 +301,7 @@ def test_another_engine_object_with_an_open_connection_does_not_break_the_restor
     _marker(engine, "live")
     other = KompanyEngine()
     assert other.db.execute("SELECT 1").fetchone()  # connection open
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     # The other object reads the restored content through its old connection.
     row = other.db.execute("SELECT value FROM company_config WHERE key = 'example_marker'").fetchone()
     assert row["value"] == "in-the-backup"
@@ -344,7 +344,7 @@ def test_an_ordinary_write_during_a_restore_waits_and_lands_after_it(engine, mon
     _marker(engine, "live")
     writer = KompanyEngine() if through == "other_engine" else engine
     entered, release = _pause_swap(engine, monkeypatch)
-    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    t_restore, restored = _thread(lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI)))
     assert entered.wait(30)
     t_write, written = _thread(lambda: _marker(writer, "written-during-the-restore"))
     t_write.join(1.0)
@@ -380,13 +380,13 @@ def test_a_restore_is_refused_while_another_program_has_the_folder_open(engine):
     try:
         assert holder.stdout.readline().strip() == "open"
         with pytest.raises(FolderInUse, match="another program uses this data folder"):
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
         assert _read_marker() == "live"
         assert engine._data_folder().restoring_thread is None
     finally:
         holder.communicate("done\n", timeout=60)
     # The other program has ended: now the restore goes through.
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert _read_marker() == "in-the-backup"
 
 
@@ -411,7 +411,7 @@ def test_a_program_that_opens_the_folder_during_a_restore_waits_and_sees_the_res
     backup = engine.create_backup(label="example")
     _marker(engine, "live")
     entered, release = _pause_swap(engine, monkeypatch)
-    t_restore, restored = _thread(lambda: engine.restore_backup(backup["id"], actor=Actor(CLI)))
+    t_restore, restored = _thread(lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI)))
     assert entered.wait(30)
     released = _data_dir().parent / "released"
     opener = subprocess.Popen([sys.executable, "-c", OPENER, str(released)], env=_child_env(),
@@ -445,7 +445,7 @@ def test_two_programs_restoring_at_once_do_not_both_run(engine, tmp_path):
         while not os.path.exists(sys.argv[2]):
             time.sleep(0.01)
         try:
-            e.restore_backup(sys.argv[1], actor=Actor("cli"))
+            e._restore_for_dashboard(sys.argv[1], actor=Actor("cli"))
             print(json.dumps({"ok": True}))
         except Exception as exc:
             print(json.dumps({"ok": False, "error": type(exc).__name__}))
@@ -511,7 +511,7 @@ def test_a_crash_at_a_step_leaves_old_or_new_content_whole(engine, point):
     assert after["marker"] == ("in-the-backup" if point == "after_swap" else "live")
     # The leftover copy does not harm, and the next restore removes it.
     e = KompanyEngine()
-    e.restore_backup(backup["id"], actor=Actor(CLI))
+    e._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert _copies() == []
     _hand_over(e)
 
