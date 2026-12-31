@@ -465,6 +465,7 @@ def test_a_data_folder_with_hash_question_or_percent_uses_the_right_database_fil
     assert sorted(p.name for p in tmp_path.iterdir()) == [folder_name]
 
 
+
 def test_the_sqlite_count_is_known_on_this_system():
     if os.name != "posix" or sys.platform not in ("linux", "darwin"):
         pytest.skip("the count is implemented on Linux and macOS")

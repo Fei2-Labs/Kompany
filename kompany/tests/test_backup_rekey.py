@@ -1116,3 +1116,16 @@ def test_b3_10_symlinked_restore_folder_is_not_used_for_a_backup_with_logs(folde
     assert found[db].problem == "unseen" and found[db].state == "unknown"
     assert oct(target.stat().st_mode & 0o777) == "0o755"
     assert {p: p.read_bytes() for p in target.rglob("*") if p.is_file()} == before
+
+
+def test_s5_4_an_import_check_folder_beside_the_data_folder_is_a_leftover(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    left = data.parent / ".kompany-import-check-1234"
+    left.mkdir()
+    (left / "kompany.db").write_bytes(b"bundle database")
+    found = {b.path: b for b in br.find_backups(data)}
+    assert found[left].kind == "leftover" and found[left].problem == "leftover"
+    check = vault_retire.check_backups(data, [], k0)
+    assert str(left) in " ".join(check.hard)

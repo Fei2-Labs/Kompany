@@ -383,6 +383,11 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     live = own | _registered_live_identities()
     seen: set[tuple[int, int]] = set()
     out: list[BackupFile] = []
+    # A bundle check folder left beside the target by a killed import (S5-4).
+    for left in sorted(data_dir.parent.glob(".kompany-import-check-*")):
+        if left.is_dir():
+            out.append(BackupFile(left, None, None, problem="leftover",
+                                  why="a bundle check folder left by an interrupted import"))
     roots = [data_dir, *[Path(a) for a in also]]
     for index, root in enumerate(roots):
         if not root.is_dir():

@@ -156,3 +156,43 @@ def test_step5_read_only_uris_escape_hash_question_and_percent(tmp_path, name):
     conn.commit()
     conn.close()
     assert eb._folder_has_vault_data(empty) is False
+
+
+def test_s5_1_export_keeps_no_plaintext_key_in_tmp_and_snapshot_is_private(folder, tmp_path, monkeypatch):
+    """A killed export leaves no key or database in the system temp folder; the snapshot stays in data/.kompany-export."""
+    import signal
+    import tarfile
+
+    data, _k0, k1 = folder
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir(mode=0o700)
+    monkeypatch.setenv("TMPDIR", str(tmpdir))
+    out = tmp_path / "b.kmp"
+    pid = os.fork()
+    if pid == 0:
+        try:
+            eb.tempfile.tempdir = None
+            real_addfile = tarfile.TarFile.addfile
+
+            def addfile(self, info, fileobj=None):
+                real_addfile(self, info, fileobj)
+                if info.name == ".vault-master.key":
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+            tarfile.TarFile.addfile = addfile
+            eb.create_bundle(data, PASS, out)
+        except BaseException:
+            os._exit(97)
+        os._exit(98)
+    _pid, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    assert list(tmpdir.iterdir()) == []
+    assert not out.exists()
+    work = data / eb.EXPORT_WORK_DIRNAME
+    assert work.exists() and oct(work.stat().st_mode & 0o777) == "0o700"
+    for p in work.rglob("*"):
+        if p.is_file():
+            assert k1.encode() not in p.read_bytes()
+    result = eb.create_bundle(data, PASS, out)
+    assert out.exists() and result["vault_key_fingerprint"] == key_fingerprint(k1)
+    assert not work.exists()
