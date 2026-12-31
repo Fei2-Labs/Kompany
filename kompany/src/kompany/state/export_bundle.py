@@ -24,6 +24,7 @@ moved elsewhere, so two machines never tick the same company.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -32,6 +33,7 @@ import shutil
 import sqlite3
 import tarfile
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from glob import escape as glob_escape
 from pathlib import Path
@@ -57,6 +59,7 @@ HANDOFF_GUIDANCE = (
 DB_FILENAME = "kompany.db"
 SECRET_FILENAMES = {".vault-master.key"}
 EXPORT_WORK_DIRNAME = ".kompany-export"
+EXPORT_RUN_PREFIX = "run-"
 
 
 class ExportRefused(ValueError):
@@ -188,6 +191,41 @@ def _snapshot_db(data_dir: Path, target: Path) -> None:
         src.close()
 
 
+def _clean_old_export_runs(base: Path) -> None:
+    """Remove run folders of killed exports (their process is gone); never touch a live one."""
+    for left in sorted(base.iterdir()):
+        if left.is_symlink() or not left.is_dir() or not left.name.startswith(EXPORT_RUN_PREFIX):
+            continue
+        parts = left.name.split("-")
+        if len(parts) < 3 or not parts[1].isdigit():
+            continue
+        pid = int(parts[1])
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+            continue   # still running: another export
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        shutil.rmtree(left, ignore_errors=True)
+
+
+def _export_work_base(data_dir: Path) -> Path:
+    """The private 0700 folder inside the data folder that holds this export's snapshot."""
+    base = data_dir / EXPORT_WORK_DIRNAME
+    if base.is_symlink():
+        raise ExportRefused(f"{base} is a symbolic link; refusing to use it. No bundle was made")
+    try:
+        base.mkdir(mode=0o700)
+    except FileExistsError:
+        if base.is_symlink() or not base.is_dir():
+            raise ExportRefused(f"{base} is not a private folder; refusing to use it. No bundle was made") from None
+    os.chmod(base, 0o700)
+    return base
+
+
 def create_bundle(
     data_dir: Path,
     passphrase: str,
@@ -210,10 +248,10 @@ def create_bundle(
         out_path = Path.cwd() / f"kompany-export-{ts}.kmp"
     out_path = Path(out_path).expanduser()
 
-    work = data_dir / EXPORT_WORK_DIRNAME
-    shutil.rmtree(work, ignore_errors=True)   # leftovers of an export that was cut off
-    work.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(work, 0o700)
+    base = _export_work_base(data_dir)
+    _clean_old_export_runs(base)
+    work = base / f"{EXPORT_RUN_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    work.mkdir(mode=0o700)
     try:
         snapshot = work / DB_FILENAME
         _snapshot_db(data_dir, snapshot)
@@ -237,6 +275,8 @@ def create_bundle(
         payload = buf.getvalue()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            base.rmdir()   # only while empty: another export may still use it
 
     salt = os.urandom(16)
     token = Fernet(derive_key(passphrase, salt)).encrypt(payload)
@@ -335,7 +375,7 @@ def import_bundle(
         _make_target(data_dir)
         written = _write_members(payload, data_dir, db_path)
     else:
-        written = _import_whole(payload, data_dir)
+        written = _import_whole(payload, data_dir, force)
     return {
         "data_dir": str(data_dir),
         "files": written,
@@ -354,8 +394,7 @@ def _payload_members(payload: bytes) -> dict[str, bytes]:
             name = member.name
             if not member.isfile() or "\\" in name:
                 continue
-            top = (name in (DB_FILENAME, "config.yaml", kr.KEYRING_FILENAME)
-                   or (name.endswith(".key") and "/" not in name))
+            top = name in (DB_FILENAME, "config.yaml") or (name.endswith(".key") and "/" not in name)
             if _safe_extension_member(name) is None and not top:
                 continue
             out[name] = tar.extractfile(member).read()
@@ -419,7 +458,7 @@ def _key_of_bundle(db: Path, bundle_key: str | None, ring: dict | None) -> str |
         conn.close()
 
 
-def _import_whole(payload: bytes, data_dir: Path) -> list[str]:
+def _import_whole(payload: bytes, data_dir: Path, force: bool = False) -> list[str]:
     import shutil
 
     members = _payload_members(payload)
@@ -432,7 +471,7 @@ def _import_whole(payload: bytes, data_dir: Path) -> list[str]:
             fd = os.open(str(work / "bundle.db"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(db_bytes)
-        return _import_checked(work, members, raw_key, bundle_key, db_bytes is not None, data_dir)
+        return _import_checked(work, members, raw_key, bundle_key, db_bytes is not None, data_dir, force)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -453,7 +492,7 @@ def _refuse_unfinished(data_dir: Path, previous_put_back: bool = False) -> None:
 
 
 def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None, bundle_key: str | None,
-                    has_db: bool, data_dir: Path) -> list[str]:
+                    has_db: bool, data_dir: Path, force: bool = False) -> list[str]:
     import uuid
 
     from kompany.core.data_folder import data_folder
@@ -489,6 +528,9 @@ def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None
             put_back = bool(settled and "did not happen" in settled)
             _refuse_unfinished(data_dir, previous_put_back=put_back)
             has_live = db_path.exists() and db_path.stat().st_size > 0
+            if has_live and not force:
+                raise FileExistsError(f"A company database already exists at {db_path}. "
+                                      "Re-run with --force to overwrite it.")
             if has_live and not has_db:
                 raise ImportRefused(f"this bundle holds no database. {_refusal_tail(put_back)}")
             ring = _import_ring(data_dir)                 # decided from the state after settle, under the lock
