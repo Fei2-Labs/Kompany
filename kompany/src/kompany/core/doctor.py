@@ -131,9 +131,11 @@ def check_file_rights(engine: Any) -> dict[str, Any]:
 
 def check_workspace_logins(engine: Any) -> dict[str, Any]:
     """Which workspaces need a login for local approvals, and which could not be checked."""
-    from kompany.config.workspaces import login_seen_record, machine_login_state
+    from kompany.config.workspaces import login_seen_record, machine_login_state, marked_folders_not_in_list
 
-    state = machine_login_state()
+    # With the engine's own folder: opening its live database a second time in this process and
+    # closing it again would drop the engine's SQLite locks.
+    state = machine_login_state(engine.settings.data_dir)
     record = login_seen_record()
     if state["problem"]:
         return node("workspace_logins", "Workspace logins", "warn", state["problem"],
@@ -147,10 +149,15 @@ def check_workspace_logins(engine: Any) -> dict[str, Any]:
         parts.append("could not be checked: " + ", ".join(f"{u['workspace']} ({u['why']})" for u in state["unknown"]))
     if state.get("marked"):
         parts.append("marked after a create or switch (a login is needed there): " + ", ".join(state["marked"]))
+    left = marked_folders_not_in_list()
+    if left:
+        parts.append("folders with the mark that are not in the workspace list (a create that stopped): "
+                     + ", ".join(left) + "; create the workspace again with the same name, or remove the folder")
     if not parts:
         return node("workspace_logins", "Workspace logins", "ok",
                     "no login was ever set on this computer; set one before you approve anything important")
-    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] else "ok", "; ".join(parts))
+    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] or left else "ok",
+                "; ".join(parts))
 
 
 def check_runtime(engine: Any) -> dict[str, Any]:
