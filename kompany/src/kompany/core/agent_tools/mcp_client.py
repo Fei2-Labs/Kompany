@@ -115,6 +115,10 @@ async def _open_session(cfg: McpServerConfig):
 
     @asynccontextmanager
     async def _ctx():
+        from kompany.core.restart_needed import refuse_outbound
+
+        # Before any connection or program start: after a restore nothing leaves until the restart.
+        refuse_outbound(f"MCP server {cfg.name or '(unnamed)'}")
         if cfg.transport == "sse":
             from mcp.client.sse import sse_client
 
@@ -217,6 +221,12 @@ class McpTool:
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Inline path (read-only MCP tools). Gated ones never reach here."""
+        from kompany.core.restart_needed import RestartRequired, refuse_outbound
+
+        try:
+            refuse_outbound(f"MCP tool {self.name}")
+        except RestartRequired as exc:
+            return f"ERROR: MCP tool {self.name} was not called: {exc}"
         try:
             return _run_async(_call_tool_async(self._cfg, self._tool_name, args))
         except Exception as exc:  # noqa: BLE001 — observation, never a crash
@@ -241,9 +251,16 @@ def load_mcp_tools(settings: Any) -> tuple[list[McpTool], list[str]]:
     - ``mcp`` package missing → no tools + a single note.
     - a server that is invalid / unreachable / errors on list → skipped + note.
     """
+    from kompany.core.restart_needed import RestartRequired, refuse_outbound
+
     notes: list[str] = []
     raw_servers = list(getattr(settings, "mcp_servers", None) or [])
     if not raw_servers:
+        return [], notes
+    try:
+        refuse_outbound("MCP servers (list of tools)")
+    except RestartRequired as exc:
+        notes.append(f"External MCP servers were not contacted: {exc}")
         return [], notes
     if not mcp_available():
         notes.append(

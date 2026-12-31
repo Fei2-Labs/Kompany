@@ -58,6 +58,12 @@ def execute_harness_task(
     engine: Any, runner: HarnessRunner, task: Task, project: Project, result: Any
 ) -> None:
     """Run one task as a full harness session (replaces ``agent.call``)."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    # The agent programs (claude, codex, opencode, the native loop) reach the
+    # model providers themselves: after a restore none starts or resumes until
+    # the restart. Raised before any bookkeeping, so the task stays pending.
+    refuse_outbound(f"agent program for task {task.id}")
     # execution_caps, not resolve_caps: the stored row is authoritative.
     # A founder-approved harness_budget_increase may have raised the cap
     # past the CEO decomposition ceiling — honor it as-is (no re-clamp).

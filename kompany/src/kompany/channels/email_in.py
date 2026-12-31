@@ -47,6 +47,9 @@ def imap_fetch(
 ) -> list[dict[str, Any]]:
     """Real IMAP path: fetch headers + snippet of every message in folder."""
     mails: list[dict[str, Any]] = []
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("e-mail inbox (IMAP)")
     conn = imaplib.IMAP4_SSL(host)
     try:
         conn.login(user, password)
