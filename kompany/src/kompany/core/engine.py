@@ -152,6 +152,10 @@ from kompany.core.engine_parts import (
 log = logging.getLogger(__name__)
 
 
+class EngineStopIncomplete(RuntimeError):
+    """One or more background workers did not stop (each one was tried)."""
+
+
 class KompanyEngine(
     UpdateMixin,
     ArtifactEvolutionMixin,
@@ -733,8 +737,20 @@ class KompanyEngine(
             log.exception("update verification failed")
 
     async def stop(self) -> None:
-        """Stop engine background workers."""
-        await self.watchdog.stop()
-        await self.ticker.stop()
-        if self.telegram_worker is not None:
-            await self.telegram_worker.stop()
+        """Stop engine background workers.
+
+        Every worker is asked to stop, also when an earlier one fails; the
+        failures are logged and raised together as :class:`EngineStopIncomplete`.
+        """
+        failures: list[str] = []
+        for name, worker in (("watchdog", self.watchdog), ("ticker", self.ticker),
+                             ("telegram worker", self.telegram_worker)):
+            if worker is None:
+                continue
+            try:
+                await worker.stop()
+            except Exception as exc:  # noqa: BLE001 -- the others are still stopped, then it is raised
+                log.warning("The %s did not stop: %s", name, type(exc).__name__)
+                failures.append(f"{name} ({type(exc).__name__}: {exc})")
+        if failures:
+            raise EngineStopIncomplete("these background workers did not stop: " + ", ".join(failures))

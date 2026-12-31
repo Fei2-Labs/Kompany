@@ -6,6 +6,8 @@ verbatim moves onto a domain ``APIRouter``; route paths are unchanged.
 
 from __future__ import annotations
 
+import logging
+
 import asyncio  # noqa: F401
 import hmac  # noqa: F401
 import json  # noqa: F401
@@ -289,17 +291,17 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Backup '{backup_id}' not found")
     maintenance.enter(f"restore {backup_id}")
     try:
-        await engine.stop()
-    except Exception:  # noqa: BLE001 — loops that never started
-        pass
+        await engine.stop()  # tries every worker; stopping one that never started is fine
+    except Exception as exc:  # noqa: BLE001 -- a worker may still run: no restore
+        maintenance.leave()
+        await _start_again(engine)
+        raise HTTPException(status_code=409, detail=f"{exc}; the restore did not start. Nothing was "
+                                                    "changed") from exc
     try:
         result = await asyncio.to_thread(_restore_in_engine, engine, backup_id, actor)
     except Exception as exc:  # noqa: BLE001 -- before the copy: nothing changed, maintenance ends
         maintenance.leave()
-        try:
-            await engine.start()
-        except Exception:  # noqa: BLE001
-            pass
+        await _start_again(engine)
         known = (RestoreRefused, FolderBusy, FolderInUse, BackupIntegrityError, BackupUnderOtherKey,
                  FileNotFoundError)
         status = (404 if isinstance(exc, FileNotFoundError) else 422 if isinstance(exc, BackupIntegrityError)
@@ -308,6 +310,15 @@ async def restore_backup(backup_id: str, request: Request) -> dict[str, Any]:
             f"the restore did not happen ({type(exc).__name__}: {exc}); nothing was changed")
         raise HTTPException(status_code=status, detail=detail) from exc
     return result
+
+
+async def _start_again(engine) -> None:
+    """Start the background workers again after a restore that did not happen; a failure is logged."""
+    try:
+        await engine.start()
+    except Exception as exc:  # noqa: BLE001 -- the refusal is the answer; the log shows this
+        logging.getLogger(__name__).warning("Background workers did not start again after the refused "
+                                            "restore: %s", type(exc).__name__)
 
 
 def _restore_in_engine(engine, backup_id: str, actor) -> dict:
