@@ -40,6 +40,11 @@ from kompany.core.csuite_review import (
     approve_csuite_review,
     reject_csuite_review,
 )
+from kompany.core.founder_repayment import (
+    ACTION_FOUNDER_REPAYMENT,
+    approve_founder_repayment,
+    reject_founder_repayment,
+)
 from kompany.core.harness_execution.executor import (
     ACTION_BUDGET_INCREASE,
     ACTION_ENVELOPE_TOPUP,
@@ -66,11 +71,6 @@ from kompany.core.tool_actions import (
     reject_tool_action,
 )
 from kompany.state.models import ApprovalRequest, TaskStatus
-
-# Cash repayment to the founder (#185). Same value as
-# ``core.founder_repayment.ACTION_FOUNDER_REPAYMENT``; that module is
-# imported only when such a card is resolved.
-ACTION_FOUNDER_REPAYMENT = "founder_repayment"
 
 # Action types whose approve/reject triggers an engine-side effect here.
 HARNESS_EFFECT_ACTIONS: frozenset[str] = frozenset(
@@ -119,8 +119,6 @@ def apply_post_approve_effect(
             if current.action_type == ACTION_LEDGER_REVERSAL:
                 return approve_ledger_reversal(engine, current)
             if current.action_type == ACTION_FOUNDER_REPAYMENT:
-                from kompany.core.founder_repayment import approve_founder_repayment
-
                 return approve_founder_repayment(engine, current)
             return approve_paid_expense(engine, current)
     payload = request.payload or {}
@@ -183,8 +181,6 @@ def apply_post_reject_effect(
     if request.action_type == ACTION_LEDGER_REVERSAL:
         return reject_ledger_reversal(engine, request)
     if request.action_type == ACTION_FOUNDER_REPAYMENT:
-        from kompany.core.founder_repayment import reject_founder_repayment
-
         return reject_founder_repayment(engine, request)
     payload = request.payload or {}
     task_id = payload.get("task_id")

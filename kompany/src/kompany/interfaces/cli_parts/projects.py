@@ -258,8 +258,8 @@ def repay_founder(
 ):
     """Ask to book a cash repayment to the founder (founder approval).
 
-    Lowers the balance and what the company owes the founder; never more
-    than is still owed."""
+    Never more than the open debt; repayments still waiting for approval
+    count."""
     from kompany.core.founder_repayment import request_founder_repayment
 
     engine = _get_engine(config)
@@ -274,7 +274,9 @@ def repay_founder(
         _emit_json(result)
         return
     console.print(Panel(
-        f"Approval {result['approval_id']} filed: repay {amount:.2f} to the founder"
+        f"Approval {result['approval_id']} filed: pay the founder back €{amount:.2f}\n"
+        f"After approval: owed to the founder €{result['owed_after']:.2f}, "
+        f"balance €{result['balance_after']:.2f}"
         + f"\nApprove with: kompany approve {result['approval_id']}",
         title="Founder repayment",
     ))
