@@ -1097,3 +1097,22 @@ def test_b3_7_also_leftovers_are_listed_not_deleted(folder, tmp_path):
     assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
     for p in (dead, old_file, inspect):
         assert found[p].kind == "leftover"
+
+
+def test_b3_10_symlinked_restore_folder_is_not_used_for_a_backup_with_logs(folder, tmp_path):
+    data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    kr.save_keyring(data2, kr.load_keyring(data))
+    db = _backup(data2, "a", k0)
+    Path(str(db) + "-wal").write_bytes(b"x" * 64)
+    target = tmp_path / "restore-target"
+    target.mkdir()
+    (target / "sentinel.txt").write_bytes(b"keep")
+    os.chmod(target, 0o755)
+    (data2 / ".kompany-restore").symlink_to(target, target_is_directory=True)
+    before = {p: p.read_bytes() for p in target.rglob("*") if p.is_file()}
+    found = {b.path: b for b in br.find_backups(data2)}
+    assert found[db].problem == "unseen" and found[db].state == "unknown"
+    assert oct(target.stat().st_mode & 0o777) == "0o755"
+    assert {p: p.read_bytes() for p in target.rglob("*") if p.is_file()} == before
