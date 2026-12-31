@@ -81,6 +81,11 @@ def key_file_path(data_dir: Path) -> Path:
     return Path(data_dir) / KEY_FILENAME
 
 
+def sqlite_uri(path, params: str = "mode=ro") -> str:
+    """A read-only SQLite URI for ``path`` with spaces, ``#``, ``?`` or ``%`` in its name escaped."""
+    return Path(path).resolve().as_uri() + "?" + params
+
+
 # -- rules ------------------------------------------------------------------------------
 
 def problems(ring: dict) -> list[str]:

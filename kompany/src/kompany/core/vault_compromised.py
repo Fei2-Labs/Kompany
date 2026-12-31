@@ -316,6 +316,12 @@ def _resume_state(data_dir: Path) -> tuple[dict | None, str, str | None]:
                                  "once (it settles it). Nothing was changed")
     retiring = [e for e in ring["keys"] if e["status"] == "retiring"]
     if progress is None:
+        if not retiring:
+            retired = [e for e in ring["keys"] if e["status"] == "retired"]
+            if retired:
+                return None, (f"The compromised key is retired already; the rotation after it is finished"), None
+            raise CompromisedRefused("no rotation after a compromised key is unfinished in this folder; nothing was "
+                                     "changed")
         if len(retiring) != 1:
             raise CompromisedRefused("no rotation after a compromised key is unfinished in this folder; nothing was "
                                      "changed")
@@ -437,7 +443,8 @@ def _new_backup(data_dir: Path, conn, progress: dict, k1: str) -> None:
     steps["new_backup_started"] = time.time()
     _write_progress(data_dir, progress)
     meta = manager.create_backup(label=NEW_BACKUP_LABEL, kind="auto", source=conn)
-    check = sqlite3.connect(f"file:{meta['path']}?mode=ro", uri=True)
+    # immutable: no -shm/-wal is left beside the new backup (it would look like a live database).
+    check = sqlite3.connect(kr.sqlite_uri(meta["path"], "mode=ro&immutable=1"), uri=True)
     try:
         fp = kr.db_fingerprint(check)
         rows = _rows(check)
@@ -463,7 +470,7 @@ def _has_fingerprint(path: Path) -> bool:
 
     if backup_rekey.sidecar_of(path) is not None:
         return True
-    conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(kr.sqlite_uri(path, "mode=ro&immutable=1"), uri=True)
     try:
         return kr.db_fingerprint(conn) is not None
     finally:
@@ -647,7 +654,7 @@ def _keychain_and_owner_list(data_dir: Path, progress: dict, k0: str, ask: Calla
         owner.append("- the keychain could not be read: it is not known whether it still holds the compromised key")
     elif steps["keychain"] != "deleted":
         owner.append("- the keychain still holds the compromised key")
-    conn = sqlite3.connect(f"file:{Path(data_dir) / 'kompany.db'}?mode=ro", uri=True, timeout=10)
+    conn = sqlite3.connect(kr.sqlite_uri(Path(data_dir) / "kompany.db"), uri=True, timeout=10)
     try:
         names = sorted(n for n, _t in _rows(conn))
     finally:

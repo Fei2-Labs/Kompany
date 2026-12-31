@@ -66,6 +66,17 @@ def keychain_holds(key: str) -> str:
     return _state(key)[0]
 
 
+def keychain_info(current_key: str | None = None) -> dict:
+    """What the keychain says for a report: answer, why, and whether it holds the current key (never the key)."""
+    answer = _read()
+    out = {"answer": answer.get("answer"), "why": answer.get("why") or ""}
+    if answer.get("answer") == "found" and current_key:
+        out["holds"] = "current" if answer.get("key") == current_key else "other"
+    elif answer.get("answer") == "found":
+        out["holds"] = "unknown"
+    return out
+
+
 # -- the registered workspaces ------------------------------------------------------------
 
 def _registry_folders() -> tuple[list[Path], str | None]:
@@ -132,7 +143,9 @@ def _opens_all(key: str, rows) -> bool:
 
 def _read_database(db: Path) -> tuple[str | None, list]:
     """Fingerprint and vault rows, read strictly: a file that is not a readable database raises."""
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    from kompany.state import vault_keyring as kr
+
+    conn = sqlite3.connect(kr.sqlite_uri(db), uri=True, timeout=5)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         fp = None

@@ -160,7 +160,7 @@ def _state(data_dir: Path) -> dict:
 
     out = {"database": None, "ring_current": None, "key_file": None}
     try:
-        conn = sqlite3.connect(f"file:{Path(data_dir) / 'kompany.db'}?mode=ro", uri=True, timeout=10)
+        conn = sqlite3.connect(kr.sqlite_uri(Path(data_dir) / "kompany.db"), uri=True, timeout=10)
         try:
             out["database"] = kr.db_fingerprint(conn)
         finally:
@@ -316,7 +316,7 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     report = {"from": kr.key_id(fp0), "to": kr.key_id(fp1), "source": source,
               "saved_file": str(saved) if saved else None, "notes": []}
     try:
-        report["notes"] += _keychain_report(key0, data_dir, {"from": kr.key_id(fp0), "to": kr.key_id(fp1)})
+        report["notes"] += _keychain_report(key0, data_dir, {"from": kr.key_id(fp0), "to": kr.key_id(fp1)}, key1)
     except Exception as exc:  # the keychain is only looked at for the report; the rotation is done
         report["notes"].append(f"the keychain was not looked at ({type(exc).__name__})")
     if os.environ.get("KOMPANY_VAULT_KEY", "").strip():
@@ -365,15 +365,18 @@ def _reencrypt(conn, key0: str, key1: str, rows, fp0: str, fp1: str) -> None:
         raise
 
 
-def _keychain_report(old_key: str, data_dir: Path | None = None, ids: dict | None = None) -> list[str]:
+def _keychain_report(old_key: str, data_dir: Path | None = None, ids: dict | None = None,
+                     new_key: str | None = None) -> list[str]:
     """Look at the keychain for the report only (never changed); an audit row says what was found."""
     from kompany.state.keychain_probe import read_keychain
 
     answer = read_keychain()
     if answer["answer"] == "found":
-        state = "old-key" if answer.get("key") == old_key else "other-key"
+        found = answer.get("key")
+        state = "old-key" if found == old_key else "current" if new_key is not None and found == new_key \
+            else "other-key"
         notes = (["the keychain still holds an older key; another data folder may use it, so it is left as it is"]
-                 if state == "old-key" else [])
+                 if state != "current" else [])
     elif answer["answer"] == "unknown":
         state = "not-looked-at"
         notes = [f"the keychain was not looked at: it could not be read ({answer.get('why')})"]

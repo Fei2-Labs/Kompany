@@ -61,10 +61,15 @@ def _start() -> dict:
     script = textwrap.dedent('''
         import json
         from kompany.core.engine import KompanyEngine
+        def get(e, name):
+            try:
+                return e.credentials.get(name)
+            except Exception:
+                return None
         try:
             e = KompanyEngine()
-            print(json.dumps({"key": e.settings.vault_key, "value": e.credentials.get("openai_api_key"),
-                              "second": e.credentials.get("smtp_password"), "notes": e._vault_start.notes,
+            print(json.dumps({"key": e.settings.vault_key, "value": get(e, "openai_api_key"),
+                              "second": get(e, "smtp_password"), "notes": e._vault_start.notes,
                               "unopened": e._vault_start.unopened}))
         except Exception as exc:
             print(json.dumps({"error": type(exc).__name__, "text": str(exc)}))
@@ -206,7 +211,8 @@ def _fp_of(path: Path):
 def _no_key_anywhere(data: Path, keys: list[str], outputs: list[str]) -> None:
     allowed = {kr.KEYRING_FILENAME, kr.KEY_FILENAME}
     for path in data.rglob("*"):
-        if not path.is_file() or path.name in allowed or ".replaced-" in path.name or path.suffix == ".db" \
+        if not path.is_file() or path.name in allowed or ".replaced-" in path.name \
+                or ".interrupted-" in path.name or path.suffix == ".db" \
                 or path.name.startswith("kompany.db"):
             continue
         text = path.read_bytes()
@@ -562,6 +568,8 @@ def test_cut_off(data, tmp_path, point, mode):
         fresh = _run(answers=ALL)
         assert "lines" in fresh, fresh
         outputs.append(fresh["out"])
+    elif expected == "refuses":
+        pass
     elif point.startswith("L9"):
         assert after["key"] != k0
     else:

@@ -32,14 +32,30 @@ def vault_status(
         return
     console.print(f"Database uses key: {result['database_key'] or 'none recorded'}")
     for k in result["keys"]:
-        console.print(f"  {k['id']}  {k['status']:<9} {k['source'] or ''}  local backups: {k['local_backups']}")
+        console.print(f"  {k['id']}  {k['status']:<9} {k.get('created_at') or ''} {k['source'] or ''}  "
+                      f"local backups: {k['local_backups']}")
     console.print(f"Key file: {result['key_file'] or 'none'}")
     if result.get("environment_key"):
         console.print(f"KOMPANY_VAULT_KEY: {result['environment_key']}")
+    if result.get("unopened"):
+        console.print(f"[yellow]Stored credentials no known key opens: {', '.join(result['unopened'])} "
+                      "(set them again with `kompany credential-set <name>`)[/yellow]")
+    if result.get("waiting"):
+        console.print(f"[yellow]Stored credentials still under an older key (changed at a start with every Kompany "
+                      f"program stopped): {', '.join(result['waiting'])}[/yellow]")
+    keychain = result.get("keychain") or {}
+    if keychain.get("answer") == "found":
+        console.print(f"Keychain: {'holds the current key' if keychain.get('holds') == 'current' else 'holds an older key (left as it is)'}")
+    elif keychain.get("answer") == "unknown":
+        console.print(f"Keychain: not looked at ({keychain.get('why')})")
+    elif keychain:
+        console.print(f"Keychain: none ({keychain.get('why') or 'no entry'})")
     for problem in result["problems"]:
         console.print(f"[red]{problem}[/red]")
     if result.get("unfinished"):
         console.print(f"[yellow]Unfinished: {result['unfinished']}[/yellow]")
+        if result["unfinished"] == "compromised":
+            console.print("[yellow]Continue with: kompany vault rotate-key --compromised --resume[/yellow]")
 
 
 @vault_app.command("repair")

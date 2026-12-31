@@ -128,7 +128,7 @@ def _other_folders_using(data_dir: Path, key: str, fp: str) -> list[str]:
         db = folder / "kompany.db"
         if db.exists():
             try:
-                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+                conn = sqlite3.connect(kr.sqlite_uri(db), uri=True, timeout=5)
                 try:
                     if kr.db_fingerprint(conn) == fp:
                         why.append("its database")
