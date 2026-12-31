@@ -28,6 +28,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import tarfile
 import tempfile
@@ -55,6 +56,7 @@ HANDOFF_GUIDANCE = (
 )
 DB_FILENAME = "kompany.db"
 SECRET_FILENAMES = {".vault-master.key"}
+EXPORT_WORK_DIRNAME = ".kompany-export"
 
 
 class ExportRefused(ValueError):
@@ -208,25 +210,33 @@ def create_bundle(
         out_path = Path.cwd() / f"kompany-export-{ts}.kmp"
     out_path = Path(out_path).expanduser()
 
-    with tempfile.TemporaryDirectory() as tmp:
-        snapshot = Path(tmp) / DB_FILENAME
+    work = data_dir / EXPORT_WORK_DIRNAME
+    shutil.rmtree(work, ignore_errors=True)   # leftovers of an export that was cut off
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(work, 0o700)
+    try:
+        snapshot = work / DB_FILENAME
         _snapshot_db(data_dir, snapshot)
         vault_key = _key_of_snapshot(data_dir, snapshot)
-        members = [(DB_FILENAME, snapshot)]
+        members: list[tuple[str, Path | bytes]] = [(DB_FILENAME, snapshot)]
         if vault_key:
-            key_copy = Path(tmp) / kr.KEY_FILENAME
-            fd = os.open(str(key_copy), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as fh:
-                fh.write(vault_key)
-            members.append((kr.KEY_FILENAME, key_copy))
+            members.append((kr.KEY_FILENAME, vault_key.encode("utf-8")))   # memory only, never a file
         members += [(p.name, p) for p in _bundle_files(data_dir)]
-        members += _extension_members(data_dir)
+        members += [(name, path) for name, path in _extension_members(data_dir)]
 
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-            for name, path in members:
-                tar.add(str(path), arcname=name)
+            for name, source in members:
+                if isinstance(source, bytes):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(source)
+                    info.mode = 0o600
+                    tar.addfile(info, io.BytesIO(source))
+                else:
+                    tar.add(str(source), arcname=name)
         payload = buf.getvalue()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
     salt = os.urandom(16)
     token = Fernet(derive_key(passphrase, salt)).encrypt(payload)
@@ -344,8 +354,9 @@ def _payload_members(payload: bytes) -> dict[str, bytes]:
             name = member.name
             if not member.isfile() or "\\" in name:
                 continue
-            if _safe_extension_member(name) is None and (
-                    "/" in name or (name.startswith(".") and name not in SECRET_FILENAMES)):
+            top = (name in (DB_FILENAME, "config.yaml", kr.KEYRING_FILENAME)
+                   or (name.endswith(".key") and "/" not in name))
+            if _safe_extension_member(name) is None and not top:
                 continue
             out[name] = tar.extractfile(member).read()
     return out
@@ -426,13 +437,19 @@ def _import_whole(payload: bytes, data_dir: Path) -> list[str]:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _refuse_unfinished(data_dir: Path) -> None:
+def _refusal_tail(previous_put_back: bool) -> str:
+    return ("the previous broken import was put back; this run did not start" if previous_put_back
+            else "Nothing was changed")
+
+
+def _refuse_unfinished(data_dir: Path, previous_put_back: bool = False) -> None:
+    tail = _refusal_tail(previous_put_back)
     if (data_dir / ist.RESTORE_MARK).exists():
-        raise ImportRefused("a restore was cut off and is not checked yet; start Kompany once. Nothing was changed")
+        raise ImportRefused(f"a restore was cut off and is not checked yet; start Kompany once. {tail}")
     progress = ist.read_progress(data_dir)
     if progress is not None and progress.get("flow") != "import":
         raise ImportRefused("a vault key rotation has not finished; see `kompany vault status` and finish it "
-                            "first. Nothing was changed")
+                            f"first. {tail}")
 
 
 def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None, bundle_key: str | None,
@@ -466,15 +483,21 @@ def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None
     finished = False
     try:
         with lock.exclusive():
+            has_live = db_path.exists() and db_path.stat().st_size > 0
             _refuse_other_programs(data_dir, lock, needed=has_live)
-            ist.settle(data_dir, starting=False)          # an import that was cut off is undone first
+            settled = ist.settle(data_dir, starting=False)   # an import that was cut off is undone first
+            put_back = bool(settled and "did not happen" in settled)
+            _refuse_unfinished(data_dir, previous_put_back=put_back)
+            has_live = db_path.exists() and db_path.stat().st_size > 0
+            if has_live and not has_db:
+                raise ImportRefused(f"this bundle holds no database. {_refusal_tail(put_back)}")
             ring = _import_ring(data_dir)                 # decided from the state after settle, under the lock
             if key and ring is not None:
                 known = kr.find(ring, key_fingerprint(key))
                 if known is not None and known["status"] in ("retiring", "retired"):
                     raise BundleKeyMismatch(f"this bundle was made under vault key {kr.key_id(known['fingerprint'])}, "
                                             f"which is {known['status']} in this folder; an import does not bring it "
-                                            "back. Nothing was changed")
+                                            f"back. {_refusal_tail(put_back)}")
             keeps_own = ring is not None and _folder_has_vault_data(data_dir)
             live_key = kr.current(ring)["key"] if keeps_own else key
             if has_db:

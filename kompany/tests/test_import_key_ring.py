@@ -320,3 +320,126 @@ def test_no_key_in_the_progress_file(sides):
     text = (dst / ist.PROGRESS_FILENAME).read_text()
     assert kr.read_key_file(src) not in text and kr.read_key_file(dst) not in text
     assert (dst / ist.PROGRESS_FILENAME).stat().st_mode & 0o777 == 0o600
+
+
+# -- step-5 review finding 1: complete import into paths with #, ?, %23 ---------------------------------------
+
+@pytest.mark.parametrize("name", ["new#place", "new?place", "new%23place"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_complete_import_into_a_path_with_hash_question_or_percent(sides, tmp_path, name, existing):
+    bundle, src, _dst = sides
+    target = tmp_path / name
+    if existing:
+        _run(MAKE, target, "target")
+    before = {p.name for p in tmp_path.iterdir()} - {name}
+    _run(IMPORT, bundle, target)
+    assert {p.name for p in tmp_path.iterdir()} == before | {name}
+    assert _credential(target) == "value-of-source"
+    if existing:
+        own, brought = kr.read_key_file(target), kr.read_key_file(src)
+        assert own != brought
+        assert _statuses(target) == {key_fingerprint(own): "current", key_fingerprint(brought): "previous"}
+    else:
+        assert _statuses(target) == {key_fingerprint(kr.read_key_file(src)): "current"}
+    assert _leftovers(target) == []
+
+
+# -- S5-2: checks repeated after the lock, and wording after settle -------------------------------------------
+
+@pytest.mark.parametrize("case", ["rotate", "compromised", "restore", "retired"])
+def test_s5_2_an_unfinished_rotation_or_restore_inserted_before_the_lock_refuses_unchanged(
+        sides, tmp_path, monkeypatch, case):
+    from kompany.core import data_folder as df_mod
+
+    bundle, src, dst = sides
+    brought = kr.read_key_file(src)
+    written = {}
+    real = df_mod.data_folder
+    done = []
+
+    def wrapped(path):
+        if not done:
+            done.append(1)
+            if case == "retired":
+                ring = kr.load_keyring(Path(path))
+                entry = kr.entry(brought, "test", "retired")
+                entry.pop("key")
+                ring["keys"].append(entry)
+                kr.save_keyring(Path(path), ring)
+                written["bytes"] = kr.keyring_path(Path(path)).read_bytes()
+            elif case == "restore":
+                mark = Path(path) / ist.RESTORE_MARK
+                mark.write_text("{}")
+                written["bytes"] = mark.read_bytes()
+            else:
+                progress = Path(path) / ist.PROGRESS_FILENAME
+                progress.write_text(json.dumps({"flow": case}))
+                written["bytes"] = progress.read_bytes()
+        return real(path)
+
+    monkeypatch.setattr(df_mod, "data_folder", wrapped)
+    with pytest.raises((eb.ImportRefused, eb.BundleKeyMismatch)) as refused:
+        eb.import_bundle(bundle, PASS, dst, force=True)
+    text = str(refused.value)
+    if case == "retired":
+        assert "retired" in text
+        assert kr.keyring_path(dst).read_bytes() == written["bytes"]
+    else:
+        assert kr.keyring_path(dst).is_file()
+        path = dst / (ist.RESTORE_MARK if case == "restore" else ist.PROGRESS_FILENAME)
+        assert path.read_bytes() == written["bytes"]
+        assert ("rotation has not finished" in text if case != "restore" else "a restore was cut off" in text)
+
+
+def test_s5_2_a_refusal_after_settle_says_the_previous_import_was_put_back(sides, monkeypatch):
+    bundle, _src, dst = sides
+    assert _run(CUT, bundle, dst, "E4", ok=False).returncode == 9
+    real = ist.settle
+
+    def settle_then_rotate(data_dir, *, starting=True):
+        text = real(data_dir, starting=starting)
+        if "did not happen" in (text or ""):
+            (Path(data_dir) / ist.PROGRESS_FILENAME).write_text(json.dumps({"flow": "rotate"}))
+        return text
+
+    monkeypatch.setattr(ist, "settle", settle_then_rotate)
+    with pytest.raises(eb.ImportRefused) as refused:
+        eb.import_bundle(bundle, PASS, dst, force=True)
+    assert "previous broken import was put back; this run did not start" in str(refused.value)
+    assert "Nothing was changed" not in str(refused.value)
+
+
+def test_cut_off_E5_2_on_a_new_machine_start_finishes_and_corrects_the_key_file(sides, tmp_path):
+    bundle, src, _dst = sides
+    fresh = tmp_path / "fresh"
+    _run(MAKE, fresh, "")
+    own = kr.read_key_file(fresh)
+    brought = kr.read_key_file(src)
+    assert own != brought
+    assert _run(CUT, bundle, fresh, "E5-2", ok=False).returncode == 9
+    assert (fresh / ist.RESTORE_MARK).exists()
+    assert kr.read_key_file(fresh) == own          # key file was still old at the cut
+    assert "finished now" in _next_start(fresh)
+    _run(MAKE, fresh, "")
+    assert kr.read_key_file(fresh) == brought
+    assert _credential(fresh) == "value-of-source" and _leftovers(fresh) == []
+
+
+# -- S5-5: only top-level names export writes are accepted ---------------------------------------------------
+
+def test_s5_5_import_skips_foreign_top_level_names_like_a_wal(tmp_path):
+    from tests.test_export_bundle_target import raw_bundle
+
+    src = tmp_path / "src"
+    _run(MAKE, src, "source")
+    (src / "config.yaml").write_text("currency: SEK\n")
+    db = (src / "kompany.db").read_bytes()
+    key = (src / ".vault-master.key").read_bytes()
+    bundle = raw_bundle(tmp_path / "b.kmp", {
+        "kompany.db": db, "config.yaml": b"currency: SEK\n", ".vault-master.key": key,
+        "kompany.db-wal": b"foreign wal bytes", "notes.txt": b"skip me",
+    }, PASS)
+    target = tmp_path / "target"
+    eb.import_bundle(bundle, PASS, target)
+    assert (target / "kompany.db").exists() and (target / "config.yaml").exists()
+    assert not (target / "kompany.db-wal").exists() and not (target / "notes.txt").exists()
