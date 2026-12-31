@@ -394,6 +394,38 @@ def test_an_other_data_folder_with_another_key_does_not_block_and_is_named_once(
         assert _status(d) == "retired"
 
 
+@pytest.mark.parametrize("case", ["rows-under-k1-fp-says-k0", "rows-under-k0-fp-says-other"])
+def test_another_data_folder_rows_decide_not_the_recorded_fingerprint(data, backups, tmp_path, case, monkeypatch):
+    """B3-1: a false fingerprint must not refuse, and a wrong one must not hide rows under the retiring key."""
+    d = data
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    row_key = d.k1 if case == "rows-under-k1-fp-says-k0" else d.k0
+    recorded = d.k0 if case == "rows-under-k1-fp-says-k0" else Fernet.generate_key().decode()
+    conn = sqlite3.connect(other / "kompany.db")
+    conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT)")
+    conn.execute("INSERT INTO company_config VALUES (?, ?, '')", (kr.FINGERPRINT_KEY, key_fingerprint(recorded)))
+    conn.execute("INSERT INTO credential_vault VALUES (?, ?)",
+                 ("openai_api_key", Fernet(row_key.encode()).encrypt(b"value").decode()))
+    conn.commit()
+    conn.close()
+    reg = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text(json.dumps({"workspaces": {"a": {"data_dir": str(d.dir)}, "b": {"data_dir": str(other)}},
+                               "active": "a"}))
+    if case == "rows-under-k1-fp-says-k0":
+        check = vault_retire.check_backups(d.dir, [], d.k0)
+        assert check.other_folders == []
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+        assert _status(d) == "retired"
+    else:
+        with pytest.raises(VaultCommandRefused) as refused:
+            vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+        assert str(other) in str(refused.value) and _status(d) == "previous"
+
+
 @pytest.mark.parametrize("case", ["P11-damaged-no-known-key", "P7-mixed", "maybe-live"])
 def test_a_damaged_or_mixed_backup_needs_a_written_confirmation_and_is_audited(data, backups, case):
     """CISO 7.3 supplement F10: refused until a person deleted or confirmed each one; the choice is audited."""
