@@ -463,3 +463,27 @@ def test_a_data_folder_with_hash_question_or_percent_uses_the_right_database_fil
     finally:
         hold.release()
     assert sorted(p.name for p in tmp_path.iterdir()) == [folder_name]
+
+
+def test_the_sqlite_count_is_known_on_this_system():
+    if os.name != "posix" or sys.platform not in ("linux", "darwin"):
+        pytest.skip("the count is implemented on Linux and macOS")
+    from kompany.state.sqlite_count import sqlite_copies
+
+    found = sqlite_copies()
+    assert found is not None and len(found) >= 1, found
+
+
+def test_the_mac_dyld_count_reads_real_files_and_names_a_cached_library(tmp_path, monkeypatch):
+    from kompany.state import sqlite_count
+
+    real = tmp_path / "python-real"
+    real.write_bytes(b"head " + sqlite_count.MARKER + b" tail")
+    other = tmp_path / "other"
+    other.write_bytes(b"no marker here")
+    db = tmp_path / "kompany.db"
+    db.write_bytes(sqlite_count.MARKER + b"\x00" * 64)
+    monkeypatch.setattr(sqlite_count.sys, "platform", "darwin")
+    monkeypatch.setattr(sqlite_count, "_dyld_image_paths", lambda: [
+        "/usr/lib/libsqlite3.dylib", str(real), str(other), str(db)])
+    assert sqlite_count.sqlite_copies(skip=[db]) == ["/usr/lib/libsqlite3.dylib", str(real)]
