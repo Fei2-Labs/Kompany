@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import textwrap
@@ -608,9 +609,11 @@ def test_cut_off_l7c_a_backup_changed_by_someone_else_stops_and_changes_nothing(
     assert stopped.get("stopped") == "CompromisedStopped" and changed.name in stopped["text"], stopped
     assert changed.read_bytes() == before
     assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
-    changed.unlink()  # a backup that is gone is the same case
+    changed.unlink()  # row L7c: the person deleted it as the text says; the resume settles it and goes on
     gone = _run(resume=True, answers=ALL)
-    assert gone.get("stopped") == "CompromisedStopped"
+    assert "lines" in gone, gone
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+    assert any(r.get("backup") == str(changed) for r in _audit(data, "credential_vault.compromised_backup_deleted"))
 
 
 # --- the command line ---------------------------------------------------------------------------
@@ -634,3 +637,190 @@ def test_the_command_line_has_compromised_and_resume_and_shows_no_key(data):
                              text=True, timeout=300, input="")
     assert resumed.returncode == 0 and "stays retiring" in resumed.stdout
     assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
+
+
+@pytest.mark.parametrize("mode", ["kill", "disk"])
+def test_l1_stale_progress_a_new_compromised_run_starts_again(data, mode):
+    """L1: the progress file exists but the ring was not written; --compromised must start again, --resume says so."""
+    k0 = kr.read_key_file(data)
+    cut = _run(point="L1", mode=mode, answers=ALL)
+    if mode == "kill":
+        assert cut.get("killed"), cut
+    else:
+        assert cut.get("stopped"), cut
+    assert (data / ".vault-rotation.json").exists()
+    ring = kr.load_keyring(data)
+    assert kr.current(ring)["key"] == k0 and len(ring["keys"]) == 1
+    resumed = _run(resume=True, answers=ALL)
+    assert resumed.get("stopped") == "CompromisedRefused" and "--compromised" in resumed["text"], resumed
+    assert (data / ".vault-rotation.json").exists()
+    again = _run(answers=ALL)
+    assert "lines" in again, again
+    assert kr.current(kr.load_keyring(data))["key"] != k0
+    started = _start()
+    assert "error" not in started and started["value"] == SECRET and started["second"] == "example-second"
+
+
+def test_l3_mixed_row_written_after_the_commit_is_changed_on_resume(data):
+    """L3 + a row an old program wrote under K0 after the commit: --resume fixes it and does not loop."""
+    k0 = kr.read_key_file(data)
+    cut = _run(point="L3", mode="kill", answers=ALL)
+    assert cut.get("killed"), cut
+    conn = sqlite3.connect(str(data / "kompany.db"))
+    conn.execute("UPDATE credential_vault SET ciphertext = ? WHERE name = 'smtp_password'",
+                 (Fernet(k0.encode()).encrypt(b"example-second").decode(),))
+    conn.commit()
+    conn.close()
+    first = _run(resume=True, answers=ALL)
+    assert "lines" in first, first
+    second = _run(resume=True, answers=ALL)
+    assert "lines" in second, second
+    ring = kr.load_keyring(data)
+    assert kr.find(ring, key_fingerprint(k0))["status"] == "retired"
+    started = _start()
+    assert "error" not in started and started["value"] == SECRET and started["second"] == "example-second"
+    assert not started["unopened"]
+
+
+@pytest.mark.parametrize("case", ["new-0600", "exists-refused", "inside-a-data-folder-refused",
+                                  "deleted-when-still-old", "kept-when-already-new",
+                                  "reminder-until-gone", "resume"])
+def test_the_saved_key_file(data, tmp_path, case):
+    saved = (tmp_path / "outside" / "new.key").resolve()
+    saved.parent.mkdir(exist_ok=True)
+    source = {"save_to": str(saved)}
+    if case == "new-0600":
+        res = _run(answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert "lines" in res, res
+        assert saved.exists() and stat.S_IMODE(saved.stat().st_mode) == 0o600
+        assert saved.read_text().strip() == kr.current(kr.load_keyring(data))["key"]
+        assert any(f.get("path") == str(saved) for f in kr.load_keyring(data)["saved_files"])
+        assert any(str(saved) in line for line in res["lines"])
+    elif case == "exists-refused":
+        saved.write_text("x")
+        before = kr.keyring_path(data).read_bytes()
+        res = _run(answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert res.get("stopped") == "CompromisedRefused" and "already exists" in res["text"], res
+        assert saved.read_text() == "x" and kr.keyring_path(data).read_bytes() == before
+        assert not (data / ".vault-rotation.json").exists()
+    elif case == "inside-a-data-folder-refused":
+        inside = data / "inside.key"
+        res = _run(answers=ALL, env={"SOURCE": json.dumps({"save_to": str(inside)})})
+        assert res.get("stopped") == "CompromisedRefused" and "inside the data folder" in res["text"], res
+        assert not inside.exists() and not (data / ".vault-rotation.json").exists()
+    elif case == "deleted-when-still-old":
+        res = _run(point="L1", mode="disk", answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert res.get("stopped") == "CompromisedStopped", res
+        assert not saved.exists()
+        assert "deleted" in res["text"].lower() and "Nothing was changed" not in res["text"], res
+    elif case == "kept-when-already-new":
+        res = _run(point="L4", mode="disk", answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert res.get("stopped") == "CompromisedStopped", res
+        assert saved.exists() and saved.read_text().strip() == kr.current(kr.load_keyring(data))["key"]
+        assert "already uses the new key" in res["text"] and "store" in res["text"].lower(), res
+    elif case == "reminder-until-gone":
+        res = _run(point="L1", mode="kill", answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert res.get("killed"), res
+        assert saved.exists()
+        after = _start()
+        assert any(str(saved) in n and "not in use" in n for n in after["notes"]), after
+        saved.unlink()
+        again = _start()
+        assert not any(str(saved) in n for n in again["notes"]), again
+        ring = kr.load_keyring(data)
+        assert not any(f.get("path") == str(saved) for f in ring.get("saved_files", [])), ring
+    elif case == "resume":
+        res = _run(point="L2", mode="kill", answers=ALL, env={"SOURCE": json.dumps(source)})
+        assert res.get("killed"), res
+        assert saved.exists()
+        resumed = _run(resume=True, answers=ALL)
+        assert "lines" in resumed, resumed
+        assert saved.exists() and saved.read_text().strip() == kr.current(kr.load_keyring(data))["key"]
+        after = _start()
+        assert any(str(saved) in n and "current vault key" in n for n in after["notes"]), after
+
+
+def test_l9_after_an_error_says_the_key_is_retired(data):
+    """L9-after: the ring already marked the key retired; the error text must say so, not "still retiring"."""
+    k0 = kr.read_key_file(data)
+    assert "lines" in _run(answers=ALL)
+    cut = _run(resume=True, point="L9-after", mode="disk", answers=ALL)
+    assert cut.get("stopped") == "CompromisedStopped", cut
+    ring = kr.load_keyring(data)
+    assert kr.find(ring, key_fingerprint(k0))["status"] == "retired"
+    assert "retired" in cut["text"] and "still kept as retiring" not in cut["text"], cut
+    assert kr.current(ring)["key"] != k0
+
+
+
+def test_a_noted_backup_deleted_before_resume_is_settled_and_audited(data):
+    """F6: row L7c with the noted file deleted: --resume does not stop again, it retires the key and audits."""
+    k0 = kr.read_key_file(data)
+    cut = _run(answers=ALL, point="L6b")
+    assert cut.get("killed")
+    progress = json.loads((data / ".vault-rotation.json").read_text())
+    noted = [p for p, r in progress["backups"].items() if r.get("state") == "noting"]
+    assert len(noted) == 1
+    gone_path = Path(noted[0])
+    gone_path.unlink()
+    resumed = _run(resume=True, answers=ALL)
+    assert "lines" in resumed, resumed
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+    rows = [r for r in _audit(data, "credential_vault.compromised_backup_deleted") if r.get("backup") == str(gone_path)]
+    assert rows, rows
+
+
+@pytest.mark.parametrize("case", ["changed", "missing"])
+def test_resume_repairs_the_key_file_after_the_backup_was_checked(data, case):
+    """O1: the key file is always a copy of the current key, also on a late --resume."""
+    k0 = kr.read_key_file(data)
+    assert "lines" in _run(answers=ALL)
+    k1 = kr.read_key_file(data)
+    if case == "changed":
+        kr.write_private_atomic(kr.key_file_path(data), k0.encode())
+    else:
+        kr.key_file_path(data).unlink()
+    resumed = _run(resume=True, answers=ALL)
+    assert "lines" in resumed, resumed
+    assert kr.read_key_file(data) == k1
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"
+
+
+def test_resume_with_only_an_old_retired_key_does_not_call_it_the_compromised_key(data):
+    """O2: --resume on a folder with a retired previous key only states that no compromised flow is unfinished."""
+    ring = kr.load_keyring(data)
+    k_old = kr.read_key_file(data)
+    ring["keys"][0]["status"] = "retired"
+    ring["keys"][0].pop("key")
+    ring["keys"][0]["retired_at"] = kr.now()
+    ring["keys"].append(kr.entry(Fernet.generate_key().decode(), "test", "current"))
+    kr.save_keyring(data, ring)
+    res = _run(resume=True, answers=ALL)
+    assert "lines" in res, res
+    text = "\n".join(res["lines"])
+    assert "no rotation after a compromised key is unfinished" in text and "The compromised key" not in text
+
+
+def test_the_first_run_reminds_when_koompany_vault_key_is_set(data):
+    """O3: the result reminds to remove KOMPANY_VAULT_KEY after a key change."""
+    k0 = kr.read_key_file(data)
+    res = _run(answers=ALL, env={"KOMPANY_VAULT_KEY": k0})
+    assert "lines" in res, res
+    assert any("KOMPANY_VAULT_KEY is still set" in line for line in res["lines"]), res["lines"]
+    assert k0 not in "\n".join(res["lines"])
+
+
+def test_a_missing_also_folder_refuses_the_retirement(data, tmp_path):
+    """O5: an unchecked backup place refuses the retirement and is named as such."""
+    missing = tmp_path / "not-mounted"
+    env = {"ALSO": json.dumps([str(missing)])}
+    k0 = kr.read_key_file(data)
+    assert "lines" in _run(answers=ALL, env=env)
+    refused = _run(resume=True, answers=ALL, env=env)
+    text = "\n".join(refused.get("lines", [])) + refused.get("text", "")
+    assert "is not retired yet" in text and str(missing) in text and "could not be checked" in text, refused
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retiring"
+    missing.mkdir()
+    done = _run(resume=True, answers=ALL, env=env)
+    assert "lines" in done, done
+    assert kr.find(kr.load_keyring(data), key_fingerprint(k0))["status"] == "retired"

@@ -254,6 +254,7 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     saved = None
     began = False
     fp0 = None
+    progress = None
     try:
         with folder_alone(data_dir) as held:
             conn = held.conn
@@ -310,7 +311,8 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
         if not began:
             raise RotationStopped(f"the rotation stopped before it changed anything ({type(exc).__name__}: {exc}); "
                                   "the old key is still in use") from exc
-        text = describe_state(data_dir, fp0, fp1)
+        note = _saved_after_error_rotate(data_dir, progress)[0]
+        text = describe_state(data_dir, fp0, fp1) + (f". {note}" if note else "")
         _done_anyway(data_dir, fp1)
         raise RotationStopped(f"the rotation stopped ({type(exc).__name__}: {exc}): " + text) from exc
     report = {"from": kr.key_id(fp0), "to": kr.key_id(fp1), "source": source,
@@ -331,7 +333,8 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
     except RotationStopped:
         raise
     except Exception as exc:
-        text = describe_state(data_dir, fp0, fp1)
+        note = _saved_after_error_rotate(data_dir, progress)[0]
+        text = describe_state(data_dir, fp0, fp1) + (f". {note}" if note else "")
         _done_anyway(data_dir, fp1)
         raise RotationStopped(f"the rotation stopped at its last check ({type(exc).__name__}: {exc}): "
                               + text) from exc
@@ -339,6 +342,51 @@ def rotate(data_dir: Path, *, ask: bool = False, from_stdin: bool = False, from_
         report["notes"].append(f"the new key is also in {saved}: store it in your password manager, check that it "
                                "is stored, then delete the file")
     return report
+
+
+def _saved_copy_state(path: Path, expected_fp: str) -> str:
+    """``same``, ``different``, ``missing`` or ``unreadable`` for the copy saved under ``--save-new-key-to``."""
+    try:
+        if not path.exists():
+            return "missing"
+        text = path.read_text().strip()
+    except OSError:
+        return "unreadable"
+    if not kr.is_valid_key(text):
+        return "different"
+    return "same" if key_fingerprint(text) == expected_fp else "different"
+
+
+def _saved_after_error_rotate(data_dir: Path, progress: dict | None) -> tuple[str, bool]:
+    """Read the real state after an error and decide the routine flow's saved copy (design section 7)."""
+    if not progress or not progress.get("saved_file"):
+        return "", False
+    saved = progress["saved_file"]
+    path, expected, old = Path(saved["path"]), progress.get("to", ""), progress.get("from", "")
+    state = _state(data_dir)
+    if state["database"] == expected:
+        return (f"The copy {path} holds the new key {kr.key_id(expected)}: store it in your password manager, "
+                "check that it is stored, then delete the file"), False
+    if state["database"] == old:
+        what = _saved_copy_state(path, expected)
+        if what == "missing":
+            progress_path(data_dir).unlink(missing_ok=True)
+            return "", True
+        if what == "same":
+            try:
+                path.unlink()
+                kr._fsync_folder(path.parent)
+            except OSError as exc:
+                return f"The unused copy {path} could not be deleted ({exc.strerror}); it was left as it is", False
+            progress_path(data_dir).unlink(missing_ok=True)
+            return (f"The database still uses the old key {kr.key_id(old)}; the unused copy {path} "
+                    f"(key {kr.key_id(expected)}) was deleted"), True
+        if what == "different":
+            return (f"The copy {path} holds another key than the generated one ({kr.key_id(expected)}); "
+                    "it was left as it is"), False
+        return f"The copy {path} could not be read; it was left as it is", False
+    return (f"The copy {path} holds key {kr.key_id(expected)}; whether the database uses it could not be read, "
+            "so the file was left as it is"), False
 
 
 def _reencrypt(conn, key0: str, key1: str, rows, fp0: str, fp1: str) -> None:

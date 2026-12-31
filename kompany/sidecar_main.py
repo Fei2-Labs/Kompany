@@ -70,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         from kompany.state.keychain_probe import main as keychain_probe_main
 
         return keychain_probe_main()
+    if raw[:1] == ["keychain-delete"]:
+        # Internal: delete the compromised keychain entry in a child, after reading it again.
+        from kompany.core.keychain_cleanup import main as keychain_delete_main
+
+        return keychain_delete_main()
     args = _parse_args(raw)
 
     from kompany.interfaces.server_boot import run_server

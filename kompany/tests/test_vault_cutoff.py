@@ -307,6 +307,11 @@ def test_cut_off_with_a_saved_key_file(data, tmp_path, row, mode):
     ring = kr.load_keyring(data)
     if row == "K0":
         assert not target.exists() or mode == "disk"
+    elif mode == "disk" and row in ("K1", "K2"):
+        # design section 7: the database is still on the old key, so the unused copy is deleted and explained
+        assert not target.exists()
+        assert not any(f["path"] == str(target.resolve()) for f in ring["saved_files"])
+        assert not (data / ".vault-rotation.json").exists()
     else:
         assert any(f["path"] == str(target.resolve()) for f in ring["saved_files"])
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
