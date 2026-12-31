@@ -103,7 +103,8 @@ def _state_of(b) -> str:
     return "ok"
 
 
-def _folder_use_reasons(folder: Path, key: str, fp: str) -> tuple[list[str], list[str]]:
+def _folder_use_reasons(folder: Path, key: str, fp: str,
+                        known_keys: list[str] | tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
     """``(reasons it uses the key, reasons it could not be checked)`` for one data folder."""
     import sqlite3
 
@@ -111,11 +112,14 @@ def _folder_use_reasons(folder: Path, key: str, fp: str) -> tuple[list[str], lis
 
     why: list[str] = []
     not_checked: list[str] = []
+    file_key = None
     try:
-        if kr.read_key_file(folder) == key:
+        file_key = kr.read_key_file(folder)
+        if file_key == key:
             why.append("its key file")
     except OSError as exc:
         not_checked.append(f"its key file cannot be read ({type(exc).__name__})")
+    ring = None
     try:
         ring = kr.load_keyring(folder)
         e = kr.find(ring, fp) if ring else None
@@ -127,9 +131,19 @@ def _folder_use_reasons(folder: Path, key: str, fp: str) -> tuple[list[str], lis
     if db.exists():
         try:
             db_fp, rows = _read_database(db)
-            # B3-1: rows decide; the recorded fingerprint is only a hint when nothing is stored
-            if (_opens_all(key, rows) if rows else db_fp == fp):
-                why.append("its database")
+            if not rows:
+                if db_fp == fp:
+                    why.append("its database")
+            else:
+                # B3-1: rows decide; the recorded fingerprint is only a hint when nothing is stored.
+                # A mixed or unproved set of rows counts as may-use: no single known key opens all.
+                candidates = [key, *known_keys]
+                if file_key and kr.is_valid_key(file_key):
+                    candidates.append(file_key)
+                if ring:
+                    candidates.extend(e["key"] for e in kr.usable(ring))
+                if _opens_all(key, rows) or not any(_opens_all(k, rows) for k in dict.fromkeys(candidates)):
+                    why.append("its database")
         except sqlite3.Error as exc:
             not_checked.append(f"its database cannot be read ({type(exc).__name__})")
     return why, not_checked
@@ -170,11 +184,18 @@ def _other_folders_using(data_dir: Path, key: str, fp: str, extra: list[Path] | 
     for folder in extra_dirs:
         if not folder.exists():
             add(folder, "could not be checked: the folder is not there (not mounted?)")
+    known_keys: list[str] = []
+    try:
+        main_ring = kr.load_keyring(Path(data_dir))
+    except kr.KeyringError:
+        main_ring = None
+    if main_ring:
+        known_keys = [e["key"] for e in kr.usable(main_ring)]
     for folder in list(folders) + extra_dirs + [Path(f) for f in proved]:
         folder = Path(folder)
         if not folder.exists() or folder.resolve() == here:
             continue
-        why, not_checked = _folder_use_reasons(folder, key, fp)
+        why, not_checked = _folder_use_reasons(folder, key, fp, known_keys)
         if norm(folder) in proved_keys and "uses it" not in why:
             why.append("uses it")
         for r in why:
