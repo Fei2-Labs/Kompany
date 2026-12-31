@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from kompany.state.models import ApprovalRequest
+from kompany.state.models import ApprovalRequest, ApprovalStatus
 
 ACTION_PAID_EXPENSE = "paid_expense"
 FOUNDER = "master"
@@ -55,6 +55,16 @@ def find_booked_receipt(engine: Any, receipt: str) -> dict[str, Any] | None:
     return engine.ledger.find_any_external_id(receipt_keys(receipt))
 
 
+def waiting_cards(engine: Any, action_type: str) -> list[ApprovalRequest]:
+    """Cards of one type that wait for the founder, snoozed ones included."""
+    return [
+        card
+        for status in (ApprovalStatus.PENDING.value, ApprovalStatus.SNOOZED.value)
+        for card in engine.approvals.list_by_status(status)
+        if card.action_type == action_type
+    ]
+
+
 def request_paid_expense(
     engine: Any,
     project_id: str,
@@ -81,12 +91,9 @@ def request_paid_expense(
     if booked:
         where = booked.get("project_id") or "the company"
         raise ValueError(f"receipt {receipt!r} is already booked on {where}")
-    for card in engine.approvals.list_pending():
+    for card in waiting_cards(engine, ACTION_PAID_EXPENSE):
         payload = card.payload or {}
-        if (
-            card.action_type == ACTION_PAID_EXPENSE
-            and normalize_receipt(str(payload.get("receipt") or "")) == receipt
-        ):
+        if normalize_receipt(str(payload.get("receipt") or "")) == receipt:
             raise ValueError(f"approval {card.id} already asks to book receipt {receipt!r}")
 
     payload = {
@@ -208,4 +215,5 @@ __all__ = [
     "approve_paid_expense",
     "reject_paid_expense",
     "request_paid_expense",
+    "waiting_cards",
 ]

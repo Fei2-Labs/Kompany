@@ -26,7 +26,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from kompany.core.paid_expense import find_booked_receipt, normalize_receipt
+from kompany.core.paid_expense import find_booked_receipt, normalize_receipt, waiting_cards
 from kompany.state.models import ApprovalRequest
 
 ACTION_LEDGER_REVERSAL = "ledger_reversal"
@@ -48,19 +48,22 @@ def _clean_receipts(replaced_by: list[str] | None) -> list[str]:
     return seen
 
 
-def _missing_receipts(engine: Any, receipts: list[str]) -> list[str]:
-    return [r for r in receipts if find_booked_receipt(engine, r) is None]
+def _missing_receipts(engine: Any, receipts: list[str], ledger_id: int) -> list[str]:
+    """Receipts without a row of their own; the reversed row does not count
+    as its own replacement."""
+    missing = []
+    for receipt in receipts:
+        row = find_booked_receipt(engine, receipt)
+        if row is None or row["id"] == ledger_id:
+            missing.append(receipt)
+    return missing
 
 
-def _pending_total(engine: Any, ledger_id: int, skip_id: str | None = None) -> float:
+def _pending_total(engine: Any, ledger_id: int) -> float:
     total = 0.0
-    for card in engine.approvals.list_pending():
+    for card in waiting_cards(engine, ACTION_LEDGER_REVERSAL):
         payload = card.payload or {}
-        if (
-            card.action_type == ACTION_LEDGER_REVERSAL
-            and card.id != skip_id
-            and int(payload.get("ledger_id") or 0) == int(ledger_id)
-        ):
+        if int(payload.get("ledger_id") or 0) == int(ledger_id):
             total += abs(float(payload.get("amount") or 0.0))
     return total
 
@@ -75,8 +78,20 @@ def request_ledger_reversal(
     """File a founder approval to reverse ``amount`` of row ``ledger_id``.
 
     ``amount=None`` reverses what is left of the row after earlier
-    reversals and cards still waiting.
+    reversals and cards still waiting. The checks and the card are one
+    transaction, so two requests cannot both pass.
     """
+    with engine.db.write_transaction():
+        return _file_card(engine, ledger_id, amount, reason, replaced_by)
+
+
+def _file_card(
+    engine: Any,
+    ledger_id: int,
+    amount: float | None,
+    reason: str,
+    replaced_by: list[str],
+) -> dict[str, Any]:
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("a reason is required")
@@ -105,7 +120,7 @@ def request_ledger_reversal(
             f"(reversed {done:.2f}, waiting {waiting:.2f}), asked for {amount:.2f}"
         )
     receipts = _clean_receipts(replaced_by)
-    missing = _missing_receipts(engine, receipts)
+    missing = _missing_receipts(engine, receipts, int(ledger_id))
     if missing:
         raise ValueError(
             "book these receipts first (paid-expense), they are not on the "
@@ -165,7 +180,7 @@ def approve_ledger_reversal(engine: Any, request: ApprovalRequest) -> dict[str, 
     if ledger_id <= 0 or not math.isfinite(amount) or amount <= 0 or not reason:
         return {"status": "invalid_payload"}
     receipts = _clean_receipts(payload.get("replaced_by"))
-    missing = _missing_receipts(engine, receipts)
+    missing = _missing_receipts(engine, receipts, ledger_id)
     if missing:
         # No stamp: approving again after the receipts are booked works.
         return _refused(engine, request, ledger_id,

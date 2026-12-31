@@ -101,6 +101,55 @@ def test_parts_add_up_to_the_original_and_never_more(engine):
     assert engine.ledger.get_balance() == pytest.approx(100.0)
 
 
+def test_snoozed_cards_still_count(engine):
+    lid = _estimate(engine)
+    engine.approvals.snooze(_reverse(engine, lid, 20.0)["approval_id"], 60)
+    with pytest.raises(ValueError, match="10.00 left"):
+        _reverse(engine, lid, 11.0)
+
+
+def test_a_row_does_not_replace_itself(engine):
+    _receipt(engine, "inv-1", by_founder=False)
+    lid = engine.ledger.find_by_external_id("p1", "paid:inv-1")["id"]
+    with pytest.raises(ValueError, match="book these receipts first"):
+        _reverse(engine, lid, receipts=["inv-1"])
+
+
+def test_founder_repayment_through_the_engine(engine):
+    """#185 end to end: registration, money transaction, CLI, spend sums."""
+    from kompany.core.founder_repayment import request_founder_repayment
+
+    _receipt(engine, "inv-1", amount=30.0)
+    spent = engine.ledger.spent_in_window()
+    aid = request_founder_repayment(engine, 12.0, "T-1")["approval_id"]
+    for approver in ("auto_approve_policy", "mcp"):
+        with pytest.raises(ApprovalRefused):
+            engine.approve_request(aid, actor=Actor(approver))
+    out = engine.approve_request(aid, actor=OWNER)
+    assert out["effect"]["status"] == "booked"
+    engine.approve_request(aid, actor=OWNER)
+    assert engine.ledger.owed_to_founder() == pytest.approx(18.0)
+    assert engine.ledger.get_balance() == pytest.approx(88.0)
+    assert engine.ledger.spent_in_window() == pytest.approx(spent)
+    no = request_founder_repayment(engine, 1.0, "T-2")["approval_id"]
+    out = engine.reject_request(no, reason="no", actor=OWNER)
+    assert out["effect"] == {"status": "declined"}
+
+
+def test_cli_repay_founder(engine, monkeypatch):
+    from kompany.interfaces import cli
+
+    monkeypatch.setattr(
+        "kompany.interfaces.cli_parts.projects._get_engine", lambda config=None: engine
+    )
+    _receipt(engine, "inv-1", amount=30.0)
+    run = CliRunner().invoke
+    ok = run(cli.app, ["repay-founder", "12", "--reference", "T-1"])
+    assert ok.exit_code == 0, ok.output
+    assert engine.approvals.list_pending()[-1].id in ok.output
+    assert run(cli.app, ["repay-founder", "19", "--reference", "T-2"]).exit_code == 1
+
+
 def test_one_card_lands_once(engine):
     lid = _estimate(engine)
     aid = _reverse(engine, lid, 10.0)["approval_id"]
