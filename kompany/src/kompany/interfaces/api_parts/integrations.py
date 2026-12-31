@@ -248,14 +248,17 @@ def connect_telegram(req: ConnectTelegramRequest, request: Request) -> Integrati
         engine.check_protected_setting("telegram_bot_token", actor)
     if not token:
         return IntegrationActionResponse(ok=False, detail="bot token required")
+    from kompany.core.restart_needed import RestartRequired, refuse_outbound
+
+    try:  # outside the network try: the person reads the real reason, not "check the token"
+        refuse_outbound('integration check (Telegram)')
+    except RestartRequired as exc:
+        return IntegrationActionResponse(ok=False, detail=str(exc))
     try:
         vr = urllib.request.Request(
             f"https://api.telegram.org/bot{token}/getMe",
             headers={"User-Agent": "Kompany/0.1 (+https://kompany.dev)"},
         )
-        from kompany.core.restart_needed import refuse_outbound
-
-        refuse_outbound('integration check (Telegram)')
         with urllib.request.urlopen(vr, timeout=30) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
