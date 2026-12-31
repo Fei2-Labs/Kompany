@@ -80,7 +80,7 @@ def test_another_data_folder_refuses_the_ordinary_retirement(data, tmp_path):  #
     before = other.read_bytes()
     with pytest.raises(VaultCommandRefused) as err:
         vault_retire.retire_key(data.dir, data.id0, [tmp_path / "workspaces"], Answers(data.id0))
-    assert "other data folder" in str(err.value) and str(other) in str(err.value)
+    assert "other data folder" in str(err.value) and str(other.parent) in str(err.value)
     assert _status(data) == "previous" and other.read_bytes() == before
 
 

@@ -191,7 +191,10 @@ def check_backups(data_dir: Path, also: list[Path], key: str) -> BackupCheck:
     kid = kr.key_id(fp)
     check = BackupCheck()
     found = _find_backups(data_dir, also)
-    other_dirs: list[Path] = [Path(f) for f in also if not Path(f).exists()]
+    unseen_roots = {Path(b.path) for b in found if getattr(b, "problem", None) == "unseen"}
+    # A missing --also root is already in to_confirm as an unseen BackupFile; do not name it a second time.
+    other_dirs: list[Path] = [Path(f) for f in also
+                              if not Path(f).exists() and Path(f) not in unseen_roots]
     proved_other: list[Path] = []
     for b in found:
         kind = str(getattr(b, "kind", "") or "backup")

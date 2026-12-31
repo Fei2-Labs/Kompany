@@ -308,16 +308,25 @@ def _looks_like_backup(path: Path, root: Path) -> bool:
             or sidecar_of(path) is not None or _inside_backups(path, root))
 
 
-def _candidates(root: Path, live: set[tuple[int, int]]) -> tuple[list[tuple[Path, bool]], list[tuple[Path, str]]]:
-    """Files to inspect: SQLite headers and expected backups with a bad/short header; unreadable names."""
+def _candidates(root: Path, live: set[tuple[int, int]]
+                ) -> tuple[list[tuple[Path, bool]], list[tuple[Path, str]], list[tuple[Path, str]]]:
+    """Files to inspect, unreadable names, and ``.kompany-restore`` / ``.login-scan`` folders met on the way."""
     found: list[tuple[Path, bool]] = []
     unseen: list[tuple[Path, str]] = []
+    special: list[tuple[Path, str]] = []
 
     def onerror(exc) -> None:
         where = Path(str(getattr(exc, "filename", "") or root))
         unseen.append((where, f"the folder could not be read ({type(exc).__name__})"))
 
     for folder, dirs, files in os.walk(root, followlinks=False, onerror=onerror):
+        for name in sorted(dirs):
+            p = Path(folder) / name
+            if name in (RESTORE_DIRNAME, SCAN_DIRNAME):
+                special.append((p, "restore" if name == RESTORE_DIRNAME else "scan"))
+                continue
+            if p.is_symlink():
+                unseen.append((p, "it is a symbolic link; not followed (not seen)"))
         dirs[:] = sorted(d for d in dirs if d not in (RESTORE_DIRNAME, SCAN_DIRNAME))
         for name in sorted(files):
             if name in SKIP_NAMES or name.endswith(LOG_SUFFIXES) or ".tmp-" in name:
@@ -330,6 +339,10 @@ def _candidates(root: Path, live: set[tuple[int, int]]) -> tuple[list[tuple[Path
             except OSError as exc:
                 if _looks_like_backup(p, root):
                     unseen.append((p, f"the file could not be read ({type(exc).__name__})"))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                if _looks_like_backup(p, root):
+                    unseen.append((p, "it is a symbolic link; not followed (not seen)"))
                 continue
             if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in live:
                 continue
@@ -344,7 +357,7 @@ def _candidates(root: Path, live: set[tuple[int, int]]) -> tuple[list[tuple[Path
                 found.append((p, True))
             elif expected:
                 found.append((p, False))   # sidecar-backed or backups/*.db with a bad/short header: damaged
-    return found, unseen
+    return found, unseen, special
 
 
 def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
@@ -361,16 +374,20 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     out: list[BackupFile] = []
     roots = [data_dir, *[Path(a) for a in also]]
     for index, root in enumerate(roots):
-        _remove_stale_inspect_copies(root / RESTORE_DIRNAME)
-        # A copy that a scan still holds is named as a leftover, so a key is not retired over it.
-        out += [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
-                for p in _remove_stale_scan_copies(root / SCAN_DIRNAME)]
         if not root.is_dir():
             out.append(BackupFile(root, None, None, problem="unseen",
                                   why="the folder is not there or cannot be read"))
             continue
         scanned_backups = data_dir if index == 0 else None   # also roots may hold a live folder under backups/
-        candidates, unseen = _candidates(root, own)
+        candidates, unseen, special = _candidates(root, own)
+        # Every .login-scan and .kompany-restore met in the walk is cleaned; copies still in use are named.
+        for where, kind in special:
+            if kind == "restore":
+                out += [BackupFile(p, None, None, problem="leftover", why="a copy of a restore check")
+                        for p in _remove_stale_inspect_copies(where)]
+            else:
+                out += [BackupFile(p, None, None, problem="leftover", why="a private copy of a login scan")
+                        for p in _remove_stale_scan_copies(where)]
         for path, why in unseen:
             out.append(BackupFile(path, None, None, problem="unseen", why=why))
         for path, header_ok in candidates:
@@ -410,29 +427,33 @@ def find_backups(data_dir: Path, also: list[Path] = ()) -> list[BackupFile]:
     return out
 
 
-def _remove_stale_inspect_copies(work_root: Path) -> None:
+def _remove_stale_inspect_copies(work_root: Path) -> list[Path]:
     """Inspection copies left by a killed program (``inspect-<pid>-*`` of a pid that no longer runs, or of the
-    old form without a pid) are removed (CISO 7.3 supplement, F9)."""
+    old form without a pid) are removed (CISO 7.3 supplement, F9). Returns the copies that are still in use."""
     if not work_root.is_dir():
-        return
-    removed = False
+        return []
+    stays, removed = [], False
     for left in work_root.glob("inspect-*"):
         part = left.name.split("-")[1] if left.name.count("-") >= 2 else ""
         if part.isdigit():
             pid = int(part)
             if pid == os.getpid():
+                stays.append(left)
                 continue
             try:
                 os.kill(pid, 0)
+                stays.append(left)
                 continue   # still running: its own copy
             except ProcessLookupError:
                 pass
             except PermissionError:
+                stays.append(left)
                 continue
         shutil.rmtree(left, ignore_errors=True)
         removed = True
     if removed:
         kr._fsync_folder(work_root)
+    return stays
 
 
 def _remove_stale_scan_copies(root: Path) -> list[Path]:

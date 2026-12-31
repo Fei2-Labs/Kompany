@@ -855,3 +855,61 @@ def test_backup_paths_with_hash_question_and_percent_open_and_convert(folder, tm
     br.reencrypt_backup(db, k0, k1, lambda d: None)
     assert _values(db, k1) == SECRETS
     assert br._file_fingerprint(db) == key_fingerprint(k1)
+
+
+def test_a_backups_symlink_directory_is_listed_as_unseen(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    _data, k0, _ = folder
+    other = tmp_path / "data2"
+    other.mkdir(mode=0o700)
+    target = tmp_path / "other-disk"
+    target.mkdir()
+    _make_db(target / "bk.db", k0)
+    (other / "backups").symlink_to(target, target_is_directory=True)
+    found = br.find_backups(other)
+    items = [b for b in found if b.path == other / "backups"]
+    assert items and items[0].problem == "unseen" and items[0].state == "unknown"
+    assert not any(b.path == target / "bk.db" for b in found)
+    check = vault_retire.check_backups(other, [], k0)
+    assert str(other / "backups") in check.to_confirm
+
+
+def test_a_missing_also_folder_appears_once_in_check_backups(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    missing = tmp_path / "unmounted" / "copies"
+    found = {b.path: b for b in br.find_backups(data, also=[missing])}
+    assert found[missing].problem == "unseen"
+    check = vault_retire.check_backups(data, [missing], k0)
+    hits = [x for x in check.to_confirm + check.other_folders + check.hard if str(missing) in x]
+    assert len(hits) == 1
+
+
+def test_nested_login_scan_and_restore_under_an_also_root_are_cleaned_or_listed(folder, tmp_path):
+    import time
+
+    from kompany.core import vault_retire
+
+    data, k0, _ = folder
+    parent = tmp_path / "parent"
+    scan = parent / "ws-b" / ".login-scan"
+    scan.mkdir(parents=True)
+    dead = scan / "kompany-login-scan-dead"
+    dead.mkdir()
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    restore = parent / "ws-c" / ".kompany-restore"
+    restore.mkdir(parents=True)
+    stale = restore / "inspect-999999999-abc"
+    stale.mkdir()
+    (stale / "copy.db").write_bytes(b"old")
+    live = restore / f"inspect-{os.getpid()}-busy"
+    live.mkdir()
+    found = {b.path: b for b in br.find_backups(data, also=[parent])}
+    assert not dead.exists() and not stale.exists() and live.exists()
+    assert found[live].kind == "leftover"
+    check = vault_retire.check_backups(data, [parent], k0)
+    assert str(live) in " ".join(check.hard)
