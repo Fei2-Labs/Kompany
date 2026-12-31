@@ -125,4 +125,9 @@ class CredentialRequest(BaseModel):
 
 
 class CredentialKeyRotationRequest(BaseModel):
-    new_vault_key: str
+    """Refused in every case (``core/vault_refusals.py``); any body is taken and nothing is read from it,
+    so a validation error can never repeat a key that was sent."""
+
+    model_config = {"extra": "ignore"}
+
+    new_vault_key: Any = None

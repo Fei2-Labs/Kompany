@@ -51,13 +51,11 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="kompany_rotate_credential_key",
-        description="Re-encrypt credential vault entries with a new vault key without revealing values.",
+        description=("Refused: the vault key is rotated only on the command line with Kompany stopped "
+                     "(`kompany vault rotate-key`). Send no key; this tool only names the command."),
         inputSchema={
             "type": "object",
-            "properties": {
-                "new_vault_key": {"type": "string"},
-            },
-            "required": ["new_vault_key"],
+            "properties": {},
         },
     ),
     Tool(
