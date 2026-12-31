@@ -913,3 +913,58 @@ def test_nested_login_scan_and_restore_under_an_also_root_are_cleaned_or_listed(
     assert found[live].kind == "leftover"
     check = vault_retire.check_backups(data, [parent], k0)
     assert str(live) in " ".join(check.hard)
+
+
+# -- symlink edges (review: broken backups/, symlinked scan/restore folders, non-backup links) -----------------
+
+def test_a_broken_backups_symlink_is_listed_as_unseen(folder, tmp_path):
+    from kompany.core import vault_retire
+
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    (data2 / "backups").symlink_to(tmp_path / "not-mounted", target_is_directory=True)
+    found = br.find_backups(data2)
+    items = [b for b in found if b.path == data2 / "backups"]
+    assert items and items[0].problem == "unseen" and items[0].state == "unknown"
+    check = vault_retire.check_backups(data2, [], k0)
+    assert str(data2 / "backups") in check.to_confirm
+
+
+def test_a_symlinked_login_scan_and_restore_are_cleaned_and_listed(folder, tmp_path):
+    import time
+
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    scan_target = tmp_path / "scan-target"
+    dead = scan_target / "kompany-login-scan-dead"
+    dead.mkdir(parents=True)
+    (dead / "kompany.db").write_bytes(b"old copy")
+    old = time.time() - 7200
+    os.utime(dead, (old, old))
+    fresh = scan_target / "kompany-login-scan-fresh"
+    fresh.mkdir()
+    (fresh / "kompany.db").write_bytes(b"fresh copy")
+    (data2 / ".login-scan").symlink_to(scan_target, target_is_directory=True)
+    restore_target = tmp_path / "restore-target"
+    stale = restore_target / "inspect-999999999-abc"
+    stale.mkdir(parents=True)
+    (stale / "copy.db").write_bytes(b"old")
+    (data2 / ".kompany-restore").symlink_to(restore_target, target_is_directory=True)
+    found = {b.path: b for b in br.find_backups(data2)}
+    assert not dead.exists() and not stale.exists()
+    assert found[data2 / ".login-scan" / "kompany-login-scan-fresh"].kind == "leftover"
+    assert not any(str(p).startswith(str(restore_target)) for p in found)
+
+
+def test_a_non_backup_symlinked_directory_is_not_listed_as_unseen(folder, tmp_path):
+    _data, k0, _ = folder
+    data2 = tmp_path / "data2"
+    data2.mkdir(mode=0o700)
+    target = tmp_path / "extras-target"
+    target.mkdir()
+    (target / "note.txt").write_text("not a backup")
+    (data2 / "extras").symlink_to(target, target_is_directory=True)
+    found = br.find_backups(data2)
+    assert [b for b in found if b.path == data2 / "extras"] == []

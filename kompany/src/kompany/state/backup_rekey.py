@@ -308,6 +308,13 @@ def _looks_like_backup(path: Path, root: Path) -> bool:
             or sidecar_of(path) is not None or _inside_backups(path, root))
 
 
+def _backup_like_link(path: Path, root: Path) -> bool:
+    """A symlink whose name or place may hide backups (a broken ``backups/`` link counts)."""
+    name = path.name.lower()
+    return (name in ("backups", RESTORE_DIRNAME, SCAN_DIRNAME) or "backup" in name
+            or _looks_like_backup(path, root))
+
+
 def _candidates(root: Path, live: set[tuple[int, int]]
                 ) -> tuple[list[tuple[Path, bool]], list[tuple[Path, str]], list[tuple[Path, str]]]:
     """Files to inspect, unreadable names, and ``.kompany-restore`` / ``.login-scan`` folders met on the way."""
@@ -325,7 +332,7 @@ def _candidates(root: Path, live: set[tuple[int, int]]
             if name in (RESTORE_DIRNAME, SCAN_DIRNAME):
                 special.append((p, "restore" if name == RESTORE_DIRNAME else "scan"))
                 continue
-            if p.is_symlink():
+            if p.is_symlink() and _backup_like_link(p, root):
                 unseen.append((p, "it is a symbolic link; not followed (not seen)"))
         dirs[:] = sorted(d for d in dirs if d not in (RESTORE_DIRNAME, SCAN_DIRNAME))
         for name in sorted(files):
@@ -341,7 +348,7 @@ def _candidates(root: Path, live: set[tuple[int, int]]
                     unseen.append((p, f"the file could not be read ({type(exc).__name__})"))
                 continue
             if stat.S_ISLNK(st.st_mode):
-                if _looks_like_backup(p, root):
+                if _backup_like_link(p, root):
                     unseen.append((p, "it is a symbolic link; not followed (not seen)"))
                 continue
             if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in live:
@@ -467,7 +474,7 @@ def _remove_stale_scan_copies(root: Path) -> list[Path]:
     import fcntl
     import time
 
-    if root.is_symlink() or not root.is_dir():
+    if not root.is_dir():
         return []
     stay, removed = [], False
     for left in sorted(root.iterdir()):
