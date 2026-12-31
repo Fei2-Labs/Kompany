@@ -121,6 +121,23 @@ def test_only_whole_cents(engine, amount):
     assert request_founder_repayment(engine, 0.1 + 0.2, "t2")["amount"] == 0.3
 
 
+def test_a_fractional_card_filed_before_the_check_is_refused(engine):
+    import json
+
+    aid = _file(engine, 10.0, "t1")
+    engine.approvals.update_payload(aid, {"amount": 10.004})
+    rows = len(_rows(engine))
+    out = engine.approve_request(aid, actor=Actor("dashboard"))
+    assert out["effect"]["status"] == "refused" and out["status"] == "pending"
+    assert "whole cents" in out["effect"]["detail"]
+    assert len(_rows(engine)) == rows
+    assert engine.ledger.owed_to_founder() == pytest.approx(30.0)
+    (row,) = engine.db.execute(
+        "SELECT detail FROM audit_log WHERE event_type = 'approval_effect.nothing_booked'"
+    ).fetchall()
+    assert "whole cents" in json.loads(row["detail"])["reason"]
+
+
 @pytest.mark.parametrize(
     "when,match",
     [

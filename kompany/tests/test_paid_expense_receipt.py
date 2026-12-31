@@ -163,3 +163,13 @@ def test_one_row_is_rebooked_once(engine):
 def test_only_whole_cents(engine):
     with pytest.raises(ValueError, match="whole cents"):
         engine.request_paid_expense("p1", 10.004, "tools", "inv-1")
+
+
+def test_a_fractional_card_filed_before_the_check_is_refused(engine):
+    aid = _file(engine, "inv-1")["approval_id"]
+    engine.approvals.update_payload(aid, {"amount": 10.004})
+    out = engine.approve_request(aid, actor=OWNER)
+    assert out["effect"]["status"] == "refused" and out["status"] == "pending"
+    assert "whole cents" in out["effect"]["detail"]
+    assert engine.ledger.find_by_external_id("p1", "paid:inv-1") is None
+    assert engine.ledger.get_balance() == pytest.approx(50.0)

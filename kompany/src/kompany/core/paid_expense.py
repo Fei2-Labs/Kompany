@@ -176,6 +176,11 @@ def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any
     if not math.isfinite(amount) or amount <= 0 or not receipt \
             or engine.projects.get(project_id) is None:
         return {"status": "invalid_payload"}
+    try:
+        # A card filed before whole cents were enforced may carry a fraction.
+        amount = whole_cents(amount)
+    except ValueError as exc:
+        return {"status": "refused", "detail": str(exc)}
     booked, reversed_row = receipt_state(engine, receipt)
     if booked:
         # On any project and under any key: this card books nothing.

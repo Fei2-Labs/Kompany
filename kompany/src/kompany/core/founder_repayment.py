@@ -149,12 +149,18 @@ def request_founder_repayment(
 def approve_founder_repayment(engine: Any, request: ApprovalRequest) -> dict[str, Any]:
     """Write the approved repayment row. At most once per reference, never above the debt."""
     from kompany.core.engine_parts.company import ledger_stamp
+    from kompany.core.paid_expense import whole_cents
 
     payload = request.payload or {}
     value = _valid_amount(payload.get("amount"))
     reference = str(payload.get("reference") or "")
     if value is None or not _normalize(reference):
         return {"status": "invalid_payload"}
+    try:
+        # A card filed before whole cents were enforced may carry a fraction.
+        value = whole_cents(value)
+    except ValueError as exc:
+        return {"status": "refused", "detail": str(exc)}
     key = _key(reference)
     # Joins the caller's transaction when there is one.
     with engine.db.write_transaction():
