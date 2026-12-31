@@ -48,15 +48,19 @@ export class ApiError extends Error {
 }
 
 /**
- * The error for a failed response. When the engine refuses an action (403
- * with a `refused: ...` detail) the message is the engine's own text, so the
- * page shows why and what to do instead of a bare status line.
+ * The error for a failed response. Engine refusals carry their own words:
+ * 403 with a `refused: ...` detail and 409 with "Nothing was booked: ...".
+ * Show those instead of a bare status line.
  */
 async function failure(res: Response, path: string): Promise<ApiError> {
-  if (res.status === 403) {
+  if (res.status === 403 || res.status === 409) {
     try {
       const body = (await res.json()) as { detail?: unknown };
-      if (typeof body.detail === 'string' && body.detail.startsWith('refused: ')) {
+      if (
+        typeof body.detail === 'string' &&
+        body.detail &&
+        (res.status === 409 || body.detail.startsWith('refused: '))
+      ) {
         return new ApiError(res.status, body.detail);
       }
     } catch {

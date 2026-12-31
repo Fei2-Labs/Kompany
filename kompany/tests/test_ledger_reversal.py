@@ -498,6 +498,21 @@ def test_only_whole_cents_unless_it_is_the_rest(engine):
     assert engine.ledger.open_amount(engine.ledger.get_row(ai)) == pytest.approx(0.0)
 
 
+def test_the_cli_panel_shows_a_fractional_cent_amount(engine, monkeypatch):
+    from kompany.interfaces import cli
+
+    monkeypatch.setattr(
+        "kompany.interfaces.cli_parts.projects._get_engine", lambda config=None: engine
+    )
+    engine.ledger.record(amount=-0.0034, description="AI: x", category=LedgerCategory.AI_COST)
+    ai = engine.db.execute("SELECT MAX(id) AS id FROM ledger").fetchone()["id"]
+    out = CliRunner().invoke(cli.app, ["reverse", str(ai), "--reason", "x"])
+    assert out.exit_code == 0, out.output
+    panel = " ".join(out.output.replace("│", " ").split())
+    assert f"reverse 0.003400 of ledger row {ai}" in panel
+    assert "reverse 0.00 " not in panel
+
+
 def test_a_reversal_is_not_reversed(engine):
     lid = _estimate(engine)
     engine.approve_request(_reverse(engine, lid, 5.0)["approval_id"], actor=OWNER)

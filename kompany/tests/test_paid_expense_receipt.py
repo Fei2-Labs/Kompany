@@ -173,3 +173,88 @@ def test_a_fractional_card_filed_before_the_check_is_refused(engine):
     assert "whole cents" in out["effect"]["detail"]
     assert engine.ledger.find_by_external_id("p1", "paid:inv-1") is None
     assert engine.ledger.get_balance() == pytest.approx(50.0)
+
+
+@pytest.mark.parametrize(
+    "receipt,old_key",
+    [
+        ("PAID:inv-1", "paid:PAID:inv-1"),
+        ("inv-1", "paid:PAID:inv-1"),
+        ("paid: inv-2", "paid:paid: inv-2"),
+        (" inv-2 ", "paid:paid: inv-2"),
+        ("inv-4", "paid:paid:paid:inv-4"),
+        ("Paid:Paid:inv-5", "paid:Paid:Paid:inv-5"),
+    ],
+)
+def test_an_old_receipt_spelling_blocks_a_second_booking(engine, receipt, old_key):
+    engine.ledger.record(amount=-5.0, description="old", category=LedgerCategory.EXPENSE,
+                         project_id="p1", external_id=old_key)
+    with pytest.raises(ValueError, match="already booked"):
+        engine.request_paid_expense("p1", 5.0, "tools", receipt)
+
+
+def test_approval_also_sees_an_old_receipt_spelling(engine):
+    aid = _file(engine, "PAID:inv-9")["approval_id"]
+    engine.ledger.record(amount=-5.0, description="old", category=LedgerCategory.EXPENSE,
+                         project_id="p1", external_id="paid:PAID:inv-9")
+    out = engine.approve_request(aid, actor=OWNER)
+    assert out["effect"]["status"] == "already_booked"
+    assert "already on the ledger" in out["effect"]["nothing_booked"]
+    assert engine.db.execute(
+        "SELECT COUNT(*) AS n FROM ledger WHERE description = 'tools'"
+    ).fetchone()["n"] == 0
+
+
+def test_a_stale_card_with_a_non_numeric_amount_books_nothing(engine):
+    aid = _file(engine, "inv-1")["approval_id"]
+    engine.approvals.update_payload(aid, {"amount": "abc"})
+    out = engine.approve_request(aid, actor=OWNER)
+    assert out["effect"]["status"] == "invalid_payload"
+    assert out["status"] == "pending"
+    assert "Nothing was booked" in out["effect"]["nothing_booked"]
+    assert engine.ledger.find_by_external_id("p1", "paid:inv-1") is None
+    assert engine.approvals.get(aid).status.value == "pending"
+    assert engine.db.execute(
+        "SELECT COUNT(*) AS n FROM audit_log WHERE event_type = 'approval_effect.nothing_booked'"
+    ).fetchone()["n"] == 1
+
+
+def test_two_concurrent_requests_for_one_receipt_file_one_card(engine, monkeypatch):
+    import threading
+
+    barrier = threading.Barrier(2)
+    first_in = threading.Event()
+    release = threading.Event()
+    create = engine.approvals.create
+
+    def slow_create(*args, **kw):
+        # Hold the first card's insert open so a second request would pass
+        # the checks too if the check and the card were not one transaction.
+        if not first_in.is_set():
+            first_in.set()
+            release.wait(0.3)
+        else:
+            release.set()
+        return create(*args, **kw)
+
+    monkeypatch.setattr(engine.approvals, "create", slow_create)
+    results, errors = [], []
+
+    def go(project, receipt):
+        barrier.wait()
+        try:
+            results.append(engine.request_paid_expense(project, 5.0, "tools", receipt))
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    threads = [
+        threading.Thread(target=go, args=("p1", "inv-1")),
+        threading.Thread(target=go, args=("p2", " paid:inv-1 ")),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(results) == 1 and len(errors) == 1
+    assert "already asks to book" in errors[0]
+    assert len(engine.approvals.list_pending()) == 1

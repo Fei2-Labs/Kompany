@@ -72,7 +72,12 @@ KEYED_TABLES: dict[str, str | None] = {
 }
 # Append-only logs with autoincrement ids: dedupe on these columns.
 LOG_TABLES: dict[str, tuple[str, ...]] = {
-    "ledger": ("timestamp", "amount", "description", "category", "run_id"),
+    # Ledger rows are matched on the same tuple ``_merge_ledger`` uses to map
+    # the ids that reversals and rebookings point at.
+    "ledger": (
+        "timestamp", "amount", "description", "category", "run_id",
+        "project_id", "external_id",
+    ),
     "audit_log": ("timestamp", "event_type", "action", "run_id", "agent_role"),
     "daemon_ticks": ("created_at", "run_id"),
     # INTEGER PRIMARY KEY tables: ids are per-machine counters, so match on
@@ -265,7 +270,11 @@ def _merge_memories(conn: sqlite3.Connection, report: MergeReport) -> None:
 
 
 def _merge_logs(conn: sqlite3.Connection, report: MergeReport) -> None:
+    if "ledger" in _tables(conn, "other") and "ledger" in _tables(conn, "main"):
+        _merge_ledger(conn, report)
     for table, key in LOG_TABLES.items():
+        if table == "ledger":
+            continue
         if table not in _tables(conn, "other") or table not in _tables(conn, "main"):
             continue
         cols = [c for c in _cols(conn, table, "other") if c in _cols(conn, table) and c != "id"]
@@ -273,72 +282,103 @@ def _merge_logs(conn: sqlite3.Connection, report: MergeReport) -> None:
         if not keycols:
             continue
         match = " AND ".join(f"m.{k} IS o.{k}" for k in keycols)
-        if table == "ledger":
-            # Ids in link columns are per-machine: _merge_ledger_links maps them.
-            match = f"{match}) AND (o.reverses_id IS NULL AND o.rebooks_id IS NULL"
         cur = conn.execute(
             f"INSERT INTO main.{table} ({', '.join(cols)}) SELECT {', '.join('o.' + c for c in cols)} "
             f"FROM other.{table} o WHERE NOT EXISTS (SELECT 1 FROM main.{table} m WHERE {match})"
         )
         if cur.rowcount:
             report.inserted[table] = cur.rowcount
-        if table == "ledger":
-            _merge_ledger_links(conn, report, cols)
 
 
-def _merge_ledger_links(conn: sqlite3.Connection, report: MergeReport, cols: list[str]) -> None:
-    """Insert the source's reversals and rebookings with mapped ids (#210)."""
-    same = ("timestamp", "amount", "description", "category", "run_id", "project_id", "external_id")
+def _merge_ledger(conn: sqlite3.Connection, report: MergeReport) -> None:
+    """Insert the source's ledger rows, mapping the ids that link to them.
+
+    Ordinary rows are paired with local rows on the ledger key
+    (``LOG_TABLES["ledger"]``), in id order, and the extra source rows are
+    inserted. A link
+    (``reverses_id``, ``rebooks_id``) always points at an older row, so id
+    order resolves chains; a link without its row refuses the merge.
+    """
+    cols = [c for c in _cols(conn, "ledger", "other") if c in _cols(conn, "ledger") and c != "id"]
     links = ("reverses_id", "rebooks_id")
+    key = [k for k in LOG_TABLES["ledger"] if k in cols]
     ids: dict[int, int] = {}
 
-    def local_id(source_id: int) -> int:
-        """Where a row of the source is in the merged ledger."""
-        if source_id in ids:
-            return ids[source_id]
-        row = conn.execute(
-            f"SELECT {', '.join(same)} FROM other.ledger WHERE id = ? "
-            "AND reverses_id IS NULL AND rebooks_id IS NULL", (source_id,)
-        ).fetchone()
-        found = []
-        if row is not None:
-            where = " AND ".join(f"{c} IS ?" for c in same)
-            sql = "SELECT id FROM {}.ledger WHERE " + where + " AND reverses_id IS NULL AND rebooks_id IS NULL ORDER BY id"
-            # Rows equal in every column pair up in their order.
-            nth = [r[0] for r in conn.execute(sql.format("other"), tuple(row))].index(source_id)
-            found = [r[0] for r in conn.execute(sql.format("main"), tuple(row))][nth:]
-        if not found:
-            raise MergeRefused(
-                f"ledger row {source_id} of the source is reversed or booked again, "
-                "but the row itself is not in the merge"
-            )
-        ids[source_id] = found[0]
-        return found[0]
+    def insert_row(values: dict[str, Any]) -> int:
+        return conn.execute(
+            f"INSERT INTO main.ledger ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            tuple(values[c] for c in cols),
+        ).lastrowid
 
+    # Ordinary rows: pair source rows with local rows of the same key in
+    # order; insert the rest. Two identical rows keep their multiplicity.
+    main_by_key: dict[tuple[Any, ...], list[int]] = {}
+    for row in conn.execute(
+        f"SELECT id, {', '.join(key)} FROM main.ledger "
+        "WHERE reverses_id IS NULL AND rebooks_id IS NULL ORDER BY id"
+    ).fetchall():
+        main_by_key.setdefault(tuple(row[k] for k in key), []).append(row["id"])
     inserted = 0
-    # A link always points at an older row, so id order resolves chains.
     for row in conn.execute(
         f"SELECT id, {', '.join(cols)} FROM other.ledger "
-        "WHERE reverses_id IS NOT NULL OR rebooks_id IS NOT NULL ORDER BY id"
+        "WHERE reverses_id IS NULL AND rebooks_id IS NULL ORDER BY id"
     ).fetchall():
-        values = dict(zip(cols, tuple(row)[1:], strict=True))
-        for link in links:
-            if values[link] is not None:
-                values[link] = local_id(values[link])
-        mine = conn.execute(
-            "SELECT id FROM main.ledger WHERE reverses_id IS ? AND rebooks_id IS ? AND external_id IS ?",
-            (values["reverses_id"], values["rebooks_id"], values["external_id"]),
-        ).fetchone()
-        if mine is None:
-            try:
-                new_id = conn.execute(
-                    f"INSERT INTO main.ledger ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-                    tuple(values.values()),
-                ).lastrowid
-            except sqlite3.IntegrityError as exc:
-                raise MergeRefused(f"both sides booked the same receipt again: {exc}") from exc
+        values = {c: row[c] for c in cols}
+        matches = main_by_key.get(tuple(values[k] for k in key))
+        if matches:
+            ids[row["id"]] = matches.pop(0)
+        else:
+            ids[row["id"]] = insert_row(values)
             inserted += 1
-        ids[row[0]] = mine[0] if mine else new_id
+
+    def missing(target: int) -> MergeRefused:
+        return MergeRefused(
+            f"ledger row {target} of the source is reversed or booked again, "
+            "but the row itself is not in the merge"
+        )
+
+    # Linked rows: map their targets, dedupe, insert in id order.
+    pending = [
+        (row["id"], {c: row[c] for c in cols})
+        for row in conn.execute(
+            f"SELECT id, {', '.join(cols)} FROM other.ledger "
+            "WHERE reverses_id IS NOT NULL OR rebooks_id IS NOT NULL ORDER BY id"
+        ).fetchall()
+    ]
+    while pending:
+        still: list[tuple[int, dict[str, Any]]] = []
+        for source_id, values in pending:
+            targets = [values[k] for k in links if values[k] is not None]
+            if not all(t in ids for t in targets):
+                still.append((source_id, values))
+                continue
+            values = dict(values)
+            for link in links:
+                if values[link] is not None:
+                    values[link] = ids[values[link]]
+            mine = conn.execute(
+                "SELECT id FROM main.ledger WHERE reverses_id IS ? AND rebooks_id IS ? "
+                "AND external_id IS ?",
+                (values["reverses_id"], values["rebooks_id"], values["external_id"]),
+            ).fetchone()
+            if mine is None:
+                try:
+                    new_id = insert_row(values)
+                except sqlite3.IntegrityError as exc:
+                    raise MergeRefused(
+                        f"both sides booked the same receipt again: {exc}"
+                    ) from exc
+                inserted += 1
+                ids[source_id] = new_id
+            else:
+                ids[source_id] = mine["id"]
+        if len(still) == len(pending):
+            missing_id = next(
+                t for _, values in still for t in
+                (values[k] for k in links if values[k] is not None) if t not in ids
+            )
+            raise missing(missing_id)
+        pending = still
     if inserted:
         report.inserted["ledger"] = report.inserted.get("ledger", 0) + inserted
     # Both sides may have reversed (or refunded) the same row.
@@ -354,20 +394,41 @@ def _merge_ledger_links(conn: sqlite3.Connection, report: MergeReport, cols: lis
     ).fetchone()
     if over is not None:
         raise MergeRefused(f"both sides reversed ledger row {over[0]}: together more than its amount")
-    # Waiting cards that came from the source name its ids too.
-    for card_id, raw in conn.execute(
-        "SELECT o.id, o.payload FROM other.approval_requests o "
-        "WHERE o.action_type IN ('ledger_reversal', 'paid_expense') AND o.status IN ('pending', 'snoozed')"
+    # Cards that name source ledger ids: waiting ones must map, resolved ones
+    # map when their row is in the merge.
+    for card_id, status, raw in conn.execute(
+        "SELECT o.id, o.status, o.payload FROM other.approval_requests o "
+        "WHERE o.action_type IN ('ledger_reversal', 'paid_expense', 'founder_repayment') "
+        "AND o.payload IS NOT NULL"
     ).fetchall():
         payload = json.loads(raw or "{}")
-        for key in ("ledger_id", "rebooks_id"):
-            if payload.get(key) is not None:
-                payload[key] = local_id(payload[key])
+        strict = status in ("pending", "snoozed")
+
+        def remap(value: Any) -> Any:
+            if value in ids:
+                return ids[value]
+            if strict:
+                raise missing(value)
+            return value
+
+        changed = False
+        for key_name in ("ledger_id", "rebooks_id", "reversal_ledger_id"):
+            if payload.get(key_name) is not None:
+                payload[key_name] = remap(payload[key_name])
+                changed = True
+        if payload.get("reversal_ledger_ids"):
+            payload["reversal_ledger_ids"] = [remap(v) for v in payload["reversal_ledger_ids"]]
+            changed = True
         for named in payload.get("rows") or []:
-            named["id"] = local_id(named["id"])
-        # Only a card both sides hold unchanged, or that was just copied.
-        conn.execute("UPDATE main.approval_requests SET payload = ? WHERE id = ? AND payload IS ?",
-                     (json.dumps(payload), card_id, raw))
+            if named.get("id") is not None:
+                named["id"] = remap(named["id"])
+                changed = True
+        if changed:
+            # Only a card both sides hold unchanged, or that was just copied.
+            conn.execute(
+                "UPDATE main.approval_requests SET payload = ? WHERE id = ? AND payload IS ?",
+                (json.dumps(payload), card_id, raw),
+            )
 
 
 def _recompute_ledger(conn: sqlite3.Connection) -> int:

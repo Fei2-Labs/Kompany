@@ -44,8 +44,9 @@ def _key(receipt: str) -> str:
 
 
 def receipt_keys(receipt: str) -> list[str]:
-    """Every external id one receipt may have on the ledger: the current
-    ``paid:<id>`` and the doubled ``paid:paid:<id>`` of older rows."""
+    """The canonical external ids of one receipt: ``paid:<id>`` and the
+    doubled ``paid:paid:<id>``. ``Ledger.receipt_rows`` matches every old
+    spelling by normalizing stored keys, so these are lookup hints only."""
     receipt = normalize_receipt(receipt)
     return [_key(receipt), _key(_key(receipt))]
 
@@ -107,62 +108,65 @@ def request_paid_expense(
     receipt = normalize_receipt(receipt)
     if not receipt:
         raise ValueError("receipt (receipt or invoice id) is required")
-    budget = engine.project_budget(project_id)
     ledger_stamp(occurred_at)  # refuse a bad date now, not on approval
-    booked, reversed_row = receipt_state(engine, receipt)
-    if booked:
-        where = booked.get("project_id") or "the company"
-        raise ValueError(f"receipt {receipt!r} is already booked on {where}")
-    for card in waiting_cards(engine, ACTION_PAID_EXPENSE):
-        payload = card.payload or {}
-        if normalize_receipt(str(payload.get("receipt") or "")) == receipt:
-            raise ValueError(f"approval {card.id} already asks to book receipt {receipt!r}")
+    # Check and card in one transaction, so two requests (also under two
+    # spellings or projects) cannot both pass and file two cards.
+    with engine.db.write_transaction():
+        budget = engine.project_budget(project_id)
+        booked, reversed_row = receipt_state(engine, receipt)
+        if booked:
+            where = booked.get("project_id") or "the company"
+            raise ValueError(f"receipt {receipt!r} is already booked on {where}")
+        for card in waiting_cards(engine, ACTION_PAID_EXPENSE):
+            payload = card.payload or {}
+            if normalize_receipt(str(payload.get("receipt") or "")) == receipt:
+                raise ValueError(f"approval {card.id} already asks to book receipt {receipt!r}")
 
-    payload = {
-        "project_id": project_id,
-        "amount": float(amount),
-        "description": description,
-        "receipt": receipt,
-        "paid_by_founder": bool(paid_by_founder),
-        "occurred_at": occurred_at,
-    }
-    again = ""
-    if reversed_row:
-        payload["rebooks_id"] = reversed_row["id"]
-        again = f"Books receipt {receipt!r} again after ledger row {reversed_row['id']} was reversed. "
-    # Envelope and balance after approval, so the founder sees any overdraw.
-    remaining = budget["remaining"] - amount
-    balance = engine.ledger.get_balance() - (0.0 if paid_by_founder else amount)
-    who = (
-        "paid privately by the founder, the company will owe it back"
-        if paid_by_founder
-        else "already paid by the company"
-    )
-    request = engine.approvals.create(
-        ApprovalRequest(
-            action_type=ACTION_PAID_EXPENSE,
-            summary=(
-                f"Book €{amount:.2f} on {budget['name']!r}: {description} ({who}). {again}"
-                f"After: envelope €{remaining:.2f}, balance €{balance:.2f}"
-            ),
-            payload=payload,
-            project_id=project_id,
-            requested_by="cli",
+        payload = {
+            "project_id": project_id,
+            "amount": float(amount),
+            "description": description,
+            "receipt": receipt,
+            "paid_by_founder": bool(paid_by_founder),
+            "occurred_at": occurred_at,
+        }
+        again = ""
+        if reversed_row:
+            payload["rebooks_id"] = reversed_row["id"]
+            again = f"Books receipt {receipt!r} again after ledger row {reversed_row['id']} was reversed. "
+        # Envelope and balance after approval, so the founder sees any overdraw.
+        remaining = budget["remaining"] - amount
+        balance = engine.ledger.get_balance() - (0.0 if paid_by_founder else amount)
+        who = (
+            "paid privately by the founder, the company will owe it back"
+            if paid_by_founder
+            else "already paid by the company"
         )
-    )
-    engine.audit.record(
-        "ledger.paid_expense_requested",
-        f"Requested booking of a paid expense of €{amount:.2f}",
-        detail={"approval_id": request.id, **payload},
-        project_id=project_id,
-    )
-    return {
-        "status": "pending_approval",
-        "approval_id": request.id,
-        "envelope_after": remaining,
-        "balance_after": balance,
-        **payload,
-    }
+        request = engine.approvals.create(
+            ApprovalRequest(
+                action_type=ACTION_PAID_EXPENSE,
+                summary=(
+                    f"Book €{amount:.2f} on {budget['name']!r}: {description} ({who}). {again}"
+                    f"After: envelope €{remaining:.2f}, balance €{balance:.2f}"
+                ),
+                payload=payload,
+                project_id=project_id,
+                requested_by="cli",
+            )
+        )
+        engine.audit.record(
+            "ledger.paid_expense_requested",
+            f"Requested booking of a paid expense of €{amount:.2f}",
+            detail={"approval_id": request.id, **payload},
+            project_id=project_id,
+        )
+        return {
+            "status": "pending_approval",
+            "approval_id": request.id,
+            "envelope_after": remaining,
+            "balance_after": balance,
+            **payload,
+        }
 
 
 def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any]:
@@ -172,7 +176,10 @@ def approve_paid_expense(engine: Any, request: ApprovalRequest) -> dict[str, Any
     payload = request.payload or {}
     project_id = str(payload.get("project_id") or "")
     receipt = normalize_receipt(str(payload.get("receipt") or ""))
-    amount = float(payload.get("amount") or 0.0)
+    try:
+        amount = float(payload.get("amount") or 0.0)
+    except (TypeError, ValueError):
+        return {"status": "invalid_payload"}
     if not math.isfinite(amount) or amount <= 0 or not receipt \
             or engine.projects.get(project_id) is None:
         return {"status": "invalid_payload"}

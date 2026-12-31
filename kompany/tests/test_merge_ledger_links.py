@@ -129,3 +129,48 @@ def test_waiting_card_names_the_new_ids(sides):
     new = _by_text(local, "server spend")["id"]
     assert new != lid
     assert (payload["ledger_id"], payload["rows"][0]["id"]) == (new, new)
+
+
+def test_a_row_on_another_project_is_a_different_row(sides):
+    local, other, _ = sides
+    _row(local, -30.0, "twin", "2031-01-03 09:00:00")
+    lid = _row(other, -30.0, "twin", "2031-01-03 09:00:00", project_id="p1")
+    _undo(other, lid, 10.0, "a")
+    report = _merge(sides)
+    assert report.inserted["ledger"] == 2
+    rows = [dict(r) for r in local.execute(
+        "SELECT * FROM ledger WHERE description = 'twin' ORDER BY id")]
+    assert len(rows) == 2
+    target = next(r for r in rows if r["project_id"] == "p1")
+    assert Ledger(local).reversed_total(target["id"]) == pytest.approx(10.0)
+
+
+def test_two_identical_source_rows_find_their_own_rows(sides):
+    local, other, _ = sides
+    _row(local, -30.0, "twin", "2031-01-03 09:00:00")
+    _row(other, -30.0, "twin", "2031-01-03 09:00:00")
+    second = _row(other, -30.0, "twin", "2031-01-03 09:00:00")
+    _undo(other, second, 7.0, "a")
+    _merge(sides)
+    rows = [dict(r) for r in local.execute(
+        "SELECT * FROM ledger WHERE description = 'twin' ORDER BY id")]
+    assert len(rows) == 2
+    assert Ledger(local).reversed_total(rows[0]["id"]) == 0.0
+    assert Ledger(local).reversed_total(rows[1]["id"]) == pytest.approx(7.0)
+
+
+def test_an_approved_card_names_the_new_ids(sides):
+    local, other, _ = sides
+    lid = _row(other, -30.0, "server spend", "2031-01-03 09:00:00")
+    rev = _undo(other, lid, 10.0, "a")
+    other.execute(
+        "INSERT INTO approval_requests(id, status, action_type, summary, payload) "
+        "VALUES ('card', 'approved', 'ledger_reversal', 's', ?)",
+        (json.dumps({"ledger_id": lid, "amount": 10.0, "rows": [{"id": lid}],
+                     "reversal_ledger_ids": [rev]}),))
+    _merge(sides)
+    payload = json.loads(local.execute(
+        "SELECT payload FROM approval_requests WHERE id = 'card'").fetchone()["payload"])
+    assert payload["ledger_id"] == _by_text(local, "server spend")["id"]
+    assert payload["rows"][0]["id"] == payload["ledger_id"]
+    assert payload["reversal_ledger_ids"] == [_by_text(local, "undo")["id"]]

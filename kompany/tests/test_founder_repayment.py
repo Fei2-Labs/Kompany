@@ -308,3 +308,15 @@ def test_reject_books_nothing(engine):
     assert reject_founder_repayment(engine, engine.approvals.get(aid)) == {"status": "declined"}
     assert len(_rows(engine)) == before
     assert len(_audit(engine, "ledger.founder_repayment_rejected")) == 1
+
+
+def test_a_refusal_returns_a_snoozed_card_as_plain_pending(engine):
+    aid = _file(engine, 10.0, "t1")
+    engine.approvals.snooze(aid, 60, by_type="user", by_id="dashboard")
+    engine.ledger.record(amount=-25.0, description="x", category=LedgerCategory.FOUNDER_ADVANCE)
+    out = engine.approve_request(aid, actor=Actor("dashboard"))
+    assert out["effect"]["status"] == "exceeds_debt" and out["status"] == "pending"
+    assert out["snoozed_until"] is None and out["snoozed_by"] is None
+    card = engine.approvals.get(aid)
+    assert card.status.value == "pending"
+    assert card.snoozed_until is None and card.snoozed_by is None

@@ -76,15 +76,20 @@ def recent_activity(engine: Any, role: str, limit: int = 200) -> dict[str, Any]:
 
     # AI spend: the ledger has no agent column; descriptions are "AI: <agent> …"
     # (BaseAgent.call) so a case-insensitive match on the role is the join.
+    # A reversal (#210) lowers its original row, so a line shows what is left.
     spend_rows = db.execute(
-        """SELECT id, timestamp, amount, description, project_id FROM ledger
-           WHERE category = 'ai_cost' AND reverses_id IS NULL AND lower(description) LIKE ? ORDER BY id DESC LIMIT ?""",
+        """SELECT id, timestamp, amount, description, category, external_id, project_id
+           FROM ledger WHERE category = 'ai_cost' AND reverses_id IS NULL
+             AND lower(description) LIKE ? ORDER BY id DESC LIMIT ?""",
         (f"%{role_l}%", limit),
     ).fetchall()
     for r in spend_rows:
+        left = engine.ledger.open_amount(dict(r))
+        if left <= 1e-9:
+            continue
         lines.append({
             "ts": r["timestamp"], "kind": "spend", "source": "ledger",
-            "text": f"${abs(float(r['amount'])):.3f}", "detail": str(r["description"] or ""),
+            "text": f"${left:.3f}", "detail": str(r["description"] or ""),
             "run_id": None, "project_id": r["project_id"], "event_type": "llm.spend",
         })
 

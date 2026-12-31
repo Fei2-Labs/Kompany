@@ -213,13 +213,17 @@ def test_total_ai_cost_of_the_board(engine, monkeypatch):
     assert fn()["total_usd"] == pytest.approx(5.0)
 
 
-def test_agent_activity_shows_no_reversal_as_spend(engine):
+def test_agent_activity_nets_a_reversal_into_the_spend_line(engine):
     from kompany.core.activity_replay import recent_activity
 
     row = _add(engine, -9.0, C.AI_COST, description="AI: cto review")
-    engine.ledger.book_reversal(row, 9.0, "reversal:a", "Reversal of 'AI: cto review'", "founder")
+    engine.ledger.book_reversal(row, 4.0, "reversal:a", "Reversal of 'AI: cto review'", "founder")
     lines = recent_activity(engine, "cto")["lines"]
-    assert len([x for x in lines if x["kind"] == "spend"]) == 1
+    (spend,) = [x for x in lines if x["kind"] == "spend"]
+    assert spend["text"] == "$5.000"
+    engine.ledger.book_reversal(row, 5.0, "reversal:b", "Reversal of 'AI: cto review'", "founder")
+    lines = recent_activity(engine, "cto")["lines"]
+    assert [x for x in lines if x["kind"] == "spend"] == []
 
 
 def test_episode_summary(engine):
@@ -261,3 +265,43 @@ def test_balance_and_doctor(engine):
     _expenses(engine)
     assert engine.ledger.get_balance() == pytest.approx(967.0)
     assert check_ledger(engine)["status"] == "ok"
+
+
+def test_revenue_refunds_are_not_spending(engine):
+    engine.book_revenue("p1", 40.0, "sale", "o1")
+    refund = engine.refund_revenue("p1", "o1", 10.0)["entry"]
+    assert engine.ledger.spent_in_window() == 0.0
+    assert engine.ledger.recent_burn_rate(24) == 0.0
+    # Reversing part of the refund keeps it on the income side: no spend.
+    _undo(engine, refund["id"], 4.0)
+    assert engine.ledger.spent_in_window() == 0.0
+    assert engine.ledger.recent_burn_rate(24) == 0.0
+    # Expenses still count beside them.
+    _add(engine, -33.0)
+    assert engine.ledger.spent_in_window() == pytest.approx(33.0)
+
+
+def test_episode_summary_puts_a_refund_and_its_reversal_on_income(engine):
+    engine.book_revenue("p1", 40.0, "sale", "o1")
+    refund = engine.refund_revenue("p1", "o1", 10.0)["entry"]
+    _undo(engine, refund["id"], 4.0)
+    s = collect_ledger_summary(engine.db, "p1", [])
+    assert (s.total_income, s.total_expense) == (pytest.approx(34.0), pytest.approx(0.0))
+
+
+@pytest.mark.parametrize("refund_id", [None, "r1"])
+def test_refund_after_its_reversal_books_a_new_row(engine, refund_id):
+    engine.book_revenue("p1", 40.0, "sale", "o1")
+    first = engine.refund_revenue("p1", "o1", 10.0, refund_id=refund_id)["entry"]
+    _undo(engine, first["id"], 10.0)
+    again = engine.refund_revenue("p1", "o1", 10.0, refund_id=refund_id)
+    assert again["created"] is True and again["entry"]["id"] != first["id"]
+    assert again["entry"]["rebooks_id"] == first["id"]
+    assert again["entry"]["refund_of"] == "o1"
+    assert again["entry"]["amount"] == pytest.approx(-10.0)
+    assert engine.refund_revenue("p1", "o1", 10.0, refund_id=refund_id)["created"] is False
+    assert engine.ledger.revenue_for_project("p1")["refunded"] == pytest.approx(10.0)
+    # Reversing the new row lets a third one book and point at it.
+    _undo(engine, again["entry"]["id"], 10.0)
+    third = engine.refund_revenue("p1", "o1", 10.0, refund_id=refund_id)["entry"]
+    assert third["id"] != again["entry"]["id"] and third["rebooks_id"] == again["entry"]["id"]

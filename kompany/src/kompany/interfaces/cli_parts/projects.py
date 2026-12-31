@@ -224,7 +224,7 @@ def reverse(
     The row stays as it is; a new row of the opposite sign points at it.
     Several reversals may split one row; together they never exceed it. An
     expense the founder paid is reversed together with the debt for it."""
-    from kompany.core.ledger_reversal import request_ledger_reversal
+    from kompany.core.ledger_reversal import _exact, request_ledger_reversal
 
     engine = _get_engine(config)
     try:
@@ -238,11 +238,11 @@ def reverse(
         _emit_json(result)
         return
     console.print(Panel(
-        f"Approval {result['approval_id']} filed: reverse {result['amount']:.2f} "
+        f"Approval {result['approval_id']} filed: reverse {_exact(result['amount'])} "
         f"of ledger row {' and '.join(str(r['id']) for r in result['rows'])}\n"
-        f"After approval: balance {result['balance_after']:.2f}, "
-        f"owed to the founder {result['owed_after']:.2f}, "
-        f"{result['left_after']:.2f} of the row left to reverse\n"
+        f"After approval: balance {_exact(result['balance_after'])}, "
+        f"owed to the founder {_exact(result['owed_after'])}, "
+        f"{_exact(result['left_after'])} of the row left to reverse\n"
         + "\n".join(result["notes"])
         + f"\nApprove with: kompany approve {result['approval_id']}",
         title="Ledger reversal",

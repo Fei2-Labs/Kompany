@@ -183,17 +183,29 @@ class Ledger:
         return [row]
 
     def receipt_rows(self, external_ids: list[str]) -> list[dict[str, Any]]:
-        """Every booking of one receipt, on any project: the rows under
-        ``external_ids`` and the rows that book them again (``rebooks_id``)."""
-        marks = ", ".join("?" for _ in external_ids)
+        """Every booking of one receipt, on any project: every paid row whose
+        external id normalizes to the receipt (also old spellings like
+        ``paid:PAID:inv-1``, ``paid:paid: inv-2`` or tripled keys) and the
+        rows that book them again (``rebooks_id``)."""
+        from kompany.core.paid_expense import normalize_receipt
+
+        wanted = {normalize_receipt(key) for key in external_ids}
+        candidates = self.db.execute(
+            "SELECT id, external_id FROM ledger "
+            "WHERE reverses_id IS NULL AND external_id IS NOT NULL "
+            "AND lower(external_id) LIKE 'paid:%'"
+        ).fetchall()
+        seeds = [r["id"] for r in candidates if normalize_receipt(r["external_id"]) in wanted]
+        if not seeds:
+            return []
+        marks = ", ".join("?" for _ in seeds)
         rows = self.db.execute(
             f"""WITH RECURSIVE r(id) AS (
-                    SELECT id FROM ledger
-                    WHERE external_id IN ({marks}) AND reverses_id IS NULL
+                    SELECT id FROM ledger WHERE id IN ({marks})
                     UNION
                     SELECT l.id FROM ledger l JOIN r ON l.rebooks_id = r.id)
                 SELECT * FROM ledger WHERE id IN (SELECT id FROM r) ORDER BY id""",
-            tuple(external_ids),
+            tuple(seeds),
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -432,10 +444,11 @@ class Ledger:
     def recent_burn_rate(self, window_hours: int = 24) -> float:
         """Return burn (USD/hour) averaged over the last ``window_hours``.
 
-        Burn is computed from negative ``amount`` rows (expenses) inside
-        the window, divided by the window length. Paying the founder back
-        (a negative ``founder_advance`` row) is not spending; a reversed
-        expense counts only for what is left of it. Returns ``0.0`` when no
+        Burn is computed from negative expense rows inside the window,
+        divided by the window length. Paying the founder back
+        (``founder_advance``), revenue refunds (``income``) and a
+        ``founder_advance`` reversal are not spending; a reversed expense
+        counts only for what is left of it. Returns ``0.0`` when no
         expenses are recorded — callers (e.g. the watchdog's runway
         scanner) treat ``0.0`` as "not enough signal yet".
         """
@@ -445,7 +458,7 @@ class Ledger:
             f"""SELECT COALESCE(SUM(l.amount), 0.0) AS total
                FROM {_WITH_ORIGINAL}
                WHERE COALESCE(o.amount, l.amount) < 0
-                 AND l.category != 'founder_advance'
+                 AND COALESCE(o.category, l.category) NOT IN ('founder_advance', 'income')
                  AND COALESCE(o.timestamp, l.timestamp) >= datetime('now', ?)""",
             (f"-{int(window_hours)} hours",),
         ).fetchone()
@@ -456,15 +469,17 @@ class Ledger:
     def spent_in_window(self, days: int = 7) -> float:
         """Total expenses (positive magnitude, USD) booked in the last
         ``days`` days, less what of them was reversed since — every negative
-        ``amount`` row except paying the founder back (``founder_advance``).
-        ``0.0`` when nothing was spent."""
+        expense row except paying the founder back (``founder_advance``)
+        and revenue refunds (``income``, which belong to revenue). A
+        reversal counts on the side of the row it reverses. ``0.0`` when
+        nothing was spent."""
         if days <= 0:
             raise ValueError("days must be > 0")
         row = self.db.execute(
             f"""SELECT COALESCE(SUM(l.amount), 0.0) AS total
                FROM {_WITH_ORIGINAL}
                WHERE COALESCE(o.amount, l.amount) < 0
-                 AND l.category != 'founder_advance'
+                 AND COALESCE(o.category, l.category) NOT IN ('founder_advance', 'income')
                  AND COALESCE(o.timestamp, l.timestamp) >= datetime('now', ?)""",
             (f"-{int(days)} days",),
         ).fetchone()

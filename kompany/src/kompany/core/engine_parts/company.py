@@ -246,7 +246,9 @@ class CompanyLifecycleMixin:
         remaining un-refunded value of the order and may never exceed it.
         Idempotent per ``(project, refund key)`` where the key is
         ``<order>:refund`` or ``<order>:refund:<refund_id>`` (use
-        ``refund_id`` for partial refunds of one order).
+        ``refund_id`` for partial refunds of one order). Once a refund row
+        is reversed to zero, the next refund under the same key books a new
+        row that points at it with ``rebooks_id``.
         """
         # Limit and booking in one transaction, so no other refund or reversal
         # of this order lands in between.
@@ -258,9 +260,9 @@ class CompanyLifecycleMixin:
                     f"No booked order {external_id!r} on project {project_id!r}"
                 )
             key = f"{external_id}:refund" + (f":{refund_id}" if refund_id else "")
-            existing = self.ledger.find_by_external_id(project_id, key)
-            if existing:
-                return {"created": False, "entry": existing,
+            tail = self._refund_tail(project_id, key)
+            if tail is not None and self.ledger.open_amount(tail) > 1e-9:
+                return {"created": False, "entry": tail,
                         "budget": self.project_budget(project_id)}
             # Less earlier refunds and reversals (#210) of this order.
             remaining = self.ledger.open_amount(original)
@@ -275,13 +277,31 @@ class CompanyLifecycleMixin:
                 raise ValueError("refund amount must be > 0 (order already fully refunded or reversed)")
             return self._book_income(
                 project_id, -abs(value), description or f"Refund of order {external_id}",
-                key, source, currency, original_amount, occurred_at,
+                key if tail is None else f"{key}:rebook:{tail['id']}",
+                source, currency, original_amount, occurred_at,
                 refund_of=external_id,
+                rebooks_id=tail["id"] if tail else None,
             )
+
+    def _refund_tail(self, project_id: str, key: str) -> dict | None:
+        """The last refund row booked under ``key``: the original row or its
+        latest rebooking after an earlier one was reversed."""
+        row = self.ledger.find_by_external_id(project_id, key)
+        if row is None:
+            return None
+        while True:
+            nxt = self.db.execute(
+                "SELECT * FROM ledger WHERE project_id = ? AND rebooks_id = ? "
+                "ORDER BY id LIMIT 1",
+                (project_id, row["id"]),
+            ).fetchone()
+            if nxt is None:
+                return row
+            row = dict(nxt)
 
     def _book_income(
         self, project_id, amount, description, external_id, source,
-        currency, original_amount, occurred_at, refund_of,
+        currency, original_amount, occurred_at, refund_of, rebooks_id=None,
     ) -> dict:
         if self.projects.get(project_id) is None:
             raise ValueError(f"Unknown project {project_id!r}")
@@ -306,6 +326,7 @@ class CompanyLifecycleMixin:
             original_amount=original_amount,
             refund_of=refund_of,
             timestamp=stamp,
+            rebooks_id=rebooks_id,
         )
         if created:
             self.audit.record(

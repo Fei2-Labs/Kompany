@@ -141,6 +141,7 @@ def _back_to_inbox(engine: Any, request: ApprovalRequest, why: str) -> str:
     engine.db.execute(
         "UPDATE approval_requests SET status = 'pending', resolved_by = NULL, "
         "resolved_at = NULL, resolution_reason = NULL, "
+        "snoozed_until = NULL, snoozed_by = NULL, "
         "payload = json_remove(payload, '$.approval_identity') "
         "WHERE id = ? AND status = 'approved'",
         (request.id,),
@@ -156,6 +157,8 @@ def _back_to_inbox(engine: Any, request: ApprovalRequest, why: str) -> str:
     request.status = ApprovalStatus.PENDING
     request.resolved_by = None
     request.resolved_at = None
+    request.snoozed_until = None
+    request.snoozed_by = None
     request.payload = {k: v for k, v in (request.payload or {}).items() if k != "approval_identity"}
     return message
 
