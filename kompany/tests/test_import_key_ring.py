@@ -94,9 +94,14 @@ def _next_start(folder: Path):
     from kompany.core.data_folder import data_folder
     from kompany.core.restore_cli import check_mark_at_start
 
+    from kompany.core.restore_cli import RestoreUnverified
+
     try:
-        check_mark_at_start(folder)
-        return ist.settle(folder)
+        try:
+            text = check_mark_at_start(folder)
+        except RestoreUnverified as exc:
+            raise ist.ImportStopped(str(exc)) from exc
+        return text if text is not None else ist.settle(folder)
     finally:
         data_folder(folder).release()   # the next subprocess is a separate program that takes the folder alone
 
