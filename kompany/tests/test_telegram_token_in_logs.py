@@ -93,7 +93,7 @@ def test_the_transport_error_itself_carries_no_token(kind, monkeypatch):
         build_urllib_transport(token)("getMe", {})
     secret = token.split(":", 1)[1]
     assert secret not in str(err.value) and secret not in repr(err.value)
-    assert err.value.__cause__ is None and err.value.__suppress_context__
+    assert err.value.__cause__ is None and err.value.__context__ is None
 
 
 @pytest.mark.parametrize("kind", list(TOKENS))
@@ -121,3 +121,17 @@ def test_doctor_shows_no_token(engine, kind, monkeypatch, caplog):
     report = run_doctor(engine, persist=False)
     status = engine.channels_status()
     _no_token_anywhere(caplog, token, json.dumps(report, default=str), json.dumps(status, default=str))
+
+
+def test_connect_says_restart_first_when_a_restart_is_needed(engine, monkeypatch):
+    from kompany.core import restart_needed
+    from kompany.core.approval_identity import CLI, Actor
+
+    _failing_network(monkeypatch)
+    engine.set_credential("telegram_bot_token", NORMAL, actor=Actor(CLI))
+    engine.set_credential("telegram_allowed_chat_ids", "111", actor=Actor(CLI))
+    monkeypatch.setattr(restart_needed, "pending_here", lambda: {"pid": 1})
+    r = _connect(_local_client(), {"bot_token": "", "allowed_chat_ids": "111"}, LOCAL)
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert restart_needed.RESTART_TEXT in r.json()["detail"], r.text
+    assert "check the bot token" not in r.json()["detail"]

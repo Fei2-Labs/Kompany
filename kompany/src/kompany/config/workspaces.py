@@ -98,12 +98,46 @@ def load_registry() -> dict[str, Any]:
     return data
 
 
+def _registry_tmp_path(path: Path | None = None) -> Path:
+    """Temporary name for a new list; carries the process number, so two processes never share it."""
+    path = path or registry_path()
+    return path.with_name(f"{path.name}.{os.getpid()}.tmp")
+
+
 def _save_registry(data: dict[str, Any]) -> None:
+    """Write the list whole or not at all: 0600, fsync, replace, fsync of the folder."""
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    tmp = _registry_tmp_path(path)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _registry_for_write(doing: str) -> dict[str, Any]:
+    """The list an action that writes it starts from.
+
+    A list that cannot be read or has a wrong shape is refused, and its file
+    keeps every byte; only a list that does not exist starts from the default.
+    """
+    data, problem = _registry_snapshot()
+    if problem:
+        raise WorkspaceError(f"{problem}. Repair or remove the workspace list first. Nothing was {doing}.")
+    return data if data is not None else _seed_registry()
 
 
 def _entry_payload(name: str, entry: dict[str, Any], active: str) -> dict[str, Any]:
@@ -141,7 +175,7 @@ def register(name: str, data_dir: str | Path, label: str = "") -> dict[str, Any]
             f"Invalid workspace name {name!r}: use lowercase letters, "
             "digits, '-' or '_' (max 64 chars)."
         )
-    data = load_registry()
+    data = _registry_for_write("registered")
     if name in data["workspaces"]:
         raise WorkspaceError(f"Workspace {name!r} already exists.")
     entry = {
@@ -217,7 +251,7 @@ def set_active(name: str) -> dict[str, Any]:
     The registered folder and the folder really used (a ``data_dir`` in its
     ``config.yaml``) are marked first (:func:`mark_needs_login`).
     """
-    data = load_registry()
+    data = _registry_for_write("switched")
     if name not in data["workspaces"]:
         known = ", ".join(sorted(data["workspaces"]))
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
@@ -301,19 +335,67 @@ class _Unknown(Exception):
     """The database cannot be read without changing something: counts as unknown."""
 
 
-def _login_in_private_copy(db: Path, wal: Path) -> bool:
+SCAN_COPIES_DIRNAME = ".login-scan"
+_SCAN_PREFIX = "kompany-login-scan-"
+
+
+def _scan_copies_root(own: Path | None) -> Path:
+    """Fixed 0700 folder for the private copies, inside this process's own data folder (never /tmp)."""
+    if own is None:
+        raise _Unknown("there is no data folder of this process for a private copy")
+    root = own / SCAN_COPIES_DIRNAME
+    root.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
+    return root
+
+
+def _remove_old_scan_copies(root: Path) -> None:
+    """Remove copies that earlier scans left behind (a process stopped mid-scan).
+
+    A scan holds an exclusive lock on its folder's ``lock`` file while it
+    runs; a folder whose lock can be taken belongs to no running scan.
+    """
+    import fcntl
+    import shutil
+
+    for leftover in root.glob(_SCAN_PREFIX + "*"):
+        try:
+            fd = os.open(str(leftover / "lock"), os.O_RDONLY)
+        except FileNotFoundError:
+            fd = None  # made, but no lock yet: only a scan of this moment; leave it unless old
+            with contextlib.suppress(OSError):
+                if datetime.now(UTC).timestamp() - leftover.stat().st_mtime > 3600:
+                    shutil.rmtree(leftover, ignore_errors=True)
+            continue
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue  # another process is reading this copy right now
+        try:
+            shutil.rmtree(leftover, ignore_errors=True)
+        finally:
+            os.close(fd)
+
+
+def _login_in_private_copy(db: Path, wal: Path, copies_root: Path) -> bool:
     """Read a database whose WAL file has content from a private copy (0700, removed at once).
 
     Opening the original would write its ``-shm`` file (or make one); the
     copy is taken only when neither file changed while it was copied.
     """
+    import fcntl
     import shutil
     import tempfile
 
     for _attempt in range(2):
         before = (_stat_key(db), _stat_key(wal))
-        scratch = Path(tempfile.mkdtemp(prefix="kompany-login-scan-"))  # 0700
+        scratch = Path(tempfile.mkdtemp(prefix=_SCAN_PREFIX, dir=copies_root))  # 0700
+        fd = os.open(str(scratch / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
             shutil.copyfile(db, scratch / "kompany.db")
             if before[1] is not None:
                 shutil.copyfile(wal, scratch / "kompany.db-wal")
@@ -322,33 +404,41 @@ def _login_in_private_copy(db: Path, wal: Path) -> bool:
             return _login_rows((scratch / "kompany.db").as_uri())
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+            os.close(fd)
     raise _Unknown("its database changed while it was read")
 
 
-def _db_login(db: Path) -> bool:
-    """Whether the database ``db`` notes a login; changes nothing beside it, not even a time.
+def _db_login(db: Path, *, own: bool = False, copies_root: Path | None = None) -> bool:
+    """Whether the database ``db`` notes a login.
+
+    The folder of this process (``own``) is read with a plain read-only
+    connection: its ``-shm`` is this process's own, and a copy would change
+    under its own writes. In another workspace no file content and no
+    modification time is changed:
 
     * WAL mode, no WAL file or an empty one: ``immutable=1`` (no lock, no ``-shm``, no ``-wal``).
-    * A WAL file with content (a program has it open, or one stopped): a private copy,
-      never the main file alone.
+    * A WAL file with content (a program has it open, or one stopped): a private copy
+      in ``copies_root``, never the main file alone.
     * Rollback mode: ``mode=ro`` (a shared lock only; a hot journal is an error, so unknown).
     """
+    if own:
+        return _login_rows(db.absolute().as_uri() + "?mode=ro")
     wal = db.with_name(db.name + "-wal")
     with db.open("rb") as fh:
         header = fh.read(100)
     wal_mode = len(header) >= 20 and header[18] == 2 and header[19] == 2
     wal_key = _stat_key(wal)
     if wal_key is not None and wal_key[0] > 0:
-        return _login_in_private_copy(db, wal)
+        return _login_in_private_copy(db, wal, _scan_copies_root(copies_root))
     uri = db.absolute().as_uri() + ("?immutable=1" if wal_mode else "?mode=ro")
     found = _login_rows(uri)
     after = _stat_key(wal)
     if after is not None and after[0] > 0 and wal_mode:  # a writer began meanwhile: read what it wrote
-        return found or _login_in_private_copy(db, wal)
+        return found or _login_in_private_copy(db, wal, _scan_copies_root(copies_root))
     return found
 
 
-def _folder_login(folder: Path) -> str:
+def _folder_login(folder: Path, *, own: bool = False, copies_root: Path | None = None) -> str:
     """``seen``, ``none`` or ``unknown: <why>`` for one data folder; reads only, never migrates."""
     import sqlite3
 
@@ -368,7 +458,7 @@ def _folder_login(folder: Path) -> str:
     if not db.exists():
         return "none"
     try:
-        return "seen" if _db_login(db) else "none"
+        return "seen" if _db_login(db, own=own, copies_root=copies_root) else "none"
     except _Unknown as exc:
         return f"unknown: {exc}"
     except (sqlite3.Error, OSError) as exc:
@@ -383,6 +473,13 @@ def _registered_folders(data: dict[str, Any]) -> list[tuple[str, Path]]:
         for folder in dict.fromkeys([registered, effective_data_dir(registered)]):
             out.append((name, folder))
     return out
+
+
+def _same_folder_key(folder: Path) -> str:
+    try:
+        return str(folder.resolve())
+    except OSError:
+        return str(folder.absolute())
 
 
 def machine_login_state(current: str | Path | None = None,
@@ -409,8 +506,13 @@ def machine_login_state(current: str | Path | None = None,
     here = Path(str(current)).expanduser() if current is not None else None
     if here is not None and here not in {f for _, f in folders}:
         folders.append((f"the folder in use ({here})", here))
+    own = _same_folder_key(here) if here is not None else None
+    if here is not None and here.is_dir():
+        with contextlib.suppress(OSError):
+            _remove_old_scan_copies(_scan_copies_root(here))
     for name, folder in folders:
-        verdict = _folder_login(folder)
+        is_own = own is not None and _same_folder_key(folder) == own
+        verdict = _folder_login(folder, own=is_own, copies_root=here)
         if verdict == "seen":
             state["seen"].append(name)
         elif verdict.startswith("unknown"):
@@ -491,7 +593,7 @@ def remove(name: str) -> dict[str, Any]:
     The active workspace cannot be removed (switch away first); the
     brand's vault/ledger/DB stay on disk for re-registration.
     """
-    data = load_registry()
+    data = _registry_for_write("removed")
     if name not in data["workspaces"]:
         known = ", ".join(sorted(data["workspaces"]))
         raise WorkspaceError(f"Unknown workspace {name!r}. Known: {known}.")
@@ -518,6 +620,50 @@ def _missing_parents(path: Path) -> list[Path]:
     return missing
 
 
+def _check_reusable(target: Path) -> None:
+    """A folder that is already there is used only when a stopped create left it.
+
+    That is: a real folder (no symbolic link), owned by this user, mode 0700,
+    holding nothing or only the mark. Anything else may be somebody's data.
+    """
+    if not os.path.lexists(target):
+        return
+    if target.is_symlink():
+        raise WorkspaceError(f"The workspace folder {target} is a symbolic link. Nothing was created.")
+    if not target.is_dir():
+        raise WorkspaceError(f"{target} is there and is not a folder. Nothing was created.")
+    st = target.stat()
+    if st.st_uid != os.getuid():
+        raise WorkspaceError(f"The workspace folder {target} belongs to another user. Nothing was created.")
+    inside = sorted(p.name for p in target.iterdir())
+    if [n for n in inside if n != NEEDS_LOGIN_FILENAME]:
+        shown = ", ".join(inside[:10]) + (", ..." if len(inside) > 10 else "")
+        raise WorkspaceError(
+            f"The workspace folder {target} is already there and holds: {shown}. It may be data in use; "
+            "choose another name, or move the folder away. Nothing was created."
+        )
+    if st.st_mode & 0o777 != 0o700:
+        raise WorkspaceError(
+            f"The workspace folder {target} is already there with mode {oct(st.st_mode & 0o777)[2:]}, not 700. "
+            f"Run: chmod 700 {target}. Nothing was created."
+        )
+
+
+def marked_folders_not_in_list() -> list[str]:
+    """Folders under the workspaces root that carry the mark but are in no list entry (a stopped create)."""
+    root = Path(os.environ.get("KOMPANY_WORKSPACES_ROOT", DEFAULT_WORKSPACES_ROOT)).expanduser()
+    data, problem = _registry_snapshot()
+    if problem:
+        return []
+    known = {_same_folder_key(f) for _, f in _registered_folders(data or _seed_registry())}
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    return [str(c) for c in children
+            if c.is_dir() and not c.is_symlink() and needs_login(c) and _same_folder_key(c) not in known]
+
+
 def create(name: str, label: str = "") -> dict[str, Any]:
     """Create a fresh workspace dir under ``~/.kompany-workspaces/<name>``
     and register it. Onboarding then runs against it after a switch.
@@ -534,14 +680,15 @@ def create(name: str, label: str = "") -> dict[str, Any]:
     if not _NAME_RE.match(name):
         register(name, str(target), label=label)  # raises the plain name error
     reg = registry_path()
-    reg_tmp = reg.with_suffix(reg.suffix + ".tmp")
+    reg_tmp = _registry_tmp_path(reg)
     made_dirs = _missing_parents(target) + [p for p in _missing_parents(reg.parent) if p not in _missing_parents(target)]
     mark = target / NEEDS_LOGIN_FILENAME
     mark_was_there = os.path.lexists(mark)
     tmp_was_there = os.path.lexists(reg_tmp)
     try:
-        if name in load_registry()["workspaces"]:
+        if name in _registry_for_write("created")["workspaces"]:
             raise WorkspaceError(f"Workspace {name!r} already exists. Nothing was created.")
+        _check_reusable(target)
         # The folder and its mark first; only then the list.
         mark_needs_login(target, doing="created")
         payload = register(name, str(target), label=label)

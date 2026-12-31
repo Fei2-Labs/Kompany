@@ -77,6 +77,7 @@ def build_urllib_transport(bot_token: str) -> Callable[[str, dict], dict]:
         from kompany.core.restart_needed import refuse_outbound
 
         refuse_outbound(f"Telegram {method}")
+        failure: TelegramCallFailed | None = None
         try:
             req = urlrequest.Request(
                 f"https://api.telegram.org/bot{bot_token}/{method}",
@@ -88,7 +89,9 @@ def build_urllib_transport(bot_token: str) -> Callable[[str, dict], dict]:
             with urlrequest.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as exc:  # noqa: BLE001 — its text and chain can hold the address, and the token
-            raise TelegramCallFailed(method, exc) from None
+            failure = TelegramCallFailed(method, exc)  # kind and status only
+        # Raised outside the except: no __context__ keeps the original (and its traceback).
+        raise failure
 
     return transport
 

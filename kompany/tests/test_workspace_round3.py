@@ -280,7 +280,7 @@ def test_a_failure_while_saving_removes_the_temporary_list_too(registry, monkeyp
     def half_saved(data):
         path = workspaces.registry_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.with_suffix(path.suffix + ".tmp").write_text("{}")
+        workspaces._registry_tmp_path(path).write_text("{}")
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(workspaces, "_save_registry", half_saved)
@@ -356,3 +356,199 @@ def test_the_check_at_start_looks_at_the_folder_the_engine_was_started_with(regi
     engine._note_login_on_this_computer()
     assert workspaces.login_seen_path().exists()
     assert recorded and f"the folder in use ({started})" in recorded[0][1]["detail"]["seen_in"]
+
+
+# --- I4R2-2a / I4R2-2b: the own folder is read directly; copies stay in the own folder --
+
+
+def test_the_own_folder_is_read_directly_while_this_process_keeps_writing(registry, monkeypatch):
+    import sqlite3
+    import threading
+
+    a, b = registry / "a", registry / "b"
+    a.mkdir()
+    _empty_config_db(b, wal=True)
+    _write_registry(registry, {"a": a, "b": b}, "b")
+    monkeypatch.setenv("KOMPANY_DATA_DIR", str(b))
+    stop = threading.Event()
+
+    def keep_writing():
+        conn = sqlite3.connect(str(b / "kompany.db"), isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute("CREATE TABLE IF NOT EXISTS busy (x TEXT)")
+        while not stop.is_set():
+            conn.execute("INSERT INTO busy VALUES (?)", ("x" * 2000,))
+        conn.close()
+
+    writer = threading.Thread(target=keep_writing)
+    writer.start()
+    try:
+        import time
+
+        deadline = time.monotonic() + 5
+        while not (b / "kompany.db-wal").exists() or (b / "kompany.db-wal").stat().st_size == 0:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        copies = []
+        import shutil
+
+        real_copy = shutil.copyfile
+        monkeypatch.setattr(shutil, "copyfile", lambda s, d, *x, **k: (copies.append(s), real_copy(s, d, *x, **k))[1])
+        for _ in range(20):
+            state = workspaces.machine_login_state(b)
+            assert state["unknown"] == [] and state["seen"] == [], state
+        assert not any(Path(c).parent == b for c in copies), copies
+    finally:
+        stop.set()
+        writer.join(timeout=30)
+
+
+def _a_with_wal_content(registry):
+    a = registry / "a"
+    _empty_config_db(a, wal=True)
+    return a, _hold(a / "kompany.db", "write")
+
+
+def test_private_copies_go_into_a_0700_folder_of_the_own_data_folder(registry, monkeypatch):
+    import shutil
+    import tempfile
+
+    b = registry / "b"
+    b.mkdir()
+    a, holder = _a_with_wal_content(registry)
+    try:
+        _write_registry(registry, {"a": a, "b": b}, "b")
+        targets = []
+        real_copy = shutil.copyfile
+
+        def watching(src, dst, *x, **k):
+            targets.append(Path(dst))
+            return real_copy(src, dst, *x, **k)
+
+        monkeypatch.setattr(shutil, "copyfile", watching)
+        state = workspaces.machine_login_state(b)
+        assert state["seen"] == ["a"], state
+        root = b / workspaces.SCAN_COPIES_DIRNAME
+        assert targets and all(t.parent.parent == root for t in targets), targets
+        assert not any(Path(tempfile.gettempdir()) in t.parents and root not in t.parents for t in targets)
+        assert oct(root.stat().st_mode & 0o777) == "0o700"
+        assert list(root.iterdir()) == []  # removed at once
+    finally:
+        holder.communicate("done\n", timeout=60)
+
+
+def test_leftovers_of_a_stopped_scan_are_removed_but_not_a_running_one(registry, monkeypatch):
+    import subprocess
+    import sys
+
+    b = registry / "b"
+    b.mkdir()
+    root = b / workspaces.SCAN_COPIES_DIRNAME
+    root.mkdir(mode=0o700)
+    stale = root / "kompany-login-scan-stale"
+    stale.mkdir()
+    (stale / "lock").write_text("")
+    (stale / "kompany.db").write_bytes(b"old copy")
+    running = root / "kompany-login-scan-running"
+    running.mkdir()
+    (running / "lock").write_text("")
+    (running / "kompany.db").write_bytes(b"copy in use")
+    holder = subprocess.Popen([sys.executable, "-c", (
+        "import fcntl, os, sys\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('locked', flush=True); sys.stdin.readline()\n"), str(running / "lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        a = registry / "a"
+        a.mkdir()
+        _write_registry(registry, {"a": a, "b": b}, "b")
+        workspaces.machine_login_state(b)
+        assert not stale.exists()
+        assert (running / "kompany.db").read_bytes() == b"copy in use"
+    finally:
+        holder.communicate("done\n", timeout=60)
+
+
+# --- I4R2-3a: a list that cannot be read is never overwritten ---------------------------
+
+
+@pytest.mark.parametrize("content", [b"\xff", b"{broken"], ids=["not-utf8", "not-json"])
+@pytest.mark.parametrize("action", ["create", "register", "remove", "switch"])
+def test_an_unreadable_list_refuses_every_write_and_keeps_every_byte(registry, monkeypatch, action, content):
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    path = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    before = _tree(registry)
+    call = {
+        "create": lambda: workspaces.create("new"),
+        "register": lambda: workspaces.register("new", str(registry / "new")),
+        "remove": lambda: workspaces.remove("default"),
+        "switch": lambda: workspaces.set_active("default"),
+    }[action]
+    with pytest.raises(workspaces.WorkspaceError, match=f"the workspace list {path}") as err:
+        call()
+    assert "Nothing was" in str(err.value)
+    assert path.read_bytes() == content
+    assert _tree(registry) == before  # no mark, no folder, no temporary file
+
+
+def test_the_list_is_written_0600_whole_with_a_temporary_name_per_process(registry, monkeypatch):
+    workspaces.register("one", str(registry / "one"))
+    path = workspaces.registry_path()
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert str(os.getpid()) in workspaces._registry_tmp_path(path).name
+    assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []
+    synced = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd))[1])
+    workspaces.register("two", str(registry / "two"))
+    assert len(synced) >= 2  # the file and its folder
+
+
+# --- I4R2-3: reuse of a folder that a stopped create left ------------------------------
+
+
+def _left_by_a_stopped_create(registry, name="left"):
+    target = registry / "workspaces" / name
+    target.mkdir(parents=True, mode=0o700)
+    os.chmod(target, 0o700)
+    (target / workspaces.NEEDS_LOGIN_FILENAME).write_text("mark")
+    return target
+
+
+def test_a_folder_holding_only_the_mark_is_reused_and_keeps_the_mark(registry, monkeypatch):
+    target = _left_by_a_stopped_create(registry)
+    assert workspaces.marked_folders_not_in_list() == [str(target)]
+    assert workspaces.create("left")["created"] is True
+    assert (target / workspaces.NEEDS_LOGIN_FILENAME).read_text() in ("mark", workspaces._NEEDS_LOGIN_TEXT)
+    assert workspaces.marked_folders_not_in_list() == []
+
+
+@pytest.mark.parametrize("extra", ["kompany.db", "config.yaml", ".vault-master.key", "anything"])
+def test_a_folder_with_anything_else_inside_is_refused_and_untouched(registry, monkeypatch, extra):
+    target = _left_by_a_stopped_create(registry)
+    (target / extra).write_text("somebody's data")
+    before = _tree(registry)
+    with pytest.raises(workspaces.WorkspaceError, match="Nothing was created") as err:
+        workspaces.create("left")
+    assert str(target) in str(err.value) and extra in str(err.value)
+    assert _tree(registry) == before
+    assert "left" not in {w["name"] for w in workspaces.workspaces_list()["workspaces"]}
+
+
+def test_a_symbolic_link_or_a_loose_mode_is_refused(registry, monkeypatch):
+    elsewhere = registry / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    (registry / "workspaces").mkdir()
+    (registry / "workspaces" / "linked").symlink_to(elsewhere)
+    with pytest.raises(workspaces.WorkspaceError, match="symbolic link. Nothing was created"):
+        workspaces.create("linked")
+    assert list(elsewhere.iterdir()) == []
+    loose = _left_by_a_stopped_create(registry, "loose")
+    os.chmod(loose, 0o755)
+    with pytest.raises(workspaces.WorkspaceError, match="not 700. Run: chmod 700"):
+        workspaces.create("loose")
+    assert oct(loose.stat().st_mode & 0o777) == "0o755"
