@@ -127,7 +127,8 @@ def _folder_use_reasons(folder: Path, key: str, fp: str) -> tuple[list[str], lis
     if db.exists():
         try:
             db_fp, rows = _read_database(db)
-            if db_fp == fp or (db_fp is None and rows and _opens_all(key, rows)):
+            # B3-1: rows decide; the recorded fingerprint is only a hint when nothing is stored
+            if (_opens_all(key, rows) if rows else db_fp == fp):
                 why.append("its database")
         except sqlite3.Error as exc:
             not_checked.append(f"its database cannot be read ({type(exc).__name__})")
