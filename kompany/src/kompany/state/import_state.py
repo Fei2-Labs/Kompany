@@ -98,11 +98,17 @@ def number_in_database(data_dir: Path) -> str | None:
 
 
 def begin(data_dir: Path, import_id: str, files: list[tuple[str, bytes]], *, target: str,
-          backup: str | None = None) -> None:
-    """Write the list first (fsync), then keep the originals and place the new files, one after the other."""
+          backup: str | None = None, deferred: list[tuple[str, bytes]] = ()) -> None:
+    """Write the list first (fsync), then keep the originals and place the new files, one after the other.
+
+    ``deferred`` files are listed and their originals kept aside now, but their new content is placed
+    later by the caller (the database goes before the key file in the import order).
+    """
     data_dir = Path(data_dir)
+    deferred = list(deferred)
+    all_files = list(files) + deferred
     listed, folders = [], []
-    for name, content in files:
+    for name, content in all_files:
         path = data_dir / name
         old = _sha(path)
         listed.append({"name": name, "existed": old is not None, "old_sha256": old,
@@ -116,12 +122,14 @@ def begin(data_dir: Path, import_id: str, files: list[tuple[str, bytes]], *, tar
                                "started_at": datetime.now(UTC).isoformat(), "stage": stage.name,
                                "files": listed, "folders": folders})
     stage.mkdir(mode=0o700)
-    for i, (item, (name, content)) in enumerate(zip(listed, files)):
+    for i, (item, (name, content)) in enumerate(zip(listed, all_files)):
         path = data_dir / name
         if item["existed"]:
             kr.write_private_atomic(stage / str(i), path.read_bytes())
             if _sha(stage / str(i)) != item["old_sha256"]:
                 raise OSError(f"{name} changed while it was kept aside")
+        if i >= len(files):
+            continue   # deferred: the caller places it after the database
         path.parent.mkdir(parents=True, exist_ok=True)
         kr.write_private_atomic(path, content)
 

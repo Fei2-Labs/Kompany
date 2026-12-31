@@ -458,11 +458,7 @@ def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None
     if has_live and ring is None and _folder_has_vault_data(data_dir):
         raise ImportRefused("this folder has data but no key ring yet; start Kompany once (it sets the ring up), "
                             "stop it and import again. Nothing was changed")
-    keeps_own = ring is not None and _folder_has_vault_data(data_dir)
-    live_key = kr.current(ring)["key"] if keeps_own else key
     import_id = uuid.uuid4().hex
-    if has_db:
-        _prepare_database(work, key, live_key, import_id)
 
     made = _make_target(data_dir)
     lock = data_folder(data_dir)
@@ -472,22 +468,39 @@ def _import_checked(work: Path, members: dict[str, bytes], raw_key: bytes | None
         with lock.exclusive():
             _refuse_other_programs(data_dir, lock, needed=has_live)
             ist.settle(data_dir, starting=False)          # an import that was cut off is undone first
-            ring = _import_ring(data_dir)                 # read again: nobody else can write it now
-            if keeps_own and (ring is None or kr.current(ring)["key"] != live_key):
-                raise ImportRefused("the vault key of this folder changed meanwhile; import again. Nothing was changed")
-            files = list(members.items()) + _key_files(data_dir, ring, key, live_key, raw_key)
+            ring = _import_ring(data_dir)                 # decided from the state after settle, under the lock
+            if key and ring is not None:
+                known = kr.find(ring, key_fingerprint(key))
+                if known is not None and known["status"] in ("retiring", "retired"):
+                    raise BundleKeyMismatch(f"this bundle was made under vault key {kr.key_id(known['fingerprint'])}, "
+                                            f"which is {known['status']} in this folder; an import does not bring it "
+                                            "back. Nothing was changed")
+            keeps_own = ring is not None and _folder_has_vault_data(data_dir)
+            live_key = kr.current(ring)["key"] if keeps_own else key
+            if has_db:
+                _prepare_database(work, key, live_key, import_id)
+            keyring_files, key_file = _key_files(data_dir, ring, key, live_key, raw_key)
+            files = list(keyring_files) + list(members.items())
+            deferred = [key_file] if key_file else []
             backup = f"import-{import_id[:12]}" if has_live else None   # noted before it is made
             try:
-                ist.begin(data_dir, import_id, files, target="data" if has_live else "empty", backup=backup)
+                ist.begin(data_dir, import_id, files, target="data" if has_live else "empty",
+                          backup=backup, deferred=deferred)
                 if has_live:
                     _register_as_backup(work, data_dir, backup, live_key)
                 elif has_db:
                     _place_database(work / "ready.db", db_path)
+                    if key_file:
+                        _place_key_file(data_dir, key_file)
+                elif key_file:
+                    _place_key_file(data_dir, key_file)
             except Exception:
                 ist.settle(data_dir, starting=False)
                 raise
         if has_live:
             _restore_into_live(data_dir, backup)
+            if key_file:                                   # design order: database last, then the key file
+                _place_key_file(data_dir, key_file)
         with lock.exclusive():
             if has_db:
                 ist.settle(data_dir, starting=False)
@@ -560,10 +573,10 @@ def _table(db: Path, name: str) -> bool:
 
 
 def _key_files(data_dir: Path, ring: dict | None, key: str | None, live_key: str | None,
-               raw_key: bytes | None) -> list[tuple[str, bytes]]:
-    """The key ring and the key file as they are afterwards (nothing when the bundle brings no usable key)."""
+               raw_key: bytes | None) -> tuple[list[tuple[str, bytes]], tuple[str, bytes] | None]:
+    """The key ring file first and the key file last (nothing when the bundle brings no usable key)."""
     if key is None:
-        return [(kr.KEY_FILENAME, raw_key)] if raw_key and ring is None else []
+        return [], ((kr.KEY_FILENAME, raw_key) if raw_key and ring is None else None)
     if ring is None:
         ring = kr.new_ring(key, "bundle")
         own = kr.read_key_file(data_dir)                 # a folder of 0.1.40: its key is not lost
@@ -581,8 +594,14 @@ def _key_files(data_dir: Path, ring: dict | None, key: str | None, live_key: str
     found = kr.problems(ring)
     if found:
         raise ImportRefused("the key ring would break its rules: " + "; ".join(found) + ". Nothing was changed")
-    return [(kr.KEYRING_FILENAME, (json.dumps(ring, indent=2) + "\n").encode("utf-8")),
-            (kr.KEY_FILENAME, str(kr.current(ring)["key"]).encode("utf-8"))]
+    return ([(kr.KEYRING_FILENAME, (json.dumps(ring, indent=2) + "\n").encode("utf-8"))],
+            (kr.KEY_FILENAME, str(kr.current(ring)["key"]).encode("utf-8")))
+
+
+def _place_key_file(data_dir: Path, entry: tuple[str, bytes]) -> None:
+    """Write the key file after the database: the last file of an import (design v10 section 9)."""
+    name, content = entry
+    kr.write_private_atomic(data_dir / name, content)
 
 
 def _place_database(ready: Path, db_path: Path) -> None:

@@ -214,6 +214,8 @@ CUT = '''
     elif step == "E5-3": after(restore_cli, "restore_from_command_line")
     elif step == "E6": before(eb, "_place_database")
     elif step == "E7": after(eb, "_place_database")
+    elif step == "E7-keyfile": before(eb, "_place_key_file")
+    elif step == "E4-register": after(eb, "_register_as_backup")
     eb.import_bundle(Path(bundle), "an invented passphrase", Path(target), force=True)
 '''
 
@@ -288,13 +290,28 @@ def test_cut_off_E6_into_an_empty_folder_does_not_start_and_can_be_imported_agai
     assert _credential(new) == "value-of-source" and _leftovers(new) == []
 
 
-def test_cut_off_E7_the_database_is_in_place_and_the_start_finishes(sides, tmp_path):
+@pytest.mark.parametrize("step", ["E7", "E7-keyfile"])
+def test_cut_off_E7_the_database_is_in_place_and_the_start_finishes(sides, tmp_path, step):
     bundle, _src, _dst = sides
     new = tmp_path / "new"
-    assert _run(CUT, bundle, new, "E7", ok=False).returncode == 9
+    assert _run(CUT, bundle, new, step, ok=False).returncode == 9
+    assert (new / "kompany.db").exists() and not (new / ".vault-master.key").exists()
     assert "finished now" in _next_start(new)
-    assert _credential(new) == "value-of-source" and _leftovers(new) == []
-    _run(MAKE, new, "")
+    assert _leftovers(new) == []
+    _run(MAKE, new, "")            # table A writes the missing key file on the next start
+    assert _credential(new) == "value-of-source"
+
+
+def test_rerun_after_cut_before_restore_on_a_new_machine_succeeds(sides, tmp_path):
+    bundle, _src, _dst = sides
+    fresh = tmp_path / "fresh"
+    _run(MAKE, fresh, "")
+    assert _run(CUT, bundle, fresh, "E4-register", ok=False).returncode == 9
+    assert any((fresh / "backups").glob("import-*.db"))
+    out = _run(IMPORT, bundle, fresh, ok=False)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert _credential(fresh) == "value-of-source" and _leftovers(fresh) == []
+    _run(MAKE, fresh, "")
 
 
 def test_no_key_in_the_progress_file(sides):
