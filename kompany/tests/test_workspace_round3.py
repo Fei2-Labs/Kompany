@@ -11,6 +11,7 @@ Invented tokens and keys only.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -18,9 +19,12 @@ import pytest
 from cryptography.fernet import Fernet
 
 from kompany.config import workspaces
+from tests.approval_cards import file_card
 from tests.test_workspace_login_and_bot import (  # noqa: F401 — the fixture is used by name
+    LOCAL,
     _approve_locally,
     _engine_for,
+    _local_client,
     _seen_folder,
     _write_registry,
     registry,
@@ -96,27 +100,35 @@ def test_a_new_key_cannot_be_kept_in_the_redirect_of_another_workspace(registry,
 # --- the list is read once per decision ------------------------------------------------
 
 
-def test_a_list_that_breaks_during_the_decision_gives_the_plain_refusal(registry, monkeypatch):
+@pytest.mark.parametrize("broken", ["{broken", '{"active": ["b"], "workspaces": {"b": {"data_dir": "/x"}}}'],
+                         ids=["not-json", "active-is-a-list"])
+def test_a_list_that_breaks_during_the_decision_gives_the_plain_refusal(registry, monkeypatch, broken):
     a, b = registry / "a", registry / "b"
     a.mkdir()
     b.mkdir()
     _write_registry(registry, {"a": a, "b": b}, "b")
     engine = _engine_for(b, monkeypatch)
     path = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    aid = file_card(engine, "system_alert")
+    good = path.read_text()
     real_read = Path.read_text
-    reads = {"n": 0}
+    served = {"n": 0, "break_from": 0}
 
     def changing(self, *args, **kwargs):
-        if self == path:
-            reads["n"] += 1
-            if reads["n"] > 1:  # every read after the first sees a list that broke meanwhile
-                return "{broken"
-        return real_read(self, *args, **kwargs)
+        if self != path:
+            return real_read(self, *args, **kwargs)
+        served["n"] += 1
+        return broken if served["n"] >= served["break_from"] else good
 
     monkeypatch.setattr(Path, "read_text", changing)
-    r, _ = _approve_locally(engine)
-    assert r.status_code in (200, 403), r.text  # an answer, never a crash
-    assert reads["n"] == 1, reads
+    # The one read of the decision finds the broken list: the plain refusal, nothing approved.
+    refusal = workspaces.local_approval_blocker(b, "STEPS")
+    assert served["n"] == 1 and f"the workspace list {path}" in refusal and "repair" in refusal
+    r = _local_client().post(f"/approvals/{aid}/approve", json={}, headers=LOCAL)
+    assert r.status_code == 403 and f"the workspace list {path}" in r.json()["detail"], r.text
+    # It breaks right after that read: the decision uses what it read, and reads no second time.
+    served.update(n=0, break_from=2)
+    assert workspaces.local_approval_blocker(b, "STEPS") is None and served["n"] == 1
 
 
 def test_the_state_names_the_marked_workspaces(registry, monkeypatch):
@@ -450,10 +462,12 @@ def test_leftovers_of_a_stopped_scan_are_removed_but_not_a_running_one(registry,
     stale.mkdir()
     (stale / "lock").write_text("")
     (stale / "kompany.db").write_bytes(b"old copy")
+    os.utime(stale, (1, 1))
     running = root / "kompany-login-scan-running"
     running.mkdir()
     (running / "lock").write_text("")
     (running / "kompany.db").write_bytes(b"copy in use")
+    os.utime(running, (1, 1))
     holder = subprocess.Popen([sys.executable, "-c", (
         "import fcntl, os, sys\n"
         "fd = os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX)\n"
@@ -552,3 +566,31 @@ def test_a_symbolic_link_or_a_loose_mode_is_refused(registry, monkeypatch):
     with pytest.raises(workspaces.WorkspaceError, match="not 700. Run: chmod 700"):
         workspaces.create("loose")
     assert oct(loose.stat().st_mode & 0o777) == "0o755"
+
+
+# --- I4R2-5: the list keeps a note too; deleting the mark file is not enough ------------
+
+
+def test_deleting_the_mark_file_after_a_switch_does_not_open_local_approval(registry, monkeypatch):
+    monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    w = registry / "w"
+    w.mkdir()
+    workspaces.register("w", str(w))
+    workspaces.set_active("w")
+    (w / workspaces.NEEDS_LOGIN_FILENAME).unlink()
+    assert json.loads(workspaces.registry_path().read_text())["workspaces"]["w"][workspaces.LIST_NOTE_KEY]
+    from tests.test_workspace_login_and_bot import _engine_by_resolution
+
+    engine = _engine_by_resolution(monkeypatch)
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403 and "created or switched to" in r.json()["detail"], r.text
+    assert "w" in workspaces.machine_login_state()["marked"]
+
+
+def test_a_created_workspace_is_noted_in_the_list_and_found_from_a_pinned_engine(registry, monkeypatch):
+    workspaces.create("c")
+    folder = registry / "workspaces" / "c"
+    (folder / workspaces.NEEDS_LOGIN_FILENAME).unlink()
+    engine = _engine_for(folder, monkeypatch)  # pinned by KOMPANY_DATA_DIR; the active one is still default
+    r, _ = _approve_locally(engine)
+    assert r.status_code == 403 and "created or switched to" in r.json()["detail"], r.text
