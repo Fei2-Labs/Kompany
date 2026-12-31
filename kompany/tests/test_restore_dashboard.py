@@ -52,7 +52,9 @@ def test_the_dashboard_restores_and_stays_in_maintenance_until_the_restart(setup
     assert _marker(engine) == "in-backup"
     assert maintenance.active()
     later = client.get("/status")
-    assert later.status_code == 503 and "restart Kompany" in later.json()["detail"]
+    assert later.status_code == 200 and later.json()["restart_required"] is True  # the banner still reads it
+    blocked = client.get("/backups")
+    assert blocked.status_code == 503 and "restart Kompany" in blocked.json()["detail"]
 
 
 def test_a_refusal_before_anything_changed_ends_the_maintenance_state(setup):

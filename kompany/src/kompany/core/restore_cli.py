@@ -364,6 +364,14 @@ def restore_from_command_line(data_dir: Path, backup_id: str, *, after_failed_re
         elif mark is not None:
             raise RestoreRefused("a restore was cut off and is not checked yet; start Kompany once (it checks "
                                  f"again) or run `{rescue_command(mark)}`; nothing was changed")
+        if not after_failed_restore:
+            module = _import_state()
+            progress = module.read_progress(data_dir) if module is not None else None
+            if (isinstance(progress, dict) and progress.get("flow") == "import"
+                    and progress.get("backup") != backup_id):
+                raise RestoreRefused("an import was cut off and is not finished yet; start Kompany once (it finishes "
+                                     "the import or puts the files back), or run the restore with "
+                                     "`--after-failed-restore` as the rescue; nothing was changed")
         _refuse_missing_or_empty(db_path)
         _space_needed(data_dir, db_path, Path(meta["path"]))
         raw = _raw_copy(data_dir, db_path, manager.backups_dir)
@@ -710,31 +718,65 @@ def _after_the_copy(data_dir: Path, db_path: Path, live, key, attempt: dict, res
 
 # -- at every start: the mark ------------------------------------------------------------------
 
-def check_mark_at_start(data_dir: Path) -> str | None:
-    """At every start, before anything opens the database: settle a restore that is not checked yet.
+def _import_state():
+    """The import progress module (step 5 of item 1); absent before that merge."""
+    try:
+        from kompany.state import import_state
+    except ImportError:
+        return None
+    return import_state
 
-    Returns a text for the log (``None`` when there was no mark); raises
-    :class:`RestoreUnverified` when Kompany must not start. The rule for each
-    state is in the table of ``settle_rule`` (notes: "crash window").
+
+def _import_pending(data_dir: Path) -> bool:
+    module = _import_state()
+    if module is None:
+        return False
+    progress = module.read_progress(data_dir)
+    return isinstance(progress, dict) and progress.get("flow") == "import"
+
+
+def check_mark_at_start(data_dir: Path) -> str | None:
+    """At every start, before anything opens the database: settle a restore that is not checked yet,
+    then a cut-off import.
+
+    Returns a text for the log (``None`` when there is no mark and no import);
+    raises :class:`RestoreUnverified` when Kompany must not start. The rule for
+    each restore state is in the table of ``settle_rule`` (notes: "crash window").
     """
     from kompany.core.data_folder import data_folder
     from kompany.state.exclusive_check import FolderInUse
 
     data_dir = Path(data_dir).expanduser()
-    if not (data_dir / MARK_FILENAME).exists():
+    if not (data_dir / MARK_FILENAME).exists() and not _import_pending(data_dir):
         return None
     folder = data_folder(data_dir)
     if folder.restoring_thread is not None:
         return None  # the mark belongs to a restore running in this process right now
     folder.hold()  # waits while a restore holds the folder alone
-    if not (data_dir / MARK_FILENAME).exists():
+    if not (data_dir / MARK_FILENAME).exists() and not _import_pending(data_dir):
         return None  # it was settled meanwhile (a restore that finished while we waited)
     try:
         with folder.exclusive():
-            return _settle_mark(data_dir, read_mark(data_dir))
+            texts: list[str] = []
+            if (data_dir / MARK_FILENAME).exists():
+                text = _settle_mark(data_dir, read_mark(data_dir))
+                if text:
+                    texts.append(text)
+            module = _import_state()
+            if module is not None:
+                try:
+                    text = module.settle(data_dir)
+                except module.ImportStopped as exc:
+                    raise RestoreUnverified(str(exc)) from exc
+                if text:
+                    texts.append(text)
+            return "; ".join(texts) if texts else None
     except FolderInUse as exc:
-        raise RestoreUnverified(f"a restore was not checked yet and another program holds the data folder ({exc}); "
-                                f"stop it and start again, or run `{rescue_command(read_mark(data_dir))}`") from exc
+        if (data_dir / MARK_FILENAME).exists():
+            raise RestoreUnverified(f"a restore was not checked yet and another program holds the data folder ({exc}); "
+                                    f"stop it and start again, or run `{rescue_command(read_mark(data_dir))}`") from exc
+        raise RestoreUnverified(f"an import was not finished and another program holds the data folder ({exc}); "
+                                "stop it and start again") from exc
 
 
 def changed_tables(then: dict | None, now: dict | None) -> list[dict]:

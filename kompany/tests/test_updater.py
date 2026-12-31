@@ -93,6 +93,22 @@ def _public_dns(monkeypatch):
                         lambda host: ["140.82.112.5"] if host == "api.github.com" else [])
 
 
+@pytest.fixture(autouse=True)
+def _unique_backup_ids(monkeypatch):
+    """Two backups made in one test get different second stamps (the id is to the second)."""
+    import kompany.state.backup as backup_module
+
+    base = [datetime.now(UTC)]
+
+    class AdvancingDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base[0] += timedelta(seconds=1)
+            return base[0]
+
+    monkeypatch.setattr(backup_module, "datetime", AdvancingDatetime)
+
+
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_DATA_DIR", str(tmp_path / "data"))

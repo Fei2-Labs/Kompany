@@ -215,6 +215,7 @@ class DataFolder:
             return
         folder = self.lock_path.parent
         for leftover in list((folder / ".kompany-restore").glob(RESTORE_COPY_PREFIX + "*")) + list(
+                (folder / ".kompany-restore").glob("*.rekey-*")) + list(
                 folder.glob(RESTORE_COPY_PREFIX + "*")):
             try:
                 leftover.unlink()
