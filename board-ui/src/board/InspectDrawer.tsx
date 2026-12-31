@@ -3,7 +3,14 @@
 // cancel) with inline forms — no native dialogs (Tauri WebView). Other columns
 // render read-only detail.
 
+import { useEffect, useState } from 'react';
 import type { BoardCard } from './Card';
+import {
+  getProjectTiming,
+  getTaskTiming,
+  taskTimingText,
+  type TaskTiming,
+} from '../api/timing';
 import { money, percent, target } from './format';
 import { ApprovalActions } from './ApprovalActions';
 
@@ -46,6 +53,35 @@ export function InspectDrawer({
     card.column === 'needs-you' && card.card.kind === 'approval'
       ? card.card.approval
       : undefined;
+  const [taskTiming, setTaskTiming] = useState<Record<string, TaskTiming>>({});
+
+  useEffect(() => {
+    let alive = true;
+    const ctrl = new AbortController();
+    setTaskTiming({});
+    if (card.column === 'inflight') {
+      getProjectTiming(card.card.project.id, ctrl.signal)
+        .then((res) => {
+          if (!alive) return;
+          setTaskTiming(Object.fromEntries(res.tasks.map((t) => [t.task_id, t] as const)));
+        })
+        .catch(() => {});
+    } else if (card.column === 'needs-you' && card.card.kind === 'task') {
+      const taskId = card.card.id.startsWith('task:')
+        ? card.card.id.slice(5)
+        : card.card.id;
+      getTaskTiming(taskId, ctrl.signal)
+        .then((t) => {
+          if (!alive) return;
+          setTaskTiming({ [t.task_id]: t });
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+      ctrl.abort();
+    };
+  }, [card]);
 
   return (
     <aside className="drawer">
@@ -60,7 +96,7 @@ export function InspectDrawer({
           ✕
         </button>
       </header>
-      <div className="drawer__body">{drawerBody(card)}</div>
+      <div className="drawer__body">{drawerBody(card, taskTiming)}</div>
       <footer className="drawer__actions">
         {approval ? (
           <ApprovalActions
@@ -98,7 +134,7 @@ function drawerEyebrow(card: BoardCard): string {
   }
 }
 
-function drawerBody(card: BoardCard) {
+function drawerBody(card: BoardCard, taskTiming: Record<string, TaskTiming>) {
   switch (card.column) {
     case 'backlog':
       return (
@@ -139,6 +175,20 @@ function drawerBody(card: BoardCard) {
               ))}
             </ul>
           )}
+          {detail &&
+            detail.tasks.some((t) => taskTiming[t.id]) && (
+              <div style={{ marginTop: 10 }}>
+                {detail.tasks.map((t) =>
+                  taskTiming[t.id] ? (
+                    <Row
+                      key={t.id}
+                      label={`Timing · ${t.title}`}
+                      value={taskTimingText(taskTiming[t.id]!)}
+                    />
+                  ) : null,
+                )}
+              </div>
+            )}
         </>
       );
     }
@@ -163,6 +213,14 @@ function drawerBody(card: BoardCard) {
               <Row label="Task status" value={c.taskStatus ?? ''} />
               {c.projectName && <Row label="Project" value={c.projectName} />}
               {c.agent && <Row label="Agent" value={c.agent} />}
+              {taskTiming[c.id.startsWith('task:') ? c.id.slice(5) : c.id] && (
+                <Row
+                  label="Timing"
+                  value={taskTimingText(
+                    taskTiming[c.id.startsWith('task:') ? c.id.slice(5) : c.id]!,
+                  )}
+                />
+              )}
             </>
           )}
         </>

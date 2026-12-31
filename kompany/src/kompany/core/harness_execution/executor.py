@@ -176,19 +176,24 @@ def execute_harness_task(
             # (claude/codex/native CLI subprocess) the deployment plan's
             # ready_for_restart check waits on — wrap the real
             # start/resume call, not the surrounding bookkeeping.
-            with get_drain_registry().track("harness_child"):
-                if (
-                    task.harness_session_id
-                    and task.harness_vehicle == runner.vehicle_name
-                ):
-                    run_result = runner.resume(
-                        task.harness_session_id, prompt, workspace, caps,
-                        on_event=monitor,
-                    )
-                else:
-                    run_result = runner.start(
-                        prompt, workspace, caps, on_event=monitor
-                    )
+            from kompany.core.task_timing import timing_agent_run
+
+            with timing_agent_run(
+                engine, task.id, project_id=project.id, run_id=current_run_id()
+            ):
+                with get_drain_registry().track("harness_child"):
+                    if (
+                        task.harness_session_id
+                        and task.harness_vehicle == runner.vehicle_name
+                    ):
+                        run_result = runner.resume(
+                            task.harness_session_id, prompt, workspace, caps,
+                            on_event=monitor,
+                        )
+                    else:
+                        run_result = runner.start(
+                            prompt, workspace, caps, on_event=monitor
+                        )
         except RunAbort as abort:
             # Turn-cap exit, not a failure: synthesize a result from what
             # streamed before the kill. Cost is non-authoritative (the

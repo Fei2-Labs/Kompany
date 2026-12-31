@@ -210,6 +210,9 @@ class DirectiveProcessingMixin:
         the message; it only matters for a GO reply to a waiting session,
         which :meth:`channel_go` refuses without an allowed actor.
         """
+        from kompany.core.task_timing import timing_sync
+
+        timing_sync(self)
         with run_scope() as run_id:
             result = self._process_directive_inner(raw_input, session_id, context, actor)
             # Stamp the run id onto the result so callers can scope per-run
