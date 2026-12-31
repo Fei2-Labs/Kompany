@@ -394,6 +394,33 @@ def test_an_other_data_folder_with_another_key_does_not_block_and_is_named_once(
         assert _status(d) == "retired"
 
 
+def test_another_data_folder_with_mixed_rows_counts_as_may_use(data, backups, tmp_path, monkeypatch):
+    """B3-1: mixed rows (one under K0, one under K1) are not proved safe: retiring K0 refuses."""
+    d = data
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    conn = sqlite3.connect(other / "kompany.db")
+    conn.execute("CREATE TABLE company_config (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.execute("CREATE TABLE credential_vault (name TEXT PRIMARY KEY, ciphertext TEXT)")
+    conn.execute("INSERT INTO company_config VALUES (?, ?, '')", (kr.FINGERPRINT_KEY, key_fingerprint(d.k1)))
+    conn.execute("INSERT INTO credential_vault VALUES (?, ?)",
+                 ("a", Fernet(d.k0.encode()).encrypt(b"one").decode()))
+    conn.execute("INSERT INTO credential_vault VALUES (?, ?)",
+                 ("b", Fernet(d.k1.encode()).encrypt(b"two").decode()))
+    conn.commit()
+    conn.close()
+    reg = Path(os.environ["KOMPANY_WORKSPACES_FILE"])
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text(json.dumps({"workspaces": {"a": {"data_dir": str(d.dir)}, "b": {"data_dir": str(other)}},
+                               "active": "a"}))
+    check = vault_retire.check_backups(d.dir, [], d.k0)
+    assert len(check.other_folders) == 1 and str(other) in check.other_folders[0]
+    with pytest.raises(VaultCommandRefused) as refused:
+        vault_retire.retire_key(d.dir, d.id0, [], Answers(d.id0))
+    assert str(other) in str(refused.value) and _status(d) == "previous"
+
+
 @pytest.mark.parametrize("case", ["rows-under-k1-fp-says-k0", "rows-under-k0-fp-says-other"])
 def test_another_data_folder_rows_decide_not_the_recorded_fingerprint(data, backups, tmp_path, case, monkeypatch):
     """B3-1: a false fingerprint must not refuse, and a wrong one must not hide rows under the retiring key."""
