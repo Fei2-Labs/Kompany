@@ -268,6 +268,17 @@ class ProjectRunner:
         self, task: Task, project: Project, result: ProjectRunResult
     ) -> None:
         """Run the task with the assigned agent. The caller holds the claim."""
+        from kompany.core.task_timing import timing_task_finished, timing_task_started
+
+        timing_task_started(self._engine, task.id, project.id)
+        try:
+            self._execute_claimed_task_inner(task, project, result)
+        finally:
+            timing_task_finished(self._engine, task.id)
+
+    def _execute_claimed_task_inner(
+        self, task: Task, project: Project, result: ProjectRunResult
+    ) -> None:
         if task.delegation_id:
             self._engine.projects.set_task_execution_run(
                 task.id,
@@ -348,7 +359,10 @@ class ProjectRunner:
             if memory_ctx:
                 prompt = f"{memory_ctx}\n\n{prompt}"
 
-            resp = agent.call(prompt=prompt, action_type="agent_task_execute")
+            from kompany.core.task_timing import timing_agent_run
+
+            with timing_agent_run(self._engine, task.id, project_id=project.id):
+                resp = agent.call(prompt=prompt, action_type="agent_task_execute")
 
             # Honest-outcome classification (hybrid mode, step A) + the
             # #13 propose-instead-of-block hook: an outreach task whose
