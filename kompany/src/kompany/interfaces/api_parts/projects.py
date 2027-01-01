@@ -235,7 +235,16 @@ def list_approvals(status: str | None = None) -> list[dict[str, Any]]:
     engine = get_engine()
     if status is None:
         return engine.list_approvals()
-    return [r.model_dump(mode="json") for r in engine.approvals.list_by_status(status=status)]
+    from kompany.core.tool_actions import tool_action_state
+
+    rows = []
+    for request in engine.approvals.list_by_status(status=status):
+        row = request.model_dump(mode="json")
+        if request.action_type == "tool_action":
+            # Approved is not executed: a failed or skipped tool stays approved.
+            row["execution_state"] = tool_action_state(request.payload)
+        rows.append(row)
+    return rows
 
 
 @router.get("/approvals/ready-to-run")

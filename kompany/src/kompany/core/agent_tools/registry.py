@@ -132,10 +132,7 @@ class ToolRegistry:
                 f"approval: {type(exc).__name__}: {exc}. No action taken."
             )
         if isinstance(request, dict) and request.get("status") == "approved":
-            return (
-                f"EXECUTED: {dispatch_name} was auto-approved by explicit "
-                f"founder policy. Result: {request.get('tool_result', {})}"
-            )
+            return _auto_approved_observation(dispatch_name, request)
         approval_id = (request or {}).get("id") if isinstance(request, dict) else None
         if approval_id:
             ctx.extra.setdefault("pending_approval_ids", []).append(approval_id)
@@ -145,3 +142,32 @@ class ToolRegistry:
             "approval and has NOT run. Do not retry it; tell the founder it "
             "is awaiting their approval and stop."
         )
+
+
+def _auto_approved_observation(dispatch_name: str, request: dict) -> str:
+    """Tell the agent what an auto-approved action really did.
+
+    Auto-approval only means no human had to tap approve; the tool itself
+    may still have failed or skipped. ``EXECUTED`` is reserved for an
+    effect that ran.
+    """
+    effect = request.get("effect") or {}
+    status = effect.get("status")
+    result = request.get("tool_result", effect.get("result", {}))
+    if status in {"executed", "already_applied"}:
+        return (
+            f"EXECUTED: {dispatch_name} was auto-approved by explicit "
+            f"founder policy. Result: {result}"
+        )
+    if status is None:
+        return (
+            f"APPROVED: {dispatch_name} was auto-approved by explicit founder "
+            f"policy, but no execution result was reported (approval "
+            f"id={request.get('id')}). Do not claim it ran."
+        )
+    label = "SKIPPED" if effect.get("attempt_status") == "skipped" else "FAILED"
+    return (
+        f"{label}: {dispatch_name} was auto-approved by explicit founder "
+        f"policy, but the action did NOT run (approval id={request.get('id')}). "
+        f"Result: {result}. Report this and its reason to the founder."
+    )

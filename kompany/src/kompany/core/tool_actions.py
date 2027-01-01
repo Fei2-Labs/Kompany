@@ -205,7 +205,9 @@ def execute_approved_tool_action(engine: Any, request: "ApprovalRequest") -> dic
     """Execute an approved ``tool_action`` for real.
 
     Records the real result (sent id / error) to audit and as an
-    approval comment, stamps ``effect_applied`` on success, and books
+    approval comment, stamps ``effect_applied`` on success, writes
+    ``last_attempt: {status, result, at}`` on every attempt (a failed or
+    skipped one never gets ``effect_applied``, so approving again retries), and books
     any real reported spend (``spent_usd`` in the tool output) to the
     ledger as a ``tool_cost`` expense.
     """
@@ -221,8 +223,9 @@ def execute_approved_tool_action(engine: Any, request: "ApprovalRequest") -> dic
             detail={"approval_id": request.id},
             project_id=request.project_id,
         )
+        _record_attempt(engine, request.id, "failed", out)
         _comment(engine, request.id, f"Could not execute {tool_name}: unknown tool.")
-        return {"status": "failed", "result": out}
+        return {"status": "failed", "attempt_status": "failed", "result": out}
     tool: Tool = entry["tool"]
     try:
         parsed = tool.input_schema(**inputs) if tool.input_schema else inputs
@@ -239,16 +242,51 @@ def execute_approved_tool_action(engine: Any, request: "ApprovalRequest") -> dic
         detail={"approval_id": request.id, "tool_name": tool_name, "result": out},
         project_id=request.project_id,
     )
+    attempt_status = "executed" if succeeded else _failed_attempt_status(out)
     if succeeded:
         # Stamp only on success — a failed send (missing credentials,
         # provider error) stays re-approvable so fixing the credentials
         # and approving again retries the action.
         engine.approvals.update_payload(
-            request.id, {"effect_applied": True, "result": out}
+            request.id,
+            {"effect_applied": True, "result": out, "last_attempt": _attempt(attempt_status, out)},
         )
         _book_real_spend(engine, request, tool_name, out)
-    _comment(engine, request.id, f"Executed {tool_name}: {out}")
-    return {"status": "executed" if succeeded else "failed", "result": out}
+        _comment(engine, request.id, f"Executed {tool_name}: {out}")
+    else:
+        # The failure goes on the card as ``last_attempt`` (never
+        # ``effect_applied``), so the card shows it did not run and a
+        # later approve still retries.
+        _record_attempt(engine, request.id, attempt_status, out)
+        _comment(engine, request.id, f"{tool_name} did not run ({attempt_status}): {out}")
+    return {
+        "status": "executed" if succeeded else "failed",
+        "attempt_status": attempt_status,
+        "result": out,
+    }
+
+
+def tool_action_state(payload: dict | None) -> str | None:
+    """What happened when an approved ``tool_action`` card was executed.
+
+    Approved and executed are different states: a card can be approved
+    while its tool failed or skipped, and then it is still re-approvable.
+    """
+    payload = payload or {}
+    if payload.get("effect_applied"):
+        return "executed: the approved action ran"
+    attempt = payload.get("last_attempt") or {}
+    status = attempt.get("status")
+    if not status:
+        return None
+    detail = ""
+    result = attempt.get("result")
+    if isinstance(result, dict) and result.get("detail"):
+        detail = f" ({result['detail']})"
+    return (
+        f"{status}: approved, but the action did not run{detail}. "
+        "Approve it again to retry"
+    )
 
 
 def reject_tool_action(engine: Any, request: "ApprovalRequest") -> dict[str, Any]:
@@ -306,6 +344,25 @@ def _tool_result_succeeded(out: dict[str, Any]) -> bool:
     return out.get("ok") is not False and out.get("sent") is not False
 
 
+def _failed_attempt_status(out: dict[str, Any]) -> str:
+    """``skipped`` when the tool said so; every other non-success is ``failed``."""
+    status = str(out.get("status") or "").strip().lower()
+    return "skipped" if status == "skipped" else "failed"
+
+
+def _attempt(status: str, out: dict[str, Any]) -> dict[str, Any]:
+    from datetime import datetime, timezone
+
+    return {"status": status, "result": out, "at": datetime.now(timezone.utc).isoformat()}
+
+
+def _record_attempt(engine: Any, approval_id: str, status: str, out: dict[str, Any]) -> None:
+    try:
+        engine.approvals.update_payload(approval_id, {"last_attempt": _attempt(status, out)})
+    except Exception:  # noqa: BLE001 — outcome already audited
+        pass
+
+
 def _book_real_spend(
     engine: Any, request: "ApprovalRequest", tool_name: str, out: dict[str, Any]
 ) -> None:
@@ -343,6 +400,7 @@ __all__ = [
     "execute_tool",
     "integrations_list",
     "reject_tool_action",
+    "tool_action_state",
     "tool_registry",
     "tools_list",
 ]
