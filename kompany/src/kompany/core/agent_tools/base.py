@@ -90,6 +90,10 @@ class FunctionTool:
     parameters: dict[str, Any]
     side_effect: SideEffect
     func: Callable[[dict[str, Any], ToolContext], str]
+    # A tool meant to be polled (its result is expected to repeat until
+    # something changes) is left out of the runner's "same call, same
+    # result" stop (issue #208).
+    polled: bool = False
 
     @property
     def dispatch_name(self) -> str:

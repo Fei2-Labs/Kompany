@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from pydantic import BaseModel, Field
 
@@ -31,19 +31,66 @@ from kompany.core.harness.protocol import (
 from kompany.core.harness.runner_utils import (
     build_handoff_brief,
     emit_event,
-    repeated_tool_error,
 )
 from kompany.core.harness.runtime_blockers import RuntimeBlockers
+from kompany.core.harness.turn_diagnostics import (
+    PROGRESS_MARKER,
+    TURNS_LEFT_NOTICE_AT,
+    TurnTracker,
+    last_turn_notice,
+    polled_tool_names,
+    turns_left_notice,
+)
 from kompany.core.harness.safety import assert_workspace_safe
 from kompany.core.harness.workspace import git_files_changed
 
 __all__ = ["NativeRunner", "NativeTurn", "SESSION_DIR_NAME"]
 
-def _cap_error(max_turns: int, history: list[dict[str, Any]]) -> str:
-    """Turn-cap error text, naming the tool error the run kept hitting."""
-    error = f"turn cap {max_turns} reached without done=true"
-    repeated = repeated_tool_error(history)
-    return f"{error}; {repeated}" if repeated else error
+def _turn_notice(max_turns: int, index: int, native_tools: bool) -> str | None:
+    """Runtime note for turn ``index`` (1-based) of a ``max_turns`` run.
+
+    The model hears how many turns are left when three remain, and on the
+    last turn it is asked for a progress summary (issue #208). Runs capped
+    at three turns or fewer get no notes: every turn is needed for work.
+    """
+    if max_turns <= TURNS_LEFT_NOTICE_AT:
+        return None
+    left = max_turns - index + 1
+    if left == 1:
+        return last_turn_notice(native_tools)
+    if left == TURNS_LEFT_NOTICE_AT:
+        return turns_left_notice(left)
+    return None
+
+
+def _append_notice(messages: list[dict[str, Any]], notice: str) -> None:
+    """Add a runtime note to the next model call of the tool_use loop.
+
+    Folded into the trailing user message when there is one (a plain seed
+    string or an Anthropic list of tool_result blocks) so roles keep
+    alternating; otherwise (after OpenAI ``role: tool`` messages) a new
+    user message is added.
+    """
+    last = messages[-1] if messages else None
+    if last is not None and last.get("role") == "user":
+        content = last.get("content")
+        if isinstance(content, str):
+            messages[-1] = {**last, "content": f"{content}\n\n{notice}"}
+            return
+        if isinstance(content, list):
+            messages[-1] = {
+                **last, "content": [*content, {"type": "text", "text": notice}],
+            }
+            return
+    messages.append({"role": "user", "content": notice})
+
+
+def _short_args(args: Any, limit: int = 120) -> str:
+    try:
+        text = json.dumps(args or {}, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = repr(args)
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
 _NATIVE_TOOL_SYSTEM_PROMPT = """\
@@ -109,6 +156,7 @@ class NativeRunner:
         system_prompt: str | None = None,
         tool_ctx: ToolContext | None = None,
         skip_workspace_safety: bool = False,
+        polled_tools: Iterable[str] | None = None,
     ) -> None:
         self._model = model
         self._llm = llm_client
@@ -130,6 +178,9 @@ class NativeRunner:
         self._tool_ctx_override = tool_ctx
         self._skip_workspace_safety = skip_workspace_safety
         self._execution_context: dict[str, Any] = {}
+        # Tools whose result is expected to repeat (polling) are left out
+        # of the "same call, same result" stop (issue #208).
+        self._polled_tools = polled_tool_names(self._registry, polled_tools or ())
 
     def bind_execution_context(self, **context: Any) -> None:
         self._execution_context = dict(context)
@@ -267,6 +318,8 @@ class NativeRunner:
         start_turn = (history[-1].get("turn", 0) + 1) if history else 1
 
         blockers = RuntimeBlockers()
+        tracker = TurnTracker(polled_tools=self._polled_tools)
+        summary_text = ""
 
         def _result(exit_status: str, final_text: str = "",
                     error: str | None = None) -> HarnessResult:
@@ -284,10 +337,15 @@ class NativeRunner:
             )
 
         for turn_no in range(start_turn, start_turn + caps.max_turns):
+            index = turn_no - start_turn + 1
+            is_last = index == caps.max_turns
+            notice = _turn_notice(caps.max_turns, index, native_tools=False)
             user_prompt = (
                 f"Task:\n{prompt}\n\n{self._render_history(history)}".strip()
                 + "\n\nRespond with your next turn."
             )
+            if notice:
+                user_prompt += f"\n\n{notice}"
             try:
                 resp = self._llm.call_structured(
                     model=self._model,
@@ -345,15 +403,23 @@ class NativeRunner:
                     "tool_use",
                     {"tool_name": turn.tool.name, "args": turn.tool.args},
                 )
-                entry["observation"] = self._registry.dispatch(
+                obs = self._registry.dispatch(
                     turn.tool.name, turn.tool.args, self._tool_ctx(workspace)
                 )
-                blocker = blockers.observe(turn.tool.name, entry["observation"])
+                blocker = blockers.observe(turn.tool.name, obs)
+                verdict = tracker.record_call(turn.tool.name, turn.tool.args, obs)
+                if verdict.hint:
+                    obs = f"{obs}\n\n{verdict.hint}"
+                blocker = blocker or verdict.stop
+                entry["observation"] = obs
             else:
                 entry["observation"] = (
                     "No tool called and done=false — call a tool or set "
                     "done=true with final_text."
                 )
+            if is_last and turn.final_text and turn.final_text.strip():
+                summary_text = turn.final_text.strip()
+            tracker.end_turn()
             self._append_transcript(transcript_path, entry)
             history.append(entry)
 
@@ -376,15 +442,33 @@ class NativeRunner:
                     ),
                 )
 
+        return self._capped(on_event, caps, tracker, summary_text, _result)
+
+    @staticmethod
+    def _capped(
+        on_event: EventCallback | None,
+        caps: HarnessCaps,
+        tracker: TurnTracker,
+        summary_text: str,
+        result: Any,
+    ) -> HarnessResult:
+        """End a run at its turn cap, saying why and what was done.
+
+        ``error`` carries the per-turn counts (issue #208); ``final_text``
+        carries the model's progress summary from its last turn. It stays
+        empty when the model gave none, so a capped run with no diff and no
+        output is still classified as a failure downstream.
+        """
+        error = tracker.cap_error(caps.max_turns)
+        if summary_text:
+            emit_event(on_event, "text", {"text": summary_text})
         emit_event(
             on_event,
             "failed",
-            {"reason": "error_max_turns", "max_turns": caps.max_turns},
+            {"reason": "error_max_turns", "max_turns": caps.max_turns,
+             "detail": error},
         )
-        return _result(
-            "error_max_turns",
-            error=_cap_error(caps.max_turns, history),
-        )
+        return result("error_max_turns", final_text=summary_text, error=error)
 
     # ------------------------------------------------------------------
     # native tool_use loop (06-16 P1)
@@ -455,9 +539,23 @@ class NativeRunner:
             thought = str(e.get("thought") or "").strip()
             tool = e.get("tool") or {}
             names = tool.get("names") if isinstance(tool, dict) else None
+            calls = tool.get("calls") if isinstance(tool, dict) else None
             obs = str(e.get("observation") or "").strip()
             piece = f"- turn {e.get('turn', '?')}"
-            if names:
+            if calls:
+                # Name the arguments too, so the model can see which pages
+                # and files it already read and does not read them again.
+                rendered = []
+                for c in calls:
+                    args = c.get("args")
+                    if not isinstance(args, str):
+                        args = _short_args(args)
+                    text = f"{c.get('name')}({args})"
+                    if c.get("failed"):
+                        text += f" failed: {c['failed']}"
+                    rendered.append(text)
+                piece += f": called {', '.join(rendered)}"
+            elif names:
                 piece += f": called {', '.join(names)}"
             elif thought:
                 piece += f": {thought[:160]}"
@@ -517,6 +615,8 @@ class NativeRunner:
         messages: list[dict[str, Any]] = [{"role": "user", "content": seed}]
 
         blockers = RuntimeBlockers()
+        tracker = TurnTracker(polled_tools=self._polled_tools)
+        summary_text = ""
 
         def _result(exit_status: str, final_text: str = "",
                     error: str | None = None) -> HarnessResult:
@@ -534,10 +634,15 @@ class NativeRunner:
             )
 
         for turn_no in range(start_turn, start_turn + caps.max_turns):
+            index = turn_no - start_turn + 1
+            is_last = index == caps.max_turns
             # P5 history compression: fold older turns into a rolling summary
             # once the transcript grows past the threshold, keeping the task
             # seed + latest checkpoint intact so long sessions stay bounded.
             messages = self._maybe_compress_history(messages, history)
+            notice = _turn_notice(caps.max_turns, index, native_tools=True)
+            if notice:
+                _append_notice(messages, notice)
             try:
                 resp = self._llm.call_with_tools(
                     model=self._model,
@@ -577,6 +682,21 @@ class NativeRunner:
                 "observation": None,
             }
 
+            # On the last turn a reply that starts with the progress marker
+            # is a summary of unfinished work, not a final answer.
+            if (
+                not tool_calls
+                and is_last
+                and notice
+                and (resp.text or "").lstrip().startswith(PROGRESS_MARKER)
+            ):
+                summary_text = (resp.text or "").strip()
+                entry["done"] = False
+                tracker.end_turn()
+                self._append_transcript(transcript_path, entry)
+                history.append(entry)
+                break
+
             # No tool calls -> the model is done; its text is the answer.
             if not tool_calls:
                 final_text = resp.text
@@ -600,6 +720,7 @@ class NativeRunner:
             openai_tool_msgs: list[dict[str, Any]] = []
             blocker = None
             executed_tools: list[str] = []
+            executed_calls: list[dict[str, Any]] = []
             for call in tool_calls:
                 emit_event(
                     on_event,
@@ -607,9 +728,17 @@ class NativeRunner:
                     {"tool_name": call.name, "args": call.arguments},
                 )
                 obs = self._registry.dispatch(call.name, call.arguments, ctx)
+                blocker = blockers.observe(call.name, obs)
+                verdict = tracker.record_call(call.name, call.arguments, obs)
+                if verdict.hint:
+                    obs = f"{obs}\n\n{verdict.hint}"
+                blocker = blocker or verdict.stop
                 observations.append(f"{call.name}: {obs}")
                 executed_tools.append(call.name)
-                blocker = blockers.observe(call.name, obs)
+                executed_calls.append(
+                    {"name": call.name, "args": _short_args(call.arguments),
+                     "failed": verdict.failure},
+                )
                 if blocker:
                     break
                 results_blocks.append({
@@ -636,8 +765,10 @@ class NativeRunner:
 
             entry["tool"] = {
                 "names": executed_tools,
+                "calls": executed_calls,
             }
             entry["observation"] = "\n".join(observations)
+            tracker.end_turn()
             self._append_transcript(transcript_path, entry)
             history.append(entry)
 
@@ -660,12 +791,4 @@ class NativeRunner:
                     ),
                 )
 
-        emit_event(
-            on_event,
-            "failed",
-            {"reason": "error_max_turns", "max_turns": caps.max_turns},
-        )
-        return _result(
-            "error_max_turns",
-            error=_cap_error(caps.max_turns, history),
-        )
+        return self._capped(on_event, caps, tracker, summary_text, _result)
