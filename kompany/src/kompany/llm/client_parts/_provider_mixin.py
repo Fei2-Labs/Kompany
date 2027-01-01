@@ -41,8 +41,10 @@ from kompany.llm.cli_providers import (
     DEFAULT_TIMEOUT_SECONDS as CLI_DEFAULT_TIMEOUT,
 )
 from kompany.llm.providers import Provider, PROVIDER_BASE_URLS, detect_provider
+from kompany.core.text import clean_text, clean_value
 from kompany.llm.client_parts._types import (
     LLMResponse,
+    ToolCallRequest,
     ToolSpec,
 )
 
@@ -57,17 +59,41 @@ __all__ = [
 ]
 
 
+def _clean_tool_calls(calls: Any) -> list[ToolCallRequest]:
+    return [
+        ToolCallRequest(
+            call_id=clean_text(call.call_id, where="llm.response.tool_call_id"),
+            name=clean_text(call.name, where="llm.response.tool_name"),
+            arguments=clean_value(call.arguments, where="llm.response.tool_arguments"),
+        )
+        for call in (calls or [])
+    ]
+
+
+def _clean_tool_specs(tools: Any) -> list[ToolSpec]:
+    return [
+        ToolSpec(
+            name=clean_text(spec.name, where="llm.request.tool_name"),
+            description=clean_text(spec.description, where="llm.request.tool_description"),
+            parameters=clean_value(spec.parameters, where="llm.request.tool_parameters"),
+        )
+        for spec in (tools or [])
+    ]
+
+
 def _to_llm_response(resp: ProviderResponse) -> LLMResponse:
     """The core's provider response as Kompany's LLMResponse (cost is booked later)."""
     return LLMResponse(
-        text=resp.text,
+        text=clean_text(resp.text, where="llm.response.text"),
         input_tokens=resp.usage.input_tokens,
         output_tokens=resp.usage.output_tokens,
         cost_usd=0.0,
         model=resp.model,
-        tool_calls=list(resp.tool_calls),
+        tool_calls=_clean_tool_calls(resp.tool_calls),
         stop_reason=resp.stop_reason,
-        raw_assistant_message=resp.raw_assistant_message,
+        raw_assistant_message=clean_value(
+            resp.raw_assistant_message, where="llm.response.assistant_message"
+        ),
     )
 
 
@@ -240,6 +266,10 @@ class ProviderMixin:
         """
         from kompany.core.restart_needed import refuse_outbound
 
+        # Last guard before a model request: one bad character must not fail a task.
+        model = clean_text(model, where="llm.request.model")
+        system = clean_text(system, where="llm.request.system")
+        prompt = clean_text(prompt, where="llm.request.prompt")
         refuse_outbound('a call to a model provider')
         if provider == Provider.CLAUDE_CODE:
             return self._call_claude_code(model, system, prompt, max_tokens)
@@ -345,6 +375,11 @@ class ProviderMixin:
         """Dispatch a native tool_use call. Per-provider, NOT uniform."""
         from kompany.core.restart_needed import refuse_outbound
 
+        # Last guard before a model request: clean prompts, tool results and tools.
+        model = clean_text(model, where="llm.request.model")
+        system = clean_text(system, where="llm.request.system")
+        messages = clean_value(messages, where="llm.request.messages")
+        tools = _clean_tool_specs(tools)
         refuse_outbound('a call to a model provider')
         if provider == Provider.ANTHROPIC:
             return self._call_anthropic_tools(

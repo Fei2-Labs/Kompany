@@ -9,6 +9,7 @@ from typing import Any, Type
 import anthropic  # noqa: F401 — kept for callers that do `from kompany.llm.client import anthropic`
 from pydantic import BaseModel
 
+from kompany.core.text import clean_text, clean_value
 from kompany.llm.client_parts._types import (
     DEFAULT_LLM_SILENT_TIMEOUT_SECONDS,
     LLMResponse,
@@ -126,6 +127,9 @@ class LLMClient(ProviderMixin, WatchdogMixin):
         Optional; when ``None`` the spend event falls back to
         ``"other"``.
         """
+        model = clean_text(model, where="llm.request.model")
+        system = clean_text(system, where="llm.request.system")
+        prompt = clean_text(prompt, where="llm.request.prompt")
         provider = provider_override or self._resolve_provider(model)
         if self.watchdog is None:
             # Legacy unguarded path for callers (or tests) that haven't
@@ -199,6 +203,11 @@ class LLMClient(ProviderMixin, WatchdogMixin):
         if text.startswith("```"):
             text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
         parsed = output_schema.model_validate_json(text)
+        try:
+            cleaned = clean_value(parsed.model_dump(), where="llm.structured_output")
+            parsed = output_schema.model_validate(cleaned)
+        except Exception:  # noqa: BLE001 — cleaning must never fail a valid response
+            pass
         resp.parsed = parsed
         return resp
 
@@ -233,6 +242,18 @@ class LLMClient(ProviderMixin, WatchdogMixin):
         (CLI vehicles) — callers must check :meth:`supports_native_tools`
         and fall back to the JSON protocol.
         """
+        model = clean_text(model, where="llm.request.model")
+        system = clean_text(system, where="llm.request.system")
+        messages = clean_value(messages, where="llm.request.messages")
+        tools = [
+            ToolSpec(
+                name=clean_text(spec.name, where="llm.request.tool_name"),
+                description=clean_text(spec.description, where="llm.request.tool_description"),
+                parameters=clean_value(spec.parameters, where="llm.request.tool_parameters"),
+            )
+            for spec in tools
+        ]
+        tool_choice = clean_text(tool_choice, where="llm.request.tool_choice")
         provider = provider_override or self._resolve_provider(model)
         try:
             resp = self._invoke_provider_with_tools(

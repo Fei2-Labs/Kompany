@@ -7,6 +7,7 @@ from typing import Any
 
 from kompany.core.event_hub import get_event_hub
 from kompany.core.run_context import current_run_id
+from kompany.core.text import clean_text, clean_value
 from kompany.state.database import Database
 
 # SSE payload cap: large detail blobs get truncated to keep the live feed
@@ -30,7 +31,10 @@ class AuditLog:
         project_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
-        detail_text = json.dumps(detail) if isinstance(detail, dict) else detail
+        if isinstance(detail, dict):
+            detail_text = json.dumps(clean_value(detail, where="audit.record"))
+        else:
+            detail_text = clean_text(detail, where="audit.record") if isinstance(detail, str) else detail
         rid = run_id if run_id is not None else current_run_id()
         self.db.execute(
             """INSERT INTO audit_log

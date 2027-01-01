@@ -88,6 +88,10 @@ def _role_matches(assigned_role: str, configured_roles: list[str] | None) -> boo
 
 def _send_webhook(url: str, payload: dict, secret: str) -> bool:
     """POST ``payload`` as JSON. Returns True on 2xx, False otherwise."""
+    from kompany.core.text import clean_text, clean_value
+
+    url = clean_text(url, where="webhooks.url")
+    payload = clean_value(payload, where="webhooks.payload")
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
@@ -134,10 +138,14 @@ def _send_webhook_kirocrew(
         log.warning("webhook kirocrew auth: bearer_token is empty, skipping")
         return False
 
+    from kompany.core.text import clean_text, clean_value
+
+    payload = clean_value(payload, where="webhooks.kirocrew.payload")
+    url = clean_text(url, where="webhooks.kirocrew.url")
     # Wrap the Kompany payload as a Kiro Crew message.
     envelope: dict[str, Any] = {
         "message": json.dumps(payload),
-        "name": name,
+        "name": clean_text(name, where="webhooks.kirocrew.name"),
     }
     if session_key:
         envelope["sessionKey"] = session_key

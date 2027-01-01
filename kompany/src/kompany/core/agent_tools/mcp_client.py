@@ -174,8 +174,12 @@ def _stringify_result(result: Any) -> str:
         else:
             parts.append(json.dumps(_to_plain(item), ensure_ascii=False, default=str))
     if getattr(result, "isError", False):
-        return "ERROR (mcp tool): " + ("\n".join(parts) or "(no detail)")
-    return "\n".join(parts) or "(mcp tool returned no content)"
+        output = "ERROR (mcp tool): " + ("\n".join(parts) or "(no detail)")
+    else:
+        output = "\n".join(parts) or "(mcp tool returned no content)"
+    from kompany.core.text import clean_text
+
+    return clean_text(output, where="mcp_client._stringify_result")
 
 
 def _to_plain(obj: Any) -> Any:
@@ -228,11 +232,21 @@ class McpTool:
         except RestartRequired as exc:
             return f"ERROR: MCP tool {self.name} was not called: {exc}"
         try:
-            return _run_async(_call_tool_async(self._cfg, self._tool_name, args))
+            from kompany.core.text import clean_text, clean_value
+
+            return clean_text(
+                _run_async(_call_tool_async(
+                    self._cfg,
+                    self._tool_name,
+                    clean_value(dict(args or {}), where=f"mcp.{self.name}.args"),
+                )),
+                where=f"mcp.{self.name}.result",
+            )
         except Exception as exc:  # noqa: BLE001 — observation, never a crash
-            return (
+            return clean_text(
                 f"ERROR: MCP tool {self.name} failed: "
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}: {exc}",
+                where=f"mcp.{self.name}.error",
             )
 
     def to_spec(self) -> ToolSpec:

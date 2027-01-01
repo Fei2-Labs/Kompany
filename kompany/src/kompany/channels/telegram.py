@@ -76,13 +76,16 @@ def build_urllib_transport(bot_token: str) -> Callable[[str, dict], dict]:
 
     def transport(method: str, params: dict[str, Any]) -> dict[str, Any]:
         from kompany.core.restart_needed import refuse_outbound
+        from kompany.core.text import clean_value
 
         refuse_outbound(f"Telegram {method}")
         failure: TelegramCallFailed | None = None
         try:
             req = urlrequest.Request(
                 f"https://api.telegram.org/bot{bot_token}/{method}",
-                data=json.dumps(params).encode("utf-8"),
+                data=json.dumps(
+                    clean_value(params, where=f"telegram.{method}")
+                ).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )

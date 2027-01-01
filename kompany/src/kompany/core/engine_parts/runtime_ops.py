@@ -141,6 +141,12 @@ class RuntimeOpsMixin:
         actor = require_actor(actor)
         if isinstance(request, dict):
             request = RemoteCommandRequest.model_validate(request)
+        from kompany.core.text import clean_text, clean_value
+
+        request = request.model_copy(update={
+            "text": clean_text(request.text, where="remote.command"),
+            "payload": clean_value(request.payload, where="remote.command"),
+        })
         auth_error = self._remote_auth_error(request)
         command, args = parse_remote_text(request.text)
         if auth_error:

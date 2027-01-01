@@ -9,7 +9,7 @@ from typing import Any
 
 from kompany.core.run_context import current_run_id
 from kompany.core.watchdog import LLMUnavailable
-from kompany.llm.client_parts._types import LLMResponse, _SilentTimeoutMarker
+from kompany.llm.client_parts._types import LLMResponse, ToolCallRequest, _SilentTimeoutMarker
 from kompany.llm.providers import Provider
 
 log = logging.getLogger(__name__)
@@ -119,12 +119,35 @@ class WatchdogMixin:
         ``05-19-cost-visibility-discipline``). When ``None`` the tracker
         falls back to ``"other"``.
         """
+        from kompany.core.text import clean_text, clean_value
+
         rid = current_run_id()
+        description = clean_text(
+            f"{agent_name}: {prompt[:60]}", where="llm.cost_description"
+        )
+        # Clean model output here too: tests and callers can replace the
+        # provider dispatch, and every response passes through this method.
+        resp.text = clean_text(resp.text, where="llm.response.text")
+        if resp.raw_assistant_message is not None:
+            resp.raw_assistant_message = clean_value(
+                resp.raw_assistant_message, where="llm.response.assistant_message"
+            )
+        if resp.tool_calls:
+            resp.tool_calls = [
+                ToolCallRequest(
+                    call_id=clean_text(call.call_id, where="llm.response.tool_call_id"),
+                    name=clean_text(call.name, where="llm.response.tool_name"),
+                    arguments=clean_value(
+                        call.arguments, where="llm.response.tool_arguments"
+                    ),
+                )
+                for call in resp.tool_calls
+            ]
         cost = self.cost_tracker.record(
             model=model,
             input_tokens=resp.input_tokens,
             output_tokens=resp.output_tokens,
-            description=f"{agent_name}: {prompt[:60]}",
+            description=description,
             directive_id=directive_id,
             run_id=rid,
             action_type=action_type,

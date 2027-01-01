@@ -18,6 +18,7 @@ import httpx
 
 from kompany.core.agent_tools.base import FunctionTool, SideEffect, ToolContext
 from kompany.core.agent_tools.net_guard import BlockedURL, fetch_with_guard
+from kompany.core.text import clean_text, clean_value, truncate_text
 
 __all__ = ["web_tools", "web_fetch_tool", "web_search_tool"]
 
@@ -64,16 +65,22 @@ def _strip_html(body: str) -> str:
 
 
 def _cap(text: str) -> str:
-    if len(text) <= MAX_TEXT_CHARS:
-        return text
-    return text[:MAX_TEXT_CHARS] + f"\n... [truncated, {len(text)} chars total]"
+    cleaned = clean_text(text, where="web_tools._cap")
+    if len(cleaned) <= MAX_TEXT_CHARS:
+        return cleaned
+    return truncate_text(
+        cleaned,
+        MAX_TEXT_CHARS,
+        suffix=f"\n... [truncated, {len(cleaned)} chars total]",
+        where="web_tools._cap",
+    )
 
 
 def _web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
     from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound("web fetch")
-    url = str(args.get("url", "")).strip()
+    url = clean_text(str(args.get("url", "")).strip(), where="web_tools.web_fetch")
     if not url:
         return "ERROR: web_fetch requires a 'url'."
     if not url.startswith(("http://", "https://")):
@@ -91,7 +98,7 @@ def _web_fetch(args: dict[str, Any], ctx: ToolContext) -> str:
     except httpx.HTTPError as exc:
         return f"ERROR: web_fetch failed for {url}: {type(exc).__name__}: {exc}"
     ctype = resp.headers.get("content-type", "")
-    body = resp.text
+    body = clean_text(resp.text, where="web_tools.web_fetch.response")
     text = _strip_html(body) if "html" in ctype.lower() else body
     return _cap(
         f"GET {url} -> {resp.status_code} ({ctype or 'unknown'})\n\n{text}"
@@ -106,7 +113,7 @@ def _search_api_key(ctx: ToolContext) -> str:
 
 
 def _web_search(args: dict[str, Any], ctx: ToolContext) -> str:
-    query = str(args.get("query", "")).strip()
+    query = clean_text(str(args.get("query", "")).strip(), where="web_tools.web_search")
     if not query:
         return "ERROR: web_search requires a 'query'."
     key = _search_api_key(ctx)
@@ -123,11 +130,11 @@ def _web_search(args: dict[str, Any], ctx: ToolContext) -> str:
         resp = httpx.post(
             TAVILY_ENDPOINT,
             timeout=HTTP_TIMEOUT_SECONDS,
-            json={
+            json=clean_value({
                 "api_key": key,
                 "query": query,
                 "max_results": int(args.get("max_results", 5) or 5),
-            },
+            }, where="web_tools.web_search.request"),
         )
         resp.raise_for_status()
         data = resp.json()
@@ -138,9 +145,11 @@ def _web_search(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"web_search: no results for {query!r}."
     lines = [f"web_search results for {query!r}:"]
     for i, r in enumerate(results, 1):
-        title = r.get("title", "(no title)")
-        url = r.get("url", "")
-        snippet = (r.get("content", "") or "")[:300]
+        title = clean_text(str(r.get("title", "(no title)")), where="web_tools.web_search")
+        url = clean_text(str(r.get("url", "")), where="web_tools.web_search")
+        snippet = truncate_text(
+            str(r.get("content", "") or ""), 300, where="web_tools.web_search"
+        )
         lines.append(f"{i}. {title}\n   {url}\n   {snippet}")
     return _cap("\n".join(lines))
 

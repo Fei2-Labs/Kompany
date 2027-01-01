@@ -304,7 +304,11 @@ def proxy_tool_call(
     started real work before the connection died (double-execution
     risk); surface the error instead.
     """
-    body = json.dumps({"name": name, "arguments": arguments}).encode("utf-8")
+    from kompany.core.text import clean_value
+
+    body = json.dumps(clean_value(
+        {"name": name, "arguments": arguments}, where="mcp_proxy.request"
+    )).encode("utf-8")
     target = f"{base_url}/mcp/tool" if base_url else f"http://127.0.0.1:{port}/mcp/tool"
     headers = {"Content-Type": "application/json"}
     # The sidecar's api_guard token-gates /mcp/tool when a dashboard token is

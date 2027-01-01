@@ -463,7 +463,9 @@ def read_timing_file(path: str) -> ParseReport:
     del data
     if text is None:
         raise TimingImportError("the timing file is not UTF-8 text")
-    return parse_timing_table(text)
+    from kompany.core.text import clean_text
+
+    return parse_timing_table(clean_text(text, where="timing_import.read_file"))
 
 
 def _line_list(numbers: list[int]) -> str:

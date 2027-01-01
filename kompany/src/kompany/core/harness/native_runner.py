@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from kompany.core.agent_tools.base import ToolContext
+from kompany.core.text import clean_chunks, clean_text, clean_value
 from kompany.core.agent_tools.registry import ToolRegistry
 from kompany.core.agent_tools.workspace_tools import build_default_registry
 from kompany.core.harness.native_tools import TOOL_DOCS
@@ -198,14 +199,15 @@ class NativeRunner:
             except json.JSONDecodeError:
                 continue
             if isinstance(entry, dict):
-                entries.append(entry)
+                entries.append(clean_value(entry, where="native_runner.transcript_load"))
         return entries[-RESUME_CONTEXT_TURNS:]
 
     @staticmethod
     def _append_transcript(path: Path, entry: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        cleaned = clean_value(entry, where="native_runner.transcript")
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(cleaned, ensure_ascii=False) + "\n")
 
     @staticmethod
     def _render_history(entries: list[dict[str, Any]]) -> str:
@@ -224,7 +226,7 @@ class NativeRunner:
                 lines.append(f"  observation: {obs}")
             if e.get("final_text"):
                 lines.append(f"  final: {e['final_text']}")
-        return "\n".join(lines)
+        return clean_chunks(lines, sep="\n", where="native_runner.history")
 
     def _run(
         self,
@@ -284,9 +286,10 @@ class NativeRunner:
             )
 
         for turn_no in range(start_turn, start_turn + caps.max_turns):
-            user_prompt = (
+            user_prompt = clean_text(
                 f"Task:\n{prompt}\n\n{self._render_history(history)}".strip()
-                + "\n\nRespond with your next turn."
+                + "\n\nRespond with your next turn.",
+                where="native_runner.prompt",
             )
             try:
                 resp = self._llm.call_structured(
@@ -303,6 +306,10 @@ class NativeRunner:
                     "error", error=f"{type(exc).__name__}: {exc}"
                 )
             turn: NativeTurn = resp.parsed
+            if isinstance(turn, NativeTurn):
+                turn = NativeTurn.model_validate(
+                    clean_value(turn.model_dump(), where="native_runner.model_output")
+                )
             total_cost += float(getattr(resp, "cost_usd", 0.0) or 0.0)
             cost_already_recorded = (
                 cost_already_recorded
@@ -328,7 +335,9 @@ class NativeRunner:
             }
 
             if turn.done:
-                final_text = turn.final_text or turn.thought
+                final_text = clean_text(
+                    turn.final_text or turn.thought, where="native_runner.final_text"
+                )
                 self._append_transcript(transcript_path, entry)
                 emit_event(on_event, "text", {"text": final_text})
                 emit_event(
@@ -345,8 +354,11 @@ class NativeRunner:
                     "tool_use",
                     {"tool_name": turn.tool.name, "args": turn.tool.args},
                 )
-                entry["observation"] = self._registry.dispatch(
-                    turn.tool.name, turn.tool.args, self._tool_ctx(workspace)
+                entry["observation"] = clean_text(
+                    str(self._registry.dispatch(
+                        turn.tool.name, turn.tool.args, self._tool_ctx(workspace)
+                    )),
+                    where="native_runner.tool_result",
                 )
                 blocker = blockers.observe(turn.tool.name, entry["observation"])
             else:
@@ -354,6 +366,7 @@ class NativeRunner:
                     "No tool called and done=false — call a tool or set "
                     "done=true with final_text."
                 )
+            entry = clean_value(entry, where="native_runner.entry")
             self._append_transcript(transcript_path, entry)
             history.append(entry)
 
@@ -559,27 +572,30 @@ class NativeRunner:
             )
             tokens_in += int(getattr(resp, "input_tokens", 0) or 0)
             tokens_out += int(getattr(resp, "output_tokens", 0) or 0)
+            model_text = clean_text(
+                str(getattr(resp, "text", "") or ""), where="native_runner.model_output"
+            )
             tool_calls = list(getattr(resp, "tool_calls", []) or [])
 
             emit_event(
                 on_event,
                 "turn",
-                {"turn": turn_no, "thought": resp.text,
+                {"turn": turn_no, "thought": model_text,
                  "cost_usd": total_cost},
             )
 
             entry: dict[str, Any] = {
                 "turn": turn_no,
-                "thought": resp.text,
+                "thought": model_text,
                 "tool": None,
                 "done": not tool_calls,
-                "final_text": resp.text if not tool_calls else None,
+                "final_text": model_text if not tool_calls else None,
                 "observation": None,
             }
 
             # No tool calls -> the model is done; its text is the answer.
             if not tool_calls:
-                final_text = resp.text
+                final_text = model_text
                 self._append_transcript(transcript_path, entry)
                 emit_event(on_event, "text", {"text": final_text})
                 emit_event(
@@ -591,7 +607,10 @@ class NativeRunner:
 
             # Replay the assistant turn verbatim, then append the tool
             # results in the provider's native shape.
-            assistant_msg = getattr(resp, "raw_assistant_message", None)
+            assistant_msg = clean_value(
+                getattr(resp, "raw_assistant_message", None),
+                where="native_runner.assistant_message",
+            )
             if assistant_msg is not None:
                 messages.append(assistant_msg)
 
@@ -601,25 +620,31 @@ class NativeRunner:
             blocker = None
             executed_tools: list[str] = []
             for call in tool_calls:
+                call_name = clean_text(call.name, where="native_runner.tool_name")
+                call_args = clean_value(call.arguments, where="native_runner.tool_args")
+                call_id = clean_text(call.call_id, where="native_runner.call_id")
                 emit_event(
                     on_event,
                     "tool_use",
-                    {"tool_name": call.name, "args": call.arguments},
+                    {"tool_name": call_name, "args": call_args},
                 )
-                obs = self._registry.dispatch(call.name, call.arguments, ctx)
-                observations.append(f"{call.name}: {obs}")
-                executed_tools.append(call.name)
-                blocker = blockers.observe(call.name, obs)
+                obs = clean_text(
+                    str(self._registry.dispatch(call_name, call_args, ctx)),
+                    where="native_runner.tool_result",
+                )
+                observations.append(f"{call_name}: {obs}")
+                executed_tools.append(call_name)
+                blocker = blockers.observe(call_name, obs)
                 if blocker:
                     break
                 results_blocks.append({
                     "type": "tool_result",
-                    "tool_use_id": call.call_id,
+                    "tool_use_id": call_id,
                     "content": obs,
                 })
                 openai_tool_msgs.append({
                     "role": "tool",
-                    "tool_call_id": call.call_id,
+                    "tool_call_id": call_id,
                     "content": obs,
                 })
 
@@ -637,7 +662,10 @@ class NativeRunner:
             entry["tool"] = {
                 "names": executed_tools,
             }
-            entry["observation"] = "\n".join(observations)
+            entry["observation"] = clean_chunks(
+                observations, sep="\n", where="native_runner.observation"
+            )
+            entry = clean_value(entry, where="native_runner.entry")
             self._append_transcript(transcript_path, entry)
             history.append(entry)
 

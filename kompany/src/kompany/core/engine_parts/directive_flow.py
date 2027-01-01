@@ -211,7 +211,9 @@ class DirectiveProcessingMixin:
         which :meth:`channel_go` refuses without an allowed actor.
         """
         from kompany.core.task_timing import timing_sync
+        from kompany.core.text import clean_text
 
+        raw_input = clean_text(raw_input, where="directive.process")
         timing_sync(self)
         with run_scope() as run_id:
             result = self._process_directive_inner(raw_input, session_id, context, actor)

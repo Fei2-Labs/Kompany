@@ -23,6 +23,7 @@ from typing import Any
 
 from kompany.core.agent_tools.base import FunctionTool, SideEffect, ToolContext
 from kompany.core.agent_tools.net_guard import BlockedURL, check_url
+from kompany.core.text import clean_text, truncate_text
 
 __all__ = [
     "browser_tools",
@@ -179,9 +180,15 @@ def close_browser_session(ctx: ToolContext) -> None:
 
 
 def _cap(text: str) -> str:
-    if len(text) <= MAX_TEXT_CHARS:
-        return text
-    return text[:MAX_TEXT_CHARS] + f"\n... [truncated, {len(text)} chars total]"
+    cleaned = clean_text(text, where="browser_tools._cap")
+    if len(cleaned) <= MAX_TEXT_CHARS:
+        return cleaned
+    return truncate_text(
+        cleaned,
+        MAX_TEXT_CHARS,
+        suffix=f"\n... [truncated, {len(cleaned)} chars total]",
+        where="browser_tools._cap",
+    )
 
 
 # --------------------------------------------------------------------- #
@@ -246,7 +253,10 @@ def _find(args: dict[str, Any], ctx: ToolContext) -> str:
         snippets = []
         for i in range(min(count, 5)):
             try:
-                snippets.append(loc.nth(i).inner_text().strip()[:120])
+                snippet = truncate_text(
+                    loc.nth(i).inner_text().strip(), 120, where="browser_tools.find"
+                )
+                snippets.append(snippet)
             except Exception:  # noqa: BLE001
                 snippets.append("(no text)")
         return f"browser_find: {count} match(es) for {target!r}: " + " | ".join(snippets)
