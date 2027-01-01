@@ -86,6 +86,10 @@ class ApprovalsMixin:
         result = request.model_dump(mode="json")
         result["resolved_by_label"] = resolver_label(request.resolved_by, request.payload)
         result["execution_state"] = execution_state(request.payload)
+        if result["execution_state"] is None and request.action_type == "tool_action":
+            from kompany.core.tool_actions import tool_action_state
+
+            result["execution_state"] = tool_action_state(request.payload)
         result["release_state"] = release_state(request.payload)
         result["approval_blocked"] = self.approval_blocked_reason(request)
         result["thread"] = thread
