@@ -77,6 +77,8 @@ def list_projects(include_draft: bool = False) -> list[dict[str, Any]]:
     routing through ``Projects.list_active``.
     """
     engine = get_engine()
+    from kompany.core.status_ops import project_target_fields
+
     if not include_draft:
         active = engine.projects.list_active()
         return [
@@ -87,6 +89,7 @@ def list_projects(include_draft: bool = False) -> list[dict[str, Any]]:
                 "status": p.status.value,
                 "target_amount": p.target_amount,
                 "funded_amount": p.funded_amount,
+                **project_target_fields(engine, p.id),
             }
             for p in active
         ]
@@ -107,6 +110,7 @@ def list_projects(include_draft: bool = False) -> list[dict[str, Any]]:
             "status": r["status"],
             "target_amount": r["target_amount"],
             "funded_amount": r["funded_amount"],
+            **project_target_fields(engine, r["id"]),
         }
         for r in rows
     ]
@@ -120,6 +124,8 @@ def get_project(project_id: str) -> dict[str, Any]:
     if not p:
         raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
     tasks = engine.projects.list_tasks(p.id)
+    from kompany.core.status_ops import project_target_fields
+
     return {
         "id": p.id,
         "name": p.name,
@@ -130,6 +136,7 @@ def get_project(project_id: str) -> dict[str, Any]:
         "revenue": engine.project_budget(p.id),
         "plan": p.plan,
         "assigned_agents": p.assigned_agents,
+        **project_target_fields(engine, p.id),
         "tasks": [
             {
                 "id": t.id,

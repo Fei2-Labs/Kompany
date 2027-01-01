@@ -155,6 +155,8 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         )
 
     if name == "kompany_projects":
+        from kompany.core.status_ops import project_target_fields
+
         active = engine.projects.list_active()
         return [
             {
@@ -162,6 +164,7 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
                 "type": p.type.value, "status": p.status.value,
                 "target_amount": p.target_amount,
                 "funded_amount": p.funded_amount,
+                **project_target_fields(engine, p.id),
             }
             for p in active
         ]
@@ -246,12 +249,15 @@ def _dispatch_tool(engine: KompanyEngine, name: str, arguments: dict) -> Any:
         if not p:
             return {"error": f"Project '{arguments['project_id']}' not found"}
         tasks = engine.projects.list_tasks(p.id)
+        from kompany.core.status_ops import project_target_fields
+
         return {
             "id": p.id, "name": p.name,
             "type": p.type.value, "status": p.status.value,
             "target_amount": p.target_amount,
             "funded_amount": p.funded_amount,
             "plan": p.plan, "assigned_agents": p.assigned_agents,
+            **project_target_fields(engine, p.id),
             "tasks": [
                 {"id": t.id, "title": t.title, "agent": t.assigned_agent, "status": t.status.value}
                 for t in tasks

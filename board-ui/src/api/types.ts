@@ -37,6 +37,40 @@ export type ApprovalStatus =
 
 export type Severity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 
+/** Explicit source rules for a project revenue definition. */
+export interface ProjectRevenueSourceRule {
+  /** Ledger source values to include; `null` means all sources. */
+  include: string[] | null;
+  /** Ledger source values to exclude; `[]` excludes none. */
+  exclude: string[];
+}
+
+/** Revenue definition of a per-project target (`kind` is always explicit). */
+export interface ProjectRevenueScope {
+  kind: 'net_income';
+  sources: ProjectRevenueSourceRule;
+}
+
+/** One per-project revenue target evaluated on its OWN scope and period. */
+export interface ProjectTargetProgress {
+  project_id: string;
+  project_name: string;
+  name: string;
+  owner: string;
+  amount: number;
+  currency: string;
+  current_revenue: number;
+  revenue_gross: number;
+  revenue_refunded: number;
+  progress_pct: number;
+  starts_at: string;
+  deadline: string;
+  period_state: 'upcoming' | 'active' | 'ended';
+  revenue_scope: ProjectRevenueScope;
+}
+
+export type RevenueTargetState = 'configured' | 'no_project_target';
+
 /** `GET /projects` row (and the shared first six fields of `/projects/{id}`).
  *  With `?include_draft=1`, `type`/`status` are raw strings, not enum-coerced. */
 export interface ProjectListItem {
@@ -46,6 +80,10 @@ export interface ProjectListItem {
   status: string;
   target_amount: number | null;
   funded_amount: number;
+  /** Revenue target is separate from the funding envelope (`target_amount`).
+   *  `null` + `no_project_target` when the project has no revenue target. */
+  revenue_target?: ProjectTargetProgress | null;
+  revenue_target_state?: RevenueTargetState;
 }
 
 /** A task row inside `GET /projects/{id}`. */
@@ -265,6 +303,10 @@ export interface CompanyStatus {
   total_expenses: number;
   total_ai_costs: number;
   active_projects: number;
+  /** Per-project revenue targets (additive, core/status_ops.py). Each row
+   *  counts only its own project's in-period, source-scoped revenue. */
+  project_targets?: ProjectTargetProgress[];
+  project_targets_state?: RevenueTargetState;
   virtual_days_elapsed: number;
   virtual_days_budget: number;
   virtual_days_remaining: number;

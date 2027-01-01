@@ -308,6 +308,8 @@ Output includes:
 - Current balance
 - Total income, expenses, and AI costs
 - Number of active projects
+- Per-project revenue targets (`project_targets` array in `--json`; each row counts only its own project's in-period, source-scoped revenue; `no per-project target` when none is configured)
+- When per-project targets exist, the legacy company revenue-target line is labelled `Sales Revenue (company-wide)` so it is not read as a project's progress; the JSON keys `sales_revenue`, `revenue_target` and `revenue_progress_pct` stay unchanged.
 
 ---
 
@@ -319,7 +321,7 @@ Output includes:
 kompany projects
 ```
 
-Shows project ID, name, type (revenue/operational/strategic), status, target amount, and funded amount.
+Shows project ID, name, type (revenue/operational/strategic), per-project revenue target progress (or `no per-project target`), funding-envelope balance, and task counts.
 
 ### View Project Details
 
@@ -331,7 +333,33 @@ Shows full project details including:
 - Revenue paths and plan
 - Assigned agents
 - Task breakdown and status
-- Target vs. funded amounts
+- Per-project revenue target (or `no per-project target`) and the separate funding envelope
+
+### Per-Project Revenue Targets
+
+Each project can have its own revenue target, separate from the company target and from the project's funding envelope. A project target counts only that project's `category = income` ledger rows in its inclusive period `[starts_at, deadline]`, net of refunds (a refund counts on its booking date), excluding founder capital (`approved_by = 'master'`), with explicit source include/exclude rules. Amounts are summed as booked in the company currency — no implicit FX conversion.
+
+```bash
+kompany target-project set proj_demo \
+  --name "Example product sales" --owner "cfo" \
+  --amount 1200 --currency EUR \
+  --starts-at 2027-01-01 --deadline 2027-03-31 \
+  --revenue-model net_income \
+  --include-sources woocommerce,amazon --exclude-sources b2b_invoice
+kompany target-project list
+kompany target-project show proj_demo
+kompany target-project show proj_demo --json
+kompany target-project delete proj_demo
+```
+
+Rules:
+- `--all-sources` includes every ledger source; `--include-sources` limits to those values; `--exclude-sources` removes values from the included set. Pass one of `--all-sources` / `--include-sources` explicitly. Rules are trimmed and lowercased and matched case-insensitively against ledger sources.
+- Keep project scopes separate: a new-product target should include only its explicit source (for example `--include-sources product_sales`), so channel sources (`woocommerce`, `amazon`, `b2b_invoice`) never count into it; a shop target includes `woocommerce,amazon` and excludes `b2b_invoice`.
+- `--currency` is required and must match the company currency.
+- Date-only bounds cover the whole day (start `00:00:00`, deadline `23:59:59` UTC); full ISO datetimes are also accepted.
+- Storage is `company_config` row `project_targets.<project_id>`; an absent row means `no_project_target`, so existing databases need no migration.
+- `kompany target show`, `CompanyTargets`, and existing status keys are unchanged.
+- Writes are audit-logged (`project_target.set` / `project_target.deleted`).
 
 ---
 
@@ -989,9 +1017,13 @@ The API runs at `http://localhost:8000`. Interactive docs at `http://localhost:8
 | `POST` | `/channel/sessions/{session_id}/go` | Founder GO on a spend-gated session |
 | `POST` | `/channel/sessions/{session_id}/abandon` | Abandon a session without executing |
 | `GET` | `/channel/runs/{run_id}/cost` | Authoritative per-run AI cost (reload-restore reconcile) |
-| `GET` | `/status` | Get company status |
-| `GET` | `/projects` | List active projects |
-| `GET` | `/projects/{project_id}` | Get a specific project |
+| `GET` | `/status` | Get company status (includes additive `project_targets` array and `project_targets_state`) |
+| `GET` | `/projects` | List active projects (each includes `revenue_target` and `revenue_target_state`) |
+| `GET` | `/projects/{project_id}` | Get a specific project (separate `revenue` envelope and `revenue_target` views) |
+| `GET` | `/project-targets` | Per-project revenue targets with progress + explicit state |
+| `GET` | `/project-targets/{project_id}` | One project's revenue target and progress (404 with `no_project_target` when none) |
+| `PUT` | `/project-targets/{project_id}` | Create or replace one project's revenue target (explicit `currency`, period, `revenue_scope`) |
+| `DELETE` | `/project-targets/{project_id}` | Delete one project's revenue target (idempotent) |
 | `GET` | `/ledger?limit=10` | Get recent ledger entries |
 | `POST` | `/projects/{project_id}/execute` | Execute a project's tasks |
 | `GET` | `/workflows` | Workflow catalog: inputs, steps, tiers, cost estimate |

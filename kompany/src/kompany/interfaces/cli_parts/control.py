@@ -278,7 +278,24 @@ def status(
             f" / €{payload['revenue_target']:.2f} "
             f"({payload['revenue_progress_pct']:.0f}%)"
         )
-    table.add_row("Sales Revenue", rev_line)
+    project_targets = payload.get("project_targets") or []
+    # With per-project targets configured, the legacy company target mixes
+    # every project's revenue. Label it company-wide so it is never read as
+    # A/B progress; per-project rows below carry their own percentages.
+    legacy_label = (
+        "Sales Revenue (company-wide)"
+        if project_targets
+        else "Sales Revenue"
+    )
+    table.add_row(legacy_label, rev_line)
+    for pt in project_targets:
+        table.add_row(
+            f"Target · {pt['project_name']}",
+            f"{pt['current_revenue']:.2f} / {pt['amount']:.2f} {pt['currency']} "
+            f"({pt['progress_pct']:.1f}%) · {pt['starts_at'][:10]}..{pt['deadline'][:10]}",
+        )
+    if not project_targets:
+        table.add_row("Project Targets", "no per-project target")
     table.add_row("Total Expenses", f"€{payload['total_expenses']:.2f}")
     table.add_row("AI Costs", f"${payload['total_ai_costs']:.4f}")
     table.add_row("Active Projects", str(payload["active_projects"]))

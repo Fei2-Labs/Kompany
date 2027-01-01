@@ -21,6 +21,7 @@ from kompany.core.engine_parts.handlers import DirectiveHandlersMixin
 from kompany.core.engine_parts.agentic_chat import AgenticChatMixin
 from kompany.core.engine_parts.skill_crystallize import SkillCrystallizationMixin
 from kompany.core.engine_parts.workflows import WorkflowsMixin
+from kompany.core.engine_parts.project_targets import ProjectTargetsMixin
 
 __all__ = [
     "UpdateMixin",
@@ -44,5 +45,6 @@ __all__ = [
     "GovernanceMixin",
     "DirectiveHandlersMixin",
     "WorkflowsMixin",
+    "ProjectTargetsMixin",
     "AgenticChatMixin",
 ]

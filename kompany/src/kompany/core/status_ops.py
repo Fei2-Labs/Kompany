@@ -38,6 +38,46 @@ def ticker_block(engine: Any) -> dict[str, Any]:
     }
 
 
+def project_targets_block(engine: Any) -> dict[str, Any]:
+    """Additive per-project target rows + explicit state.
+
+    ``project_targets`` lists each configured project target evaluated on
+    its OWN revenue scope and period (never company revenue). With no
+    configured target the state is ``"no_project_target"``; an engine fake
+    without a database reports the same state with an empty array.
+    """
+    db = getattr(engine, "db", None)
+    targets: list[dict[str, Any]] = []
+    if db is not None:
+        try:
+            from kompany.state.project_targets import list_evaluated_project_targets
+
+            targets = list_evaluated_project_targets(db)
+        except Exception:  # noqa: BLE001 — advisory; never break /status
+            targets = []
+    return {
+        "project_targets": targets,
+        "project_targets_state": "configured" if targets else "no_project_target",
+    }
+
+
+def project_target_fields(engine: Any, project_id: str) -> dict[str, Any]:
+    """Per-project surfaces: ``revenue_target`` view + explicit state.
+
+    Separate from the funding envelope (``target_amount`` / ``funded_amount``).
+    Engine fakes without a database report ``no_project_target``.
+    """
+    db = getattr(engine, "db", None)
+    if db is None:
+        return {"revenue_target": None, "revenue_target_state": "no_project_target"}
+    try:
+        from kompany.state.project_targets import project_target_fields as _fields
+
+        return _fields(db, project_id)
+    except Exception:  # noqa: BLE001 — advisory; never break project reads
+        return {"revenue_target": None, "revenue_target_state": "no_project_target"}
+
+
 def build_status(engine: Any) -> dict[str, Any]:
     """Build the company status dict (``kompany status`` / ``GET /status``)."""
     from kompany.state import virtual_clock
@@ -90,6 +130,10 @@ def build_status(engine: Any) -> dict[str, Any]:
         "revenue_progress_pct": (
             round(revenue / revenue_target * 100, 1) if revenue_target else None
         ),
+        # Per-project revenue targets (additive): each row counts only its
+        # own project's in-period, source-scoped revenue. No combined company
+        # percentage is used for project reporting.
+        **project_targets_block(engine),
         # Virtual time (model D — 1 completed task = 1 virtual day).
         # The dashboard's days/burn surface this, not wall time, so a
         # paused Kompany doesn't lose runway and a productive team
@@ -115,4 +159,9 @@ def build_block(engine: Any | None = None) -> dict[str, Any]:
         return {"version": "unknown", "commit": "unknown", "stale": False, "newer_commits": 0}
 
 
-__all__ = ["build_status", "ticker_block"]
+__all__ = [
+    "build_status",
+    "project_target_fields",
+    "project_targets_block",
+    "ticker_block",
+]
