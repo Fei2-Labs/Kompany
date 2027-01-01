@@ -58,6 +58,12 @@ def execute_harness_task(
     engine: Any, runner: HarnessRunner, task: Task, project: Project, result: Any
 ) -> None:
     """Run one task as a full harness session (replaces ``agent.call``)."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    # The agent programs (claude, codex, opencode, the native loop) reach the
+    # model providers themselves: after a restore none starts or resumes until
+    # the restart. Raised before any bookkeeping, so the task stays pending.
+    refuse_outbound(f"agent program for task {task.id}")
     # execution_caps, not resolve_caps: the stored row is authoritative.
     # A founder-approved harness_budget_increase may have raised the cap
     # past the CEO decomposition ceiling — honor it as-is (no re-clamp).
@@ -170,19 +176,24 @@ def execute_harness_task(
             # (claude/codex/native CLI subprocess) the deployment plan's
             # ready_for_restart check waits on — wrap the real
             # start/resume call, not the surrounding bookkeeping.
-            with get_drain_registry().track("harness_child"):
-                if (
-                    task.harness_session_id
-                    and task.harness_vehicle == runner.vehicle_name
-                ):
-                    run_result = runner.resume(
-                        task.harness_session_id, prompt, workspace, caps,
-                        on_event=monitor,
-                    )
-                else:
-                    run_result = runner.start(
-                        prompt, workspace, caps, on_event=monitor
-                    )
+            from kompany.core.task_timing import timing_agent_run
+
+            with timing_agent_run(
+                engine, task.id, project_id=project.id, run_id=current_run_id()
+            ):
+                with get_drain_registry().track("harness_child"):
+                    if (
+                        task.harness_session_id
+                        and task.harness_vehicle == runner.vehicle_name
+                    ):
+                        run_result = runner.resume(
+                            task.harness_session_id, prompt, workspace, caps,
+                            on_event=monitor,
+                        )
+                    else:
+                        run_result = runner.start(
+                            prompt, workspace, caps, on_event=monitor
+                        )
         except RunAbort as abort:
             # Turn-cap exit, not a failure: synthesize a result from what
             # streamed before the kill. Cost is non-authoritative (the

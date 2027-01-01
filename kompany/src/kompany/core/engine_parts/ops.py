@@ -5,7 +5,8 @@ Extracted verbatim from core/engine.py (ADR-0003 split).
 
 from __future__ import annotations
 
-import threading
+import sqlite3
+from datetime import UTC, datetime
 from typing import Any
 
 from kompany.core.event_hub import get_event_hub
@@ -19,7 +20,6 @@ from kompany.state.audit import AuditLog
 from kompany.state.checkpoints import CheckpointStore
 from kompany.state.conversation import ConversationStore
 from kompany.state.credentials import CredentialVaultStore
-from kompany.state.vault_keys import resolve_vault_key
 from kompany.state.database import Database
 from kompany.state.journal import Journal
 from kompany.state.ledger import Ledger
@@ -36,9 +36,54 @@ from kompany.state.templates import TemplateAlreadyApplied, TemplateNotFound
 from kompany.state.tool_authorization import ToolAuthorizationStore
 
 RESTORE_RESTART_NOTE = (
-    "Restart the engine or the app: settings already loaded (the dashboard token, "
-    "Telegram chat ids, the mobile token) keep their old values until then."
+    "Restart Kompany (the engine or the app) now. Until then this running Kompany approves "
+    "nothing, changes no protected setting and sends nothing. It also keeps every "
+    "setting it had before the restore: the dashboard token, the Telegram bot and chat ids, the "
+    "mobile token and also the provider keys (for example an API key that was empty before the "
+    "restore stays empty). The restored settings count after the restart; a missing key before "
+    "it is not a broken key."
 )
+BUSY_TEXT_PREFIX = "the database is busy (another program or write holds it); nothing was changed. Retry in a moment"
+
+
+class RestoreNotDone(RuntimeError):
+    """The restore did not happen; the data is unchanged, an additional backup exists."""
+
+    def __init__(self, text: str, cause: BaseException, extra_backup_id: str):
+        super().__init__(text)
+        self.cause = cause
+        self.extra_backup_id = extra_backup_id
+
+
+def _not_restored(exc: BaseException, auto_meta: dict) -> BaseException:
+    """The failure of a restore after its automatic backup, said truthfully."""
+    from kompany.core.data_folder import FolderBusy
+
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        return exc
+    extra = (f"Your data is unchanged; an additional backup ({auto_meta['id']}) was made before "
+             "the attempt.")
+    busy = isinstance(exc, TimeoutError) or (
+        isinstance(exc, sqlite3.OperationalError) and ("locked" in str(exc) or "busy" in str(exc))
+    )
+    if busy:
+        return FolderBusy(f"the database stayed busy, so the restore did not happen. {extra} "
+                          "Retry in a moment")
+    return RestoreNotDone(f"the restore did not happen ({type(exc).__name__}: {exc}). {extra}",
+                          exc, auto_meta["id"])
+
+
+class _HeldConnection:
+    """The minimal Database surface AuditLog needs, on the held connection (autocommit)."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def execute(self, sql: str, params: tuple = ()):
+        return self._conn.execute(sql, params)
+
+    def commit(self) -> None:
+        pass
 
 
 class EngineOpsMixin:
@@ -369,8 +414,20 @@ class EngineOpsMixin:
         """List all SQLite snapshots, newest first."""
         return self.backups.list_backups()
 
-    def restore_backup(self, backup_id: str, *, actor) -> dict:
-        """Restore a snapshot, automatically creating a pre-restore backup.
+    def restore_backup(self, backup_id: str, *, actor=None) -> dict:
+        """Not a way to restore: it always refuses and touches no file.
+
+        Restoring is done with ``kompany restore`` (Kompany stopped) or from the
+        logged-in dashboard, which uses :meth:`_restore_for_dashboard` inside
+        the maintenance state. The SDK and any program that holds an engine get
+        this refusal, whatever entrance they name.
+        """
+        from kompany.core.restore_cli import SDK_REFUSAL, RestoreRefused
+
+        raise RestoreRefused(SDK_REFUSAL)
+
+    def _restore_for_dashboard(self, backup_id: str, *, actor) -> dict:
+        """The dashboard restore (``POST /backups/{id}/restore``): the route enters the maintenance state first.
 
         Re-binds the stores to the restored database. Settings already loaded
         in the running engine (tokens, chat ids) keep their values until the
@@ -378,16 +435,18 @@ class EngineOpsMixin:
         if the backup does not exist.
 
         A restore replaces login, chat and vault settings, so ``actor`` needs
-        the right to change them (``core/approval_identity.py``): the dashboard
-        login, the command line or the SDK. In this process, restores and
-        changes of those settings for the same data folder run one after the
-        other, through any engine object (``core/data_folder.py``); ordinary
-        writes and other programs are not covered. The note that a
-        dashboard token was seen is read at the swap and written again after it.
+        the right to change them (``core/approval_identity.py``). In this
+        process, restores and changes of those settings for the same data
+        folder run one after the other, through any engine object
+        (``core/data_folder.py``). The restore succeeds completely or changes
+        nothing (``core/restore_cli.restore_in_running_engine``).
         """
-        from kompany.core.approval_identity import PROTECTED_SETTING, require_actor
+        from kompany.core.approval_identity import PROTECTED_SETTING, SDK, require_actor
+        from kompany.core.restore_cli import RestoreRefused, refusal_for_entrance
 
         actor = require_actor(actor)
+        if actor.entrance == SDK:
+            raise RestoreRefused(refusal_for_entrance(SDK))
         self._refuse_if_restore_runs_here()
         with self._protected_settings_lock():
             self._refuse_if_outdated(actor, "backup_restore", "restore")
@@ -401,52 +460,16 @@ class EngineOpsMixin:
             return self._restore_backup_file(backup_id, meta, actor)
 
     def _restore_backup_file(self, backup_id: str, meta: dict, actor) -> dict:
-        """The swap itself; the caller holds the settings lock and checked the actor."""
-        # 1. Auto pre-restore snapshot (recorded in current live audit).
-        auto_meta = self.backups.create_backup(
-            label=f"pre-restore-{backup_id}", kind="auto"
-        )
-        self.audit.record(
-            "backup.auto_created",
-            f"Auto-pre-restore backup: {auto_meta['id']}",
-            detail={"id": auto_meta["id"], "for_restore": backup_id},
-        )
+        """The production restore inside a running engine (``core/restore_cli.py``), the one way in."""
+        from kompany.core.restore_cli import restore_in_running_engine
 
-        # 2. Close live DB and swap file. Whether a login was ever there is
-        # read now, at the swap: from the live database or the running settings.
-        token_seen = self.dashboard_token_was_set() or bool(
-            str(getattr(self.settings, "web_dashboard_token", "") or "")
-        )
-        # From here on the file can change: every other engine object of this
-        # folder in this process holds an outdated connection. This engine
-        # rebinds its stores and stays usable.
-        # In this thread, opening an engine for the folder, a protected change
-        # and a second restore are refused until the restore has finished.
-        folder = self._data_folder()
-        folder.restoring_thread = threading.get_ident()
-        folder.restores += 1
-        self._restore_generation = folder.restores
-        try:
-            return self._swap_and_rebind(backup_id, meta, actor, auto_meta)
-        finally:
-            # A restore never takes away the note that a login was there,
-            # also when it fails half way.
-            self._token_seen_cached = False
-            if token_seen:
-                try:
-                    self.remember_dashboard_token()
-                except Exception:  # noqa: BLE001 — never hide the restore's own error
-                    import logging
+        return restore_in_running_engine(self, backup_id, actor)
 
-                    logging.getLogger(__name__).exception("Could not write the dashboard_token_seen note")
-            folder.restoring_thread = None
-
-    def _swap_and_rebind(self, backup_id: str, meta: dict, actor, auto_meta: dict) -> dict:
-        self.db.close()
-        result = self.backups.restore_backup(backup_id)
-
-        # 3. Rebind all dependent stores to the new connection.
-        self.db = Database(self.settings.data_dir)
+    def _rebind_after_restore(self) -> None:
+        # The connections were closed for the restore and reopen on next use.
+        # The stores are made again so nothing cached from before stays.
+        # Settings from the restored vault are NOT put into the running
+        # engine (not even into empty ones): they count after the restart.
         self.ledger = Ledger(self.db)
         self.journal = Journal(self.db)
         self.projects = Projects(self.db)
@@ -462,31 +485,9 @@ class EngineOpsMixin:
         self.checkpoints = CheckpointStore(self.db)
         self.runtime = RuntimeStateStore(self.db)
         self.remote_replay = RemoteReplayStore(self.db)
-        # Resolve the vault key BEFORE constructing the store so the
-        # credential decrypt path works on first call. Without this,
-        # Tauri sidecar (which doesn't get KOMPANY_VAULT_KEY in env)
-        # boots with vault_key="" → _apply_vault_credentials silently
-        # no-ops → custom_api_key + custom_base_url stay empty on every
-        # subsequent engine instance → LLMClient routes via model-name
-        # prefix (gpt-5.5 → openai.com) and the custom-provider key
-        # 401s. Keychain lookup carries the key across sidecar restarts.
-        if not self.settings.vault_key:
-            try:
-                vault_key, _source = resolve_vault_key(
-                    self.settings.vault_key,
-                    keychain_service=getattr(
-                        self.settings, "vault_keychain_service", "kompany"
-                    ),
-                    keychain_account=getattr(
-                        self.settings, "vault_keychain_account", "vault-master-key"
-                    ),
-                    data_dir=self.settings.data_dir,
-                )
-                self.settings.vault_key = vault_key
-            except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
-                pass
+        # The vault key stays the one chosen at start (a restore refuses a
+        # backup whose stored credentials the key does not open).
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
-        self._apply_vault_credentials()
         self.tool_authorization = ToolAuthorizationStore(self.db)
         # Re-wire after backup restore: same hub instance, fresh ledger.
         self.shadow_costs = ShadowCostStore(self.db)
@@ -496,32 +497,9 @@ class EngineOpsMixin:
             settings=self.settings,
             shadow_costs=self.shadow_costs,
         )
-        # Daemon tick loop (06-12-daemon-tick-loop PR1): the tick store
-        # captured the OLD (now closed) Database at construction, and the
-        # running Ticker holds that store instance. Swap the connection
-        # in place so post-restore ticks keep recording without
-        # reconstructing the ticker.
+        # The running ticker holds its stores: point them at the same Database.
         self.daemon_ticks.db = self.db
         self.self_update_proposals.db = self.db
-
-        # 4. Audit restore in the (now restored) live DB.
-        self.audit.record(
-            "backup.restored",
-            f"Backup restored: {backup_id}",
-            detail={
-                "id": backup_id,
-                "auto_pre_restore_id": auto_meta["id"],
-                "restored_from": result["restored_from"],
-                **(actor.record() if actor is not None else {}),
-            },
-        )
-        return {
-            **meta,
-            "restored_at": result["restored_at"],
-            "auto_pre_restore_id": auto_meta["id"],
-            "restart_required": True,
-            "note": RESTORE_RESTART_NOTE,
-        }
 
     def export_company(
         self,

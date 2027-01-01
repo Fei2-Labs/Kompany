@@ -56,6 +56,118 @@ def check_database(engine: Any) -> dict[str, Any]:
                 None if ok else "Restore the latest verified backup: `kompany backups` then `kompany restore <id>`.")
 
 
+def check_folder_lock(engine: Any) -> dict[str, Any]:
+    """Whether other programs are seen through the data folder's lock file."""
+    folder = engine._data_folder()
+    folder.hold()
+    if folder.lock_problem:
+        return node("folder_lock", "Data folder lock", "warn", folder.lock_problem,
+                    "Stop every other program that uses this data folder before a restore.")
+    return node("folder_lock", "Data folder lock", "ok", f"{folder.lock_path} held by this process")
+
+
+def check_restart_needed(engine: Any) -> dict[str, Any]:
+    """A process that restored a backup and was not restarted since."""
+    from kompany.core.restart_needed import RESTART_TEXT, pending_here, status_on_disk
+
+    record = pending_here() or status_on_disk(engine.settings.data_dir)
+    if record:
+        return node("restart_needed", "Restart after restore", "fail",
+                    f"backup {record.get('backup_id')} was restored by process {record.get('pid')}: "
+                    f"{RESTART_TEXT}", "Restart Kompany (the engine or the app).")
+    return node("restart_needed", "Restart after restore", "ok", "no restore waits for a restart")
+
+
+def check_restore_files(engine: Any) -> dict[str, Any]:
+    """The mark of a cut-off restore, and the space the raw copies of command-line restores take."""
+    from pathlib import Path
+
+    from kompany.core.restore_cli import RAW_PREFIX, read_mark, rescue_command
+
+    data_dir = Path(engine.settings.data_dir)
+    mark = read_mark(data_dir)
+    raws = sorted((data_dir / "backups").glob(RAW_PREFIX + "*"))
+    size = sum(f.stat().st_size for d in raws for f in d.iterdir() if f.is_file())
+    space = f"{len(raws)} raw copies before restores, {size / 1024 / 1024:.1f} MiB (never removed automatically)"
+    if mark is not None:
+        return node("restore_files", "Restore files", "fail",
+                    f"a restore was cut off and is not checked yet; {space}", f"Run `{rescue_command(mark)}`.")
+    return node("restore_files", "Restore files", "ok", space)
+
+
+def _login_closed(engine: Any, unopened: list[str]) -> bool:
+    """The dashboard token in use is the stand-in for a stored one that does not open."""
+    return ("web_dashboard_token" in unopened
+            and "web_dashboard_token" in getattr(engine.settings, "_unopened_credentials", ()))
+
+
+def check_stored_credentials(engine: Any) -> dict[str, Any]:
+    """Stored credentials the current key does not open (after a restore, CISO 6.3 point 7)."""
+    from kompany.core.restore_cli import key_check
+    from kompany.state.credentials import CLOSED_LOGIN_TEXT
+
+    keys = key_check(engine.db, engine.settings.vault_key)
+    if not keys["unopened"]:
+        return node("stored_credentials", "Stored credentials", "ok",
+                    f"{keys['total']} stored credentials, all open with the current key")
+    status = "warn" if keys["passes"] else "fail"
+    return node("stored_credentials", "Stored credentials", status,
+                f"{len(keys['unopened'])} of {keys['total']} stored credentials do not open with the current key: "
+                + ", ".join(keys["unopened"]) + "; the features that use them report an error"
+                + (f"; {CLOSED_LOGIN_TEXT}" if _login_closed(engine, keys["unopened"]) else ""),
+                "Set each again with `kompany credential-set <name>`.")
+
+
+def check_file_rights(engine: Any) -> dict[str, Any]:
+    """Data folder 0700 and database 0600; existing installs are not changed, only shown."""
+    import stat
+    from pathlib import Path
+
+    data_dir = Path(engine.settings.data_dir)
+    db = data_dir / "kompany.db"
+    loose = []
+    if data_dir.exists() and stat.S_IMODE(data_dir.stat().st_mode) & 0o077:
+        loose.append(f"chmod 700 {data_dir}")
+    if db.exists() and stat.S_IMODE(db.stat().st_mode) & 0o077:
+        loose.append(f"chmod 600 {db}")
+    if loose:
+        return node("file_rights", "File rights", "warn",
+                    "the data folder or the database can be read by other users of this computer",
+                    "Run: " + " && ".join(loose))
+    return node("file_rights", "File rights", "ok", "data folder 0700, database 0600")
+
+
+def check_workspace_logins(engine: Any) -> dict[str, Any]:
+    """Which workspaces need a login for local approvals, and which could not be checked."""
+    from kompany.config.workspaces import login_seen_record, machine_login_state, marked_folders_not_in_list
+
+    # With the engine's own folder: opening its live database a second time in this process and
+    # closing it again would drop the engine's SQLite locks.
+    state = machine_login_state(engine.settings.data_dir)
+    record = login_seen_record()
+    if state["problem"]:
+        return node("workspace_logins", "Workspace logins", "warn", state["problem"],
+                    "Repair or remove the workspace list; until then local approval without login is off.")
+    parts = []
+    if record or state["seen"]:
+        parts.append("a login was set on this computer"
+                     + (f" (in {', '.join(state['seen'])})" if state["seen"] else "")
+                     + ": every workspace needs a login for approvals")
+    if state["unknown"]:
+        parts.append("could not be checked: " + ", ".join(f"{u['workspace']} ({u['why']})" for u in state["unknown"]))
+    if state.get("marked"):
+        parts.append("marked after a create or switch (a login is needed there): " + ", ".join(state["marked"]))
+    left = marked_folders_not_in_list()
+    if left:
+        parts.append("folders with the mark that are not in the workspace list (a create that stopped): "
+                     + ", ".join(left) + "; create the workspace again with the same name, or remove the folder")
+    if not parts:
+        return node("workspace_logins", "Workspace logins", "ok",
+                    "no login was ever set on this computer; set one before you approve anything important")
+    return node("workspace_logins", "Workspace logins", "warn" if state["unknown"] or left else "ok",
+                "; ".join(parts))
+
+
 def check_runtime(engine: Any) -> dict[str, Any]:
     state = engine.get_runtime_state() or {}
     st = str(state.get("state") or "unknown")
@@ -163,6 +275,12 @@ def check_backups(engine: Any) -> dict[str, Any]:
 
 
 def check_access(engine: Any) -> dict[str, Any]:
+    from kompany.core.restore_cli import key_check
+    from kompany.state.credentials import CLOSED_LOGIN_TEXT
+
+    if _login_closed(engine, key_check(engine.db, engine.settings.vault_key)["unopened"]):
+        return node("access", "API access", "fail", CLOSED_LOGIN_TEXT,
+                    "Run `kompany credential-set web_dashboard_token`, restart Kompany, log in with the new token.")
     token = bool(getattr(engine.settings, "web_dashboard_token", ""))
     return node("access", "API access", "ok" if token else "info",
                 "dashboard token set — every route requires it" if token
@@ -254,6 +372,12 @@ def check_update(engine: Any) -> dict[str, Any]:
 
 CHECKS: tuple[tuple[str, str, Callable[[Any], dict[str, Any]]], ...] = (
     ("database", "SQLite database", check_database),
+    ("folder_lock", "Data folder lock", check_folder_lock),
+    ("restart_needed", "Restart after restore", check_restart_needed),
+    ("restore_files", "Restore files", check_restore_files),
+    ("stored_credentials", "Stored credentials", check_stored_credentials),
+    ("file_rights", "File rights", check_file_rights),
+    ("workspace_logins", "Workspace logins", check_workspace_logins),
     ("runtime", "Runtime", check_runtime),
     ("llm", "LLM provider", check_llm),
     ("health_events", "Watchdog events", check_health_events),
@@ -300,7 +424,9 @@ def run_doctor(engine: Any, *, persist: bool = True) -> dict[str, Any]:
 # Nodes that report the COMPANY's state, not the installed code: an open
 # watchdog alarm or a missing LLM key must never fail a release gate or file a
 # second doctor_failed event on top of itself.
-GATE_IGNORED_NODES: frozenset[str] = frozenset({"kompany", "llm", "health_events"})
+# Stored credentials that do not open (also the dashboard login) are data too:
+# they must not roll an update back.
+GATE_IGNORED_NODES: frozenset[str] = frozenset({"kompany", "llm", "health_events", "access", "stored_credentials"})
 
 
 def gate_failures(root: dict[str, Any]) -> list[str]:

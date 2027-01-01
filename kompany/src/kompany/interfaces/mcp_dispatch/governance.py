@@ -45,7 +45,10 @@ def dispatch_governance_tool(engine: KompanyEngine, name: str, arguments: dict) 
         return engine.delete_credential(arguments["name"], actor=mcp_actor())
 
     if name == "kompany_rotate_credential_key":
-        return engine.rotate_credential_key(arguments["new_vault_key"], actor=mcp_actor())
+        # Refused with the command; whatever key was sent is not read.
+        from kompany.core.vault_refusals import mcp_rotation_answer
+
+        return mcp_rotation_answer(engine, mcp_actor())
 
     if name == "kompany_tool_policies":
         return engine.list_tool_policies(

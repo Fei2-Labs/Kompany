@@ -6,6 +6,9 @@ record). ``engine.heartbeat_once`` calls :func:`book_subscription_fee_if_due`
 on every tick; idempotency keys on the current calendar month embedded in
 the ledger description — checked via ledger query, never a flag file — so
 engine restarts / repeated heartbeats book at most one fee per month.
+Reversal rows (#210) never count as a month's fee, whatever month their
+description names; the reversed original still does, so reversing an
+estimate does not make the same month book again.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ def book_subscription_fee_if_due(
     month = _utcnow().strftime("%Y-%m")
     existing = db.execute(
         "SELECT 1 FROM ledger WHERE category = ? AND description LIKE ? "
-        "LIMIT 1",
+        "AND reverses_id IS NULL LIMIT 1",
         (LedgerCategory.SUBSCRIPTION_FEE.value, f"%{month}%"),
     ).fetchone()
     if existing is not None:

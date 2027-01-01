@@ -53,8 +53,11 @@ def load_state(data_dir: Path | str) -> UpdateState:
 
 
 def save_state(data_dir: Path | str, state: UpdateState) -> None:
+    from kompany.core.data_folder import create_data_folder
+
     p = state_path(data_dir)
-    p.parent.mkdir(parents=True, exist_ok=True)
+    create_data_folder(data_dir)  # a new data folder is 0700
+    p.parent.mkdir(exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(state.model_dump_json(indent=2), encoding="utf-8")
     tmp.replace(p)

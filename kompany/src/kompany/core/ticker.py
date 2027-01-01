@@ -98,6 +98,9 @@ class Ticker:
         self._hub = hub if hub is not None else get_event_hub()
         self._task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        # A restore from the dashboard holds back new ticks while it waits for the running one.
+        self._paused = False
+        self._in_tick = False
         # Held for the length of a loop tick: two ticks never overlap, also
         # not when the loop is stopped and started again during one.
         self._tick_lock = threading.Lock()
@@ -135,7 +138,32 @@ class Ticker:
             log.debug("ticker.start called outside a running loop; deferring")
             return
         self._stopped.clear()
+        self._paused = False
         self._task = loop.create_task(self._loop())
+
+    def resume(self) -> None:
+        """Allow new ticks again after :meth:`drain`."""
+        self._paused = False
+
+    async def drain(self, limit: float) -> bool:
+        """Start no new tick and wait up to ``limit`` seconds for the running one.
+
+        ``True``: no tick runs and none starts (call :meth:`stop` next).
+        ``False``: a tick still runs; the ticker goes on as before (the same
+        loop, never a second one).
+        """
+        self._paused = True
+        deadline = asyncio.get_running_loop().time() + max(0.0, limit)
+        while self._in_tick:
+            if asyncio.get_running_loop().time() >= deadline:
+                self._paused = False
+                return False
+            await asyncio.sleep(0.05)
+        if asyncio.get_running_loop().time() >= deadline:
+            # The tick ended between two checks, after the limit: still too late.
+            self._paused = False
+            return False
+        return True
 
     async def stop(self) -> None:
         """Cancel the tick loop and wait for a tick in progress. Idempotent."""
@@ -450,12 +478,16 @@ class Ticker:
         tick, wait for the tick to finish before giving up control:
         otherwise shutdown would close the database under it.
         """
-        work = asyncio.ensure_future(asyncio.to_thread(self._tick_exclusive))
+        self._in_tick = True  # set before the first await, so drain() never misses a tick
         try:
-            await asyncio.shield(work)
-        except asyncio.CancelledError:
-            await asyncio.wait([work])
-            raise
+            work = asyncio.ensure_future(asyncio.to_thread(self._tick_exclusive))
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                await asyncio.wait([work])
+                raise
+        finally:
+            self._in_tick = False
 
     async def _loop(self) -> None:
         """Background task: sleep + tick + repeat until cancelled."""
@@ -469,6 +501,8 @@ class Ticker:
                 await self._sleeper(self.tick_interval_seconds)
                 if self._stopped.is_set():
                     break
+                if self._paused:
+                    continue
                 try:
                     await self._tick_in_thread()
                 except Exception as exc:  # noqa: BLE001 — never let a tick kill the loop

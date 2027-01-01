@@ -22,7 +22,7 @@ class DelegationStore:
 
     def create(self, delegation: Delegation) -> Delegation:
         run_id = delegation.parent_run_id or current_run_id()
-        with self.db.conn:
+        with self.db.write_transaction():
             self.db.execute(
                 """INSERT INTO delegations
                    (id, session_id, directive_id, project_id, parent_agent_id,
@@ -118,7 +118,7 @@ class DelegationStore:
             DelegationStatus.CANCELLED,
         }:
             return existing
-        with self.db.conn:
+        with self.db.write_transaction():
             self.db.execute(
                 """UPDATE delegations
                    SET status = 'cancelled',

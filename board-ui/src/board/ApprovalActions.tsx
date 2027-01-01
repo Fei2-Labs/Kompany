@@ -28,8 +28,10 @@ interface ApprovalActionsProps {
   onCommented?: () => void;
 }
 
-function errMessage(err: unknown): string {
+export function errMessage(err: unknown): string {
   if (err instanceof ApiError) {
+    // 409: the approval booked nothing. The engine says why and what to do.
+    if (err.status === 409) return err.message;
     return err.status === 0 ? 'Engine unreachable' : `Request failed (${err.status})`;
   }
   return err instanceof Error ? err.message : 'Unknown error';

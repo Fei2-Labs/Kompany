@@ -51,7 +51,7 @@ def test_export_import_round_trip(tmp_path):
     result = import_bundle(bundle, PASS, dst)
     assert sorted(result["files"]) == sorted(meta["files"])
     assert (dst / "config.yaml").read_text() == "company_name: TestCo\n"
-    assert (dst / ".vault-master.key").read_text() == "fake-vault-key\n"
+    assert (dst / ".vault-master.key").read_text() == "fake-vault-key"
     assert (dst / "extra-git-crypt.key").read_bytes() == b"\x00GITCRYPTKEY"
 
     db = Database(dst)

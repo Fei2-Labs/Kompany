@@ -108,6 +108,9 @@ def _headers(token: str | None, accept: str = "application/vnd.github+json") -> 
 
 def _get(url: str, *, token: str | None, accept: str, fetch: Callable[..., Any] | None, **kw: Any) -> Any:
     """GET through the SSRF guard (redirect hops re-checked); ``fetch`` is httpx.get-compatible."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("update feed")
     import httpx
 
     from kompany.core.agent_tools.net_guard import fetch_with_guard
@@ -165,6 +168,9 @@ def download_asset(info: ReleaseInfo, name: str, dest_dir: Path, *, token: str |
 
 def verify_attestation(path: Path, repo: str, *, run: Callable[..., Any] | None = None) -> dict[str, Any]:
     """`gh attestation verify` when gh is installed; skipped (not failed) otherwise."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('update check (GitHub attestation)')
     gh = shutil.which("gh")
     if gh is None:
         return {"status": "skipped", "detail": "gh CLI not installed — sha256 verified, provenance not checked"}

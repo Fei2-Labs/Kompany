@@ -229,6 +229,14 @@ def main() -> int:
         print(message + " Not starting.", file=sys.stderr)
         return 4
 
+    # The service never opens the database, but it serves the engine's data
+    # folder: it holds that folder for as long as it runs, so a restore is
+    # refused meanwhile and names this program.
+    from kompany.config.workspaces import resolve_data_dir
+    from kompany.core.data_folder import data_folder
+
+    data_folder(resolve_data_dir()).hold()
+
     import uvicorn
 
     uvicorn.run(build_app(token, allowed or None, host), host=host, port=port, log_level="info")

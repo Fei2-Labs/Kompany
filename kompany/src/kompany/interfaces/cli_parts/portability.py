@@ -81,12 +81,13 @@ def import_company(
 ):
     """Reconstitute a company from an encrypted bundle (fresh machine)."""
     from kompany.config.workspaces import resolve_data_dir
-    from kompany.state.export_bundle import BundlePassphraseError, import_bundle
+    from kompany.state.exclusive_check import FolderInUse
+    from kompany.state.export_bundle import ImportStopped, import_bundle
 
     data_dir = resolve_data_dir()
     try:
         result = import_bundle(Path(bundle), passphrase, data_dir, force=force)
-    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+    except (FileExistsError, FileNotFoundError, FolderInUse, ImportStopped, ValueError) as exc:
         # BundlePassphraseError is a ValueError; message says which.
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
@@ -216,10 +217,15 @@ def remote_restore(
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
     """Download and import a remote backup bundle."""
+    from kompany.config.settings import KompanySettings
+    from kompany.state.exclusive_check import FolderInUse
+    from kompany.state.export_bundle import ImportStopped
     from kompany.config.workspaces import resolve_data_dir
     from kompany.state.remote_backup import RemoteBackupConfig, RemoteBackupError, restore_from_remote
 
-    cfg_dict = _get_engine(None).settings.remote_backup
+    # Only the settings: starting an engine here would write a database, key ring, key file,
+    # backups/ and lock file into the target before the restore has checked anything.
+    cfg_dict = KompanySettings.load().remote_backup
     if not cfg_dict:
         console.print("[red]No remote_backup config in config.yaml[/red]")
         raise typer.Exit(1)
@@ -227,7 +233,7 @@ def remote_restore(
     try:
         cfg = RemoteBackupConfig.from_dict(cfg_dict)
         result = restore_from_remote(cfg, data_dir, key=key, force=force)
-    except RemoteBackupError as exc:
+    except (RemoteBackupError, FileExistsError, FileNotFoundError, FolderInUse, ImportStopped, ValueError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
     if as_json:

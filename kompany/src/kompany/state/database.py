@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any, Iterator
 from .database_parts.schema import _SCHEMA, _RUN_ID_TABLES
 from .database_parts.migrations import run_migrations
 
-__all__ = ["Database", "_SCHEMA", "_RUN_ID_TABLES"]
+__all__ = ["Database", "ForkedDatabaseError", "_SCHEMA", "_RUN_ID_TABLES"]
 
 
 class Result:
@@ -54,10 +55,34 @@ class Result:
 class Database:
     """SQLite database wrapper."""
 
-    def __init__(self, data_dir: Path):
-        data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = data_dir / "kompany.db"
+    def __init__(self, data_dir: Path, *, filename: str = "kompany.db", shared: bool = True):
+        """Open ``<data_dir>/<filename>``.
+
+        ``shared`` (the default, for the folder's live database) registers
+        this object with the folder's state (``core/data_folder.py``): the
+        process holds the folder's shared lock from now until it ends, the
+        object waits while a restore runs in another thread of this process,
+        and a restore holds it still. ``shared=False`` is for private files
+        such as a restore's temporary copy. Not usable in a child made by
+        ``fork()`` (:class:`ForkedDatabaseError`).
+        """
+        if not data_dir.exists():
+            from kompany.core.data_folder import create_data_folder
+
+            create_data_folder(data_dir)  # a new data folder: owner only
+        self.db_path = data_dir / filename
+        if not self.db_path.exists():
+            # A new database is readable only by its owner; existing ones are
+            # left as they are (doctor shows the command to tighten them).
+            try:
+                os.close(os.open(str(self.db_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except FileExistsError:
+                pass
         self._conn: sqlite3.Connection | None = None
+        self._folder = None
+        # A connection must not be used in a child made by fork(): SQLite
+        # locks belong to the process that opened it.
+        self._pid = os.getpid()
         # check_same_thread=False lets FastAPI's threadpool reach the
         # connection, but sqlite3.Connection is NOT internally
         # thread-safe — concurrent execute/commit from two worker
@@ -70,11 +95,32 @@ class Database:
         # >0 while write_transaction() is open: store methods' own commit()
         # calls then do nothing, so their writes land in that transaction.
         self._tx_depth = 0
+        if shared:
+            from kompany.core.data_folder import data_folder
+            from kompany.core.restore_cli import check_mark_at_start
+
+            folder = data_folder(data_dir)
+            folder.hold()
+            folder.wait_for_restore()
+            # A restore that is not checked yet is settled before anything opens
+            # the database here (schema, migrations, reads): every opener passes this.
+            check_mark_at_start(data_dir)
+            folder.register(self)
+            self._folder = folder
         self._init_schema()
         self._migrate()
 
+    def _refuse_after_fork(self) -> None:
+        """Checked before any lock is taken: a lock held in the parent would never be released here."""
+        if self._pid != os.getpid():
+            raise ForkedDatabaseError(
+                "this Database was opened in another process before a fork; open the engine "
+                "(or the Database) again in this process"
+            )
+
     @property
     def conn(self) -> sqlite3.Connection:
+        self._refuse_after_fork()
         if self._conn is None:
             # check_same_thread=False: FastAPI runs sync endpoints AND
             # BackgroundTasks in a worker threadpool, so the connection
@@ -116,6 +162,7 @@ class Database:
         ``lastrowid`` / ``description`` — but all SQLite work happens here,
         inside the lock.
         """
+        self._refuse_after_fork()
         with self._lock:
             cur = self.conn.execute(sql, params)
             rows = cur.fetchall() if cur.description is not None else []
@@ -123,10 +170,12 @@ class Database:
 
     @contextmanager
     def locked(self) -> Iterator[None]:
+        self._refuse_after_fork()
         with self._lock:
             yield
 
     def commit(self) -> None:
+        self._refuse_after_fork()
         with self._lock:
             if self._tx_depth:
                 return
@@ -140,6 +189,7 @@ class Database:
         the state the writes are based on, and everything commits or rolls
         back together. Nested use joins the outer transaction.
         """
+        self._refuse_after_fork()
         with self._lock:
             if self._tx_depth:
                 self._tx_depth += 1
@@ -160,10 +210,25 @@ class Database:
                 conn.rollback()
                 raise
             self._tx_depth = 0
-            conn.commit()
+            try:
+                conn.commit()
+            except BaseException:
+                # A failed COMMIT leaves the transaction open; the next
+                # write must not commit it by accident.
+                conn.rollback()
+                raise
 
     def close(self) -> None:
+        self._refuse_after_fork()
         with self._lock:
-            if self._conn:
-                self._conn.close()
-                self._conn = None
+            self._close_connection()
+
+    def _close_connection(self) -> None:
+        """Close the connection; the next use opens a fresh one. Call with ``_lock`` held."""
+        if self._conn:
+            self._conn.close()
+            self._conn = None
+
+
+class ForkedDatabaseError(RuntimeError):
+    """A Database made before a fork() was used in the child process."""

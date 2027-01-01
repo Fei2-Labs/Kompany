@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -42,8 +43,13 @@ from kompany.state.extensions import ExtensionStore
 from kompany.state.audit import AuditLog
 from kompany.state.checkpoints import CheckpointStore
 from kompany.state.conversation import ConversationStore
-from kompany.state.credentials import ALLOWED_CREDENTIALS, CredentialVaultStore
-from kompany.state.vault_keys import resolve_vault_key
+from kompany.state.credentials import (
+    ALLOWED_CREDENTIALS,
+    CredentialDoesNotOpen,
+    CLOSED_LOGIN_TEXT,
+    CredentialVaultStore,
+    closed_token,
+)
 from kompany.state.database import Database
 from kompany.state.documents import ProjectDocumentStore
 from kompany.state.journal import Journal
@@ -153,6 +159,10 @@ from kompany.core.engine_parts import (
 log = logging.getLogger(__name__)
 
 
+class EngineStopIncomplete(RuntimeError):
+    """One or more background workers did not stop (each one was tried)."""
+
+
 class KompanyEngine(
     UpdateMixin,
     ArtifactEvolutionMixin,
@@ -185,7 +195,9 @@ class KompanyEngine(
         # same YAML this engine was loaded from (model_source_ops).
         self._config_path = config_path
         self.settings = KompanySettings.load(config_path)
-        self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+        from kompany.core.data_folder import create_data_folder
+
+        create_data_folder(self.settings.data_dir)  # a new folder: owner only
         # Open the database only while no restore of this data folder runs in
         # this process, and remember which restore count it was opened at
         # (core/data_folder.py). In the thread that runs a restore, opening is
@@ -196,6 +208,16 @@ class KompanyEngine(
         folder = data_folder(self.settings.data_dir)
         if folder.restore_running_here():
             raise RestoreRunning(RESTORE_RUNNING_TEXT)
+        from kompany.core.restart_needed import clear_stale
+        from kompany.core.restore_cli import check_mark_at_start
+
+        clear_stale(self.settings.data_dir)  # a mark of a process that is gone means nothing
+        # A restore that was cut off is settled before the database is opened.
+        settled = check_mark_at_start(self.settings.data_dir)
+        if settled:
+            import logging
+
+            logging.getLogger(__name__).warning("Restore check at start: %s", settled)
         with folder.lock:
             self.db = Database(self.settings.data_dir)
             self._restore_generation = folder.restores
@@ -241,21 +263,8 @@ class KompanyEngine(
         # subsequent engine instance → LLMClient routes via model-name
         # prefix (gpt-5.5 → openai.com) and the custom-provider key
         # 401s. Keychain lookup carries the key across sidecar restarts.
-        if not self.settings.vault_key:
-            try:
-                vault_key, _source = resolve_vault_key(
-                    self.settings.vault_key,
-                    keychain_service=getattr(
-                        self.settings, "vault_keychain_service", "kompany"
-                    ),
-                    keychain_account=getattr(
-                        self.settings, "vault_keychain_account", "vault-master-key"
-                    ),
-                    data_dir=self.settings.data_dir,
-                )
-                self.settings.vault_key = vault_key
-            except Exception:  # noqa: BLE001 — first-boot resolution miss is fine
-                pass
+        self._open_vault_key()
+        self._note_login_on_this_computer()
         self.credentials = CredentialVaultStore(self.db, self.settings.vault_key)
         broker_backend = (
             HttpCredentialBroker(
@@ -286,6 +295,7 @@ class KompanyEngine(
         )
         self.glossary = GlossaryService(self.db)
         self.backups = BackupManager(self.settings.data_dir)
+        self.backups.key_fingerprint = self._vault_key_fingerprint
         # STREAM layer of the cost visibility discipline: every LLM
         # cost recording fans out a ``llm.spend`` SSE event so the web
         # UI's dashboard chip / live cost meter stays in sync without
@@ -550,18 +560,48 @@ class KompanyEngine(
         )
         return delegation
 
-    def _resolve_vault_key(self) -> None:
-        vault_key, source = resolve_vault_key(
-            self.settings.vault_key,
-            keychain_service=getattr(self.settings, "vault_keychain_service", "kompany"),
-            keychain_account=getattr(self.settings, "vault_keychain_account", "vault-master-key"),
-        )
-        self.settings.vault_key = vault_key
-        self.audit.record(
-            "credential_vault.key_resolved",
-            "Credential vault key resolved",
-            detail={"source": source},
-        )
+    def _note_login_on_this_computer(self) -> None:
+        """At every start: if any workspace here had a login, every workspace needs one (cheap)."""
+        try:
+            from kompany.config.workspaces import machine_login_state, record_login_seen
+
+            state = machine_login_state(self.settings.data_dir)
+            if state["seen"] and record_login_seen(state["seen"][0]):
+                self.audit.record(
+                    "workspaces.login_required_everywhere",
+                    "A login was set on this computer: local approval without login is off in every workspace",
+                    detail={"seen_in": state["seen"], "marked": state.get("marked", []),
+                            "could_not_check": [u["workspace"] for u in state["unknown"]]},
+                )
+        except Exception:  # noqa: BLE001 — the approval check itself looks again and fails closed
+            import logging
+
+            logging.getLogger(__name__).exception("Could not look at the workspaces of this computer")
+
+    def _vault_key_fingerprint(self) -> str | None:
+        """Fingerprint of the live vault key for backup sidecars; never the key."""
+        from kompany.state.vault_check import key_fingerprint
+
+        key = getattr(self.settings, "vault_key", "") or ""
+        return key_fingerprint(key) if key else None
+
+    def _open_vault_key(self) -> None:
+        """Choose the vault key from the data (``core/vault_start.py``, table A to I).
+
+        ``KOMPANY_VAULT_KEY`` is only a source when a folder first moves to
+        the key ring; afterwards the database's fingerprint decides. A start
+        that cannot be made safe raises ``VaultStartRefused`` with the reason
+        and the command to run.
+        """
+        from kompany.core.vault_start import choose_key
+
+        choice = choose_key(self.settings.data_dir, self.db, self.audit)
+        self.settings.vault_key = choice.key
+        self._vault_start = choice
+        import logging
+
+        for note in choice.notes:
+            logging.getLogger(__name__).warning("Vault key: %s", note)
 
     def _apply_dashboard_token_order(self, env_token: str) -> None:
         """Environment, then vault (already applied), then config.yaml."""
@@ -571,7 +611,9 @@ class KompanyEngine(
         current = getattr(self.settings, "web_dashboard_token", "") or ""
         vault_token = current if current and not env_token else None
         token, source = pick_dashboard_token(env_token, vault_token, file_token)
-        warn_if_file_token_ignored(source, token, file_token)
+        if "web_dashboard_token" not in getattr(self.settings, "_unopened_credentials", ()):
+            # Not while the stored login does not open: "the vault's token is in use" would be wrong then.
+            warn_if_file_token_ignored(source, token, file_token)
         if token != current:
             try:
                 self.settings.web_dashboard_token = token
@@ -591,7 +633,16 @@ class KompanyEngine(
                     continue
                 if getattr(self.settings, name, ""):
                     continue
-                value = self.credentials.get(name)
+                try:
+                    value = self.credentials.get(name)
+                except CredentialDoesNotOpen as exc:
+                    # Kompany starts all the same (CISO 6.3 point 7); the feature that needs it says why.
+                    log.warning("%s", exc)
+                    self.settings._unopened_credentials = (*getattr(self.settings, "_unopened_credentials", ()), name)
+                    if name != "web_dashboard_token":
+                        continue
+                    log.warning("%s", CLOSED_LOGIN_TEXT[0].upper() + CLOSED_LOGIN_TEXT[1:])
+                    value = closed_token()
                 if not value:
                     continue
                 try:
@@ -704,9 +755,93 @@ class KompanyEngine(
         except Exception:  # noqa: BLE001
             log.exception("update verification failed")
 
-    async def stop(self) -> None:
-        """Stop engine background workers."""
-        await self.watchdog.stop()
-        await self.ticker.stop()
-        if self.telegram_worker is not None:
-            await self.telegram_worker.stop()
+    def _workers(self) -> list[tuple[str, Any]]:
+        return [(name, worker) for name, worker in (("watchdog", self.watchdog), ("ticker", self.ticker),
+                                                    ("telegram worker", self.telegram_worker))
+                if worker is not None]
+
+    def start_stopped_workers(self) -> list[str]:
+        """Start again only the workers the last :meth:`stop` really stopped, in this same process.
+
+        No start-up reconciliation (that is for a fresh process: here a task may
+        still run) and no boot doctor; a worker that did not stop is not started
+        a second time. Returns the names started.
+        """
+        stopped = set(getattr(self, "_stopped_workers", []))
+        started = []
+        for name, worker in self._workers():
+            if name in stopped:
+                worker.start()
+                started.append(name)
+        self._stopped_workers = []
+        if hasattr(self.ticker, "resume"):
+            self.ticker.resume()  # a ticker that was only held back ticks again
+        return started
+
+    async def stop(self, limit: float | None = None) -> None:
+        """Stop engine background workers.
+
+        Every worker is asked to stop, also when an earlier one fails; the
+        failures are logged and raised together as :class:`EngineStopIncomplete`.
+
+        With ``limit`` (seconds; the dashboard restore) nothing is stopped while
+        the ticker still runs a task after that time: the ticker goes on as
+        before and the refusal names it. Running agent work outside a tick
+        (scheduled workflows, Telegram handlers) is waited for within the same
+        limit; if it does not finish, the stop is refused. A worker whose stop
+        takes longer than the limit is started again once when it has stopped
+        after all, but only if no later stop was asked and no restore is running
+        or waits for its restart.
+        """
+        from kompany.core import maintenance
+        from kompany.core.drain import get_drain_registry
+
+        failures: list[str] = []
+        self._stopped_workers = []
+        self._stop_calls = getattr(self, "_stop_calls", 0) + 1
+        stop_call = self._stop_calls
+        loop = asyncio.get_running_loop()
+        deadline = None if limit is None else loop.time() + limit
+        if deadline is not None and hasattr(self.ticker, "drain") and not await self.ticker.drain(limit):
+            raise EngineStopIncomplete("an agent task that the ticker runs did not finish in time")
+        for name, worker in self._workers():
+            try:
+                if deadline is None:
+                    await worker.stop()
+                else:
+                    stopping = asyncio.ensure_future(worker.stop())
+
+                    def _start_late(_task, w=worker, call=stop_call):
+                        if call == getattr(self, "_stop_calls", 0) and not (
+                                maintenance.active() and maintenance.copying()):
+                            w.start()
+
+                    try:
+                        done, _ = await asyncio.wait({stopping}, timeout=max(0.1, deadline - loop.time()))
+                    except asyncio.CancelledError:
+                        # The restore request was cancelled while this worker was stopping. It is not in
+                        # _stopped_workers yet; start it again when its stop ends (as for a timeout).
+                        stopping.add_done_callback(_start_late)
+                        raise
+                    if not done:
+                        stopping.add_done_callback(_start_late)
+                        raise TimeoutError("it did not stop in time")
+                    stopping.result()
+            except Exception as exc:  # noqa: BLE001 -- the others are still stopped, then it is raised
+                log.warning("The %s did not stop: %s", name, type(exc).__name__)
+                failures.append(f"{name} ({type(exc).__name__}: {exc})")
+            else:
+                self._stopped_workers.append(name)
+        if failures:
+            raise EngineStopIncomplete("these background workers did not stop: " + ", ".join(failures))
+        if deadline is not None:
+            registry = get_drain_registry()
+            while True:
+                counts = {name: count for name, count in registry.counts().items() if count}
+                if not counts:
+                    break
+                if loop.time() >= deadline:
+                    busy = ", ".join(f"{name}: {count}" for name, count in sorted(counts.items()))
+                    raise EngineStopIncomplete(
+                        f"running agent work did not finish in time ({busy})")
+                await asyncio.sleep(0.05)

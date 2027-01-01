@@ -14,6 +14,9 @@ _UNSET = object()
 
 
 
+from kompany.core.vault_refusals import ROTATION_COMMAND_TEXT as ROTATION_ON_THE_COMMAND_LINE  # noqa: E402,F401
+
+
 class FounderSurfacesMixin:
     # ----- ModelSource founder surface (06-11-harness-execution-leg PR5b)
     # Thin wrappers — logic lives in ``core/model_source_ops.py``.
@@ -310,30 +313,16 @@ class FounderSurfacesMixin:
         )
         return result
 
-    def rotate_credential_key(self, new_vault_key: str, *, actor) -> dict:
-        """Re-encrypt the vault under a new key (needs an allowed ``actor``)."""
-        from kompany.core.approval_identity import require_actor
+    def rotate_credential_key(self, new_vault_key: str = "", *, actor) -> dict:
+        """Not here: the vault key is rotated on the command line with Kompany stopped.
 
-        actor = require_actor(actor)
-        result = self._protected_change(
-            "vault_key", actor, "rotate", lambda _who: self._reencrypt_vault(new_vault_key)
-        )
-        try:
-            from kompany.state.vault_keys import set_vault_key_in_keychain
+        Every entrance is told the command at once (with an audit row); no
+        approval is asked for, since none could allow it. The key that was
+        sent is never used or repeated (``core/vault_refusals.py``).
+        """
+        from kompany.core.vault_refusals import refuse_rotation
 
-            set_vault_key_in_keychain(
-                new_vault_key,
-                service=getattr(self.settings, "vault_keychain_service", "kompany"),
-                account=getattr(self.settings, "vault_keychain_account", "vault-master-key"),
-            )
-        except ImportError:
-            pass
-        self.audit.record(
-            "credential_vault.key_rotated",
-            "Credential vault key rotated",
-            detail={"rotated": result["rotated"], "names": result["names"], **actor.record()},
-        )
-        return result
+        refuse_rotation(self, actor, "engine")
 
     def _reencrypt_vault(self, new_vault_key: str) -> dict:
         result = self.credentials.rotate_key(new_vault_key)

@@ -55,6 +55,39 @@ class CredentialVaultError(RuntimeError):
     pass
 
 
+class CredentialDoesNotOpen(CredentialVaultError):
+    """A stored credential the current vault key does not open; only the feature that needs it fails."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(f"the stored credential {name} does not open with the current vault key; set it again with "
+                         f"`kompany credential-set {name}`")
+
+
+CLOSED_LOGIN_TEXT = (
+    "the stored dashboard login cannot be opened with the current vault key, so the dashboard and the API are "
+    "closed; neither the old token nor a token in config.yaml works. First run "
+    "`kompany credential-set web_dashboard_token` (it asks for the new token and does not show it). Then restart "
+    "Kompany: without that the running engine refuses the new token too. Then log in with the new token")
+
+
+def closed_token() -> str:
+    """Stands in for a stored login token that does not open.
+
+    Random and never shown, so every route still asks for a token and none
+    fits: a login that cannot be read must not turn into "no login needed".
+    """
+    import secrets
+
+    return secrets.token_urlsafe(32)
+
+
+KEY_CHANGED_ELSEWHERE_TEXT = (
+    "the vault key was changed by another program or engine object after this one started; "
+    "restart this program (or open the engine again) so it reads the new key"
+)
+
+
 class CredentialVaultEntry(BaseModel):
     name: str
     configured: bool = True
@@ -100,16 +133,28 @@ class CredentialVaultStore:
         self._validate_name(name)
         ciphertext = self._fernet().encrypt(value.encode("utf-8")).decode("utf-8")
         now = datetime.now(UTC).isoformat()
-        self.db.execute(
-            """INSERT INTO credential_vault (name, ciphertext, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET
-                 ciphertext = excluded.ciphertext,
-                 updated_at = excluded.updated_at""",
-            (name, ciphertext, now),
-        )
-        self.db.commit()
+        # Checked in the same transaction as the write: a value encrypted
+        # under a key that was rotated away meanwhile would be unreadable.
+        with self.db.write_transaction():
+            self._refuse_if_key_changed()
+            self.db.execute(
+                """INSERT INTO credential_vault (name, ciphertext, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                     ciphertext = excluded.ciphertext,
+                     updated_at = excluded.updated_at""",
+                (name, ciphertext, now),
+            )
         return CredentialVaultEntry(name=name, updated_at=now)
+
+    def _refuse_if_key_changed(self) -> None:
+        """Refuse when the database records a different key than this store's."""
+        from kompany.state.vault_check import key_fingerprint
+        from kompany.state.vault_keyring import db_fingerprint as stored_fingerprint
+
+        fingerprint = stored_fingerprint(self.db)
+        if fingerprint and self.vault_key and fingerprint != key_fingerprint(self.vault_key):
+            raise CredentialVaultError(KEY_CHANGED_ELSEWHERE_TEXT)
 
     def get(self, name: str) -> str | None:
         self._validate_name(name)
@@ -122,8 +167,9 @@ class CredentialVaultStore:
             return None
         try:
             return self._fernet().decrypt(row["ciphertext"].encode("utf-8")).decode("utf-8")
-        except InvalidToken as exc:
-            raise CredentialVaultError("credential vault key cannot decrypt stored value") from exc
+        except (InvalidToken, AttributeError, ValueError, TypeError) as exc:
+            # A value that is not a text token (for example a BLOB) does not open either.
+            raise CredentialDoesNotOpen(name) from exc
 
     def delete(self, name: str) -> dict[str, Any]:
         self._validate_name(name)
@@ -135,8 +181,16 @@ class CredentialVaultStore:
         return {"name": name, "deleted": cur.rowcount > 0}
 
     def rotate_key(self, new_vault_key: str) -> dict[str, Any]:
+        """Re-encrypt every row and record the new key's fingerprint.
+
+        Run it inside ``db.write_transaction()`` to make it part of a larger
+        change; on its own it commits at the end.
+        """
+        from kompany.state.vault_keyring import write_db_fingerprint as store_fingerprint
+
         old_fernet = self._fernet()
         new_fernet = self._fernet_for_key(new_vault_key)
+        self._refuse_if_key_changed()
         rows = self.db.execute(
             """SELECT name, ciphertext FROM credential_vault
                ORDER BY name"""
@@ -159,6 +213,7 @@ class CredentialVaultStore:
                    WHERE name = ?""",
                 (ciphertext, datetime.now(UTC).isoformat(), name),
             )
+        store_fingerprint(self.db, new_vault_key)
         self.db.commit()
         self.vault_key = new_vault_key
         return {"rotated": len(rotated), "names": [name for name, _ in rotated]}

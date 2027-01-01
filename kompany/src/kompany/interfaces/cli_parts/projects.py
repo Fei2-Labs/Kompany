@@ -205,6 +205,86 @@ def paid_expense(
     ))
 
 
+@app.command("reverse")
+def reverse(
+    ledger_id: str = typer.Argument(..., help="Ledger row to reverse"),
+    amount: float = typer.Argument(
+        None, help="Part to reverse; default: everything not reversed yet"
+    ),
+    reason: str = typer.Option(..., "--reason", help="Why the row is reversed"),
+    replaced_by: list[str] = typer.Option(
+        None, "--replaced-by",
+        help="Receipt that replaces the row; repeat for several. Book it with paid-expense first",
+    ),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Ask to reverse a ledger row, in full or in part (founder approval).
+
+    The row stays as it is; a new row of the opposite sign points at it.
+    Several reversals may split one row; together they never exceed it. An
+    expense the founder paid is reversed together with the debt for it."""
+    from kompany.core.ledger_reversal import _exact, request_ledger_reversal
+
+    engine = _get_engine(config)
+    try:
+        result = request_ledger_reversal(
+            engine, ledger_id, amount, reason, list(replaced_by or [])
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if as_json:
+        _emit_json(result)
+        return
+    console.print(Panel(
+        f"Approval {result['approval_id']} filed: reverse {_exact(result['amount'])} "
+        f"of ledger row {' and '.join(str(r['id']) for r in result['rows'])}\n"
+        f"After approval: balance {_exact(result['balance_after'])}, "
+        f"owed to the founder {_exact(result['owed_after'])}, "
+        f"{_exact(result['left_after'])} of the row left to reverse\n"
+        + "\n".join(result["notes"])
+        + f"\nApprove with: kompany approve {result['approval_id']}",
+        title="Ledger reversal",
+    ))
+
+
+@app.command("repay-founder")
+def repay_founder(
+    amount: float = typer.Argument(..., help="Cash paid back to the founder"),
+    reference: str = typer.Option(
+        ..., "--reference", help="Bank transfer reference; one reference is booked only once"
+    ),
+    occurred_at: str = typer.Option(None, "--occurred-at", help="ISO 8601 time of the payment"),
+    config: str = typer.Option(None, "--config", "-c"),
+    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
+):
+    """Ask to book a cash repayment to the founder (founder approval).
+
+    Never more than the open debt; repayments still waiting for approval
+    count."""
+    from kompany.core.founder_repayment import request_founder_repayment
+
+    engine = _get_engine(config)
+    try:
+        result = request_founder_repayment(
+            engine, amount, reference, occurred_at=occurred_at
+        )
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    if as_json:
+        _emit_json(result)
+        return
+    console.print(Panel(
+        f"Approval {result['approval_id']} filed: pay the founder back €{amount:.2f}\n"
+        f"After approval: owed to the founder €{result['owed_after']:.2f}, "
+        f"balance €{result['balance_after']:.2f}"
+        + f"\nApprove with: kompany approve {result['approval_id']}",
+        title="Founder repayment",
+    ))
+
+
 @app.command("project-create")
 def project_create(
     name: str = typer.Option(..., "--name", help="Project name (must be unique)"),

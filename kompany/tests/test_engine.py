@@ -9,7 +9,7 @@ import pytest
 
 from kompany.core.engine import KompanyEngine
 from kompany.state.models import LedgerCategory
-from kompany.core.approval_identity import Actor
+from kompany.core.approval_identity import CLI, Actor
 
 
 @pytest.fixture
@@ -1121,9 +1121,9 @@ def test_engine_credential_methods_do_not_return_or_audit_secret(engine):
     engine.settings.vault_key = CredentialVaultStore.generate_key()
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
 
-    result = engine.set_credential("telegram_bot_token", "secret-token")
+    result = engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
     listed = engine.list_credentials()
-    deleted = engine.delete_credential("telegram_bot_token")
+    deleted = engine.delete_credential("telegram_bot_token", actor=Actor(CLI))
 
     assert result["name"] == "telegram_bot_token"
     assert "secret-token" not in str(result)
@@ -1149,7 +1149,7 @@ def test_engine_list_credentials_returns_full_catalog_with_configured_flag(engin
 
     engine.settings.vault_key = CredentialVaultStore.generate_key()
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
-    engine.set_credential("telegram_bot_token", "secret-token")
+    engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
 
     listed = engine.list_credentials()
     names = {e["name"] for e in listed}
@@ -1164,30 +1164,23 @@ def test_engine_list_credentials_returns_full_catalog_with_configured_flag(engin
     assert all(e["updated_at"] is None for e in unconfigured)
 
 
-def test_engine_rotate_credential_key_returns_metadata_and_audits_no_secret(engine):
+def test_engine_rotation_is_refused_and_names_the_command(engine):
+    """The vault key is rotated on the command line with Kompany stopped; the engine changes nothing."""
+    from kompany.core.approval_identity import VaultKeyRotationRefused
     from kompany.state.credentials import CredentialVaultStore
 
     old_key = CredentialVaultStore.generate_key()
     new_key = CredentialVaultStore.generate_key()
     engine.settings.vault_key = old_key
     engine.credentials = CredentialVaultStore(engine.db, engine.settings.vault_key)
-    engine.set_credential("telegram_bot_token", "secret-token")
-
+    engine.set_credential("telegram_bot_token", "secret-token", actor=Actor(CLI))
+    before = engine.db.execute("SELECT ciphertext FROM credential_vault").fetchall()
     engine.settings.web_dashboard_token = "example-dashboard-token-0123456789abcdef"  # a logged-in dashboard
-    result = engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
-
-    assert result == {"rotated": 1, "names": ["telegram_bot_token"]}
-    assert engine.settings.vault_key == new_key
-    assert engine.credentials.get("telegram_bot_token") == "secret-token"
-    events = engine.audit.recent(limit=5)
-    assert "credential_vault.key_rotated" in [event["event_type"] for event in events]
-    assert "secret-token" not in str(result)
-    assert "secret-token" not in str(events)
-    assert old_key not in str(result)
-    assert new_key not in str(result)
-    assert old_key not in str(events)
-    assert new_key not in str(events)
-    assert "ciphertext" not in str(events)
+    with pytest.raises(VaultKeyRotationRefused, match="kompany vault rotate-key"):
+        engine.rotate_credential_key(new_key, actor=Actor("dashboard"))
+    assert engine.db.execute("SELECT ciphertext FROM credential_vault").fetchall() == before
+    assert engine.settings.vault_key == old_key
+    assert new_key not in str(engine.audit.recent(limit=20))
 
 
 def test_engine_set_credential_overrides_already_populated_settings_field(engine):
@@ -1223,20 +1216,6 @@ def test_engine_set_credential_ignores_settings_setattr_error_for_undeclared_fie
 
     assert result["name"] == "smtp_host"
     assert engine.credentials.get("smtp_host") == "smtp.example.com"
-
-
-def test_engine_resolves_vault_key_env_wins_over_keychain(engine, monkeypatch):
-    """env vault_key wins over keychain. Previous behavior silently
-    masked the env with whatever keychain returned, which made
-    KOMPANY_VAULT_KEY unreliable for scripted setups."""
-    monkeypatch.setattr(
-        "kompany.state.vault_keys.get_vault_key_from_keychain",
-        lambda service, account: "keychain-key",
-    )
-    engine.settings.vault_key = "env-key"
-    engine._resolve_vault_key()
-
-    assert engine.settings.vault_key == "env-key"
 
 
 def test_remote_command_denies_unauthorized_telegram_chat(engine):
@@ -1535,7 +1514,7 @@ def test_engine_restore_backup_reverts_state_and_audits(engine):
     )
     assert engine.ledger.get_balance() == 75.0
 
-    result = engine.restore_backup(snap["id"], actor=Actor("cli"))
+    result = engine._restore_for_dashboard(snap["id"], actor=Actor("cli"))
 
     assert result["id"] == snap["id"]
     assert result["auto_pre_restore_id"]
@@ -1553,7 +1532,7 @@ def test_engine_restore_backup_unknown_raises(engine):
     engine.initialize_company(name="TestCo", goal="AI tools", capital=10.0)
 
     with pytest.raises(FileNotFoundError):
-        engine.restore_backup("nope", actor=Actor("cli"))
+        engine._restore_for_dashboard("nope", actor=Actor("cli"))
 
 
 def test_approval_required_creates_pending_request(engine):

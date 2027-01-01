@@ -6,6 +6,7 @@ import sqlite3
 
 from .migrations_documents import run_migrations_documents
 from .migrations_extensions import run_migrations_extensions
+from .migrations_timing import run_migrations_timing
 
 
 def run_migrations_part2(conn: sqlite3.Connection) -> None:
@@ -77,6 +78,27 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_project_external "
         "ON ledger(project_id, external_id) WHERE external_id IS NOT NULL"
+    )
+    # Reversals (#210): a reversal row points at the row it cancels. The
+    # index above cannot see rows without a project, so reversals get their
+    # own: one approval card (its external_id) lands at most once per row.
+    try:
+        conn.execute("ALTER TABLE ledger ADD COLUMN reverses_id INTEGER")
+    except sqlite3.OperationalError:
+        pass  # column already exists
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_reversal "
+        "ON ledger(reverses_id, external_id) WHERE reverses_id IS NOT NULL"
+    )
+    # A receipt whose booking was reversed to zero may be booked again; the
+    # new row points at the reversed one, and each row is rebooked once.
+    try:
+        conn.execute("ALTER TABLE ledger ADD COLUMN rebooks_id INTEGER")
+    except sqlite3.OperationalError:
+        pass  # column already exists
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_rebooks "
+        "ON ledger(rebooks_id) WHERE rebooks_id IS NOT NULL"
     )
 
     # Daemon ticks (06-12-daemon-tick-loop PR1): one row per autonomous
@@ -304,6 +326,7 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
     # state/artifacts.py). Domain-neutral; plugins pick namespaces.
     run_migrations_documents(conn)
     run_migrations_extensions(conn)
+    run_migrations_timing(conn)
 
     # Skill scopes (08-29 self-evolution R3): builtin / company / agent.
     # Existing rows were always private to their role → 'agent'.

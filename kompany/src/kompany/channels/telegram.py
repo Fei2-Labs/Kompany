@@ -17,6 +17,7 @@ Replay protection reuses ``remote_command_replays`` keyed by update_id.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import logging
@@ -47,19 +48,51 @@ GATED_HINT = "\n\nReply GO to proceed, or ABANDON to drop it."
 REPORT_WORDS = frozenset({"report", "报告", "日报"})
 
 
+class TelegramCallFailed(RuntimeError):
+    """A Telegram call failed. Carries only the method and the kind of error.
+
+    Never the text, the chain or the traceback of the original exception:
+    those can contain the request address, and with it the bot token.
+    """
+
+    def __init__(self, method: str, exc: BaseException):
+        self.method = method
+        self.kind = type(exc).__name__
+        code = getattr(exc, "code", None)
+        self.http_status = code if isinstance(code, int) else None
+        status = f", HTTP {self.http_status}" if self.http_status else ""
+        super().__init__(f"Telegram {method} failed ({self.kind}{status})")
+
+
+def log_failure(action: str, exc: BaseException) -> None:
+    """Log a failed Telegram step: the action and the kind of error only, never text or traceback."""
+    kind = exc.kind if isinstance(exc, TelegramCallFailed) else type(exc).__name__
+    status = f", HTTP {exc.http_status}" if isinstance(exc, TelegramCallFailed) and exc.http_status else ""
+    log.warning("%s failed (%s%s)", action, kind, status)
+
+
 def build_urllib_transport(bot_token: str) -> Callable[[str, dict], dict]:
     """Real Telegram Bot API transport (stdlib urllib, JSON POST)."""
 
     def transport(method: str, params: dict[str, Any]) -> dict[str, Any]:
-        req = urlrequest.Request(
-            f"https://api.telegram.org/bot{bot_token}/{method}",
-            data=json.dumps(params).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        timeout = float(params.get("timeout", 0)) + 15.0
-        with urlrequest.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound(f"Telegram {method}")
+        failure: TelegramCallFailed | None = None
+        try:
+            req = urlrequest.Request(
+                f"https://api.telegram.org/bot{bot_token}/{method}",
+                data=json.dumps(params).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            timeout = float(params.get("timeout", 0)) + 15.0
+            with urlrequest.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 — its text and chain can hold the address, and the token
+            failure = TelegramCallFailed(method, exc)  # kind and status only
+        # Raised outside the except: no __context__ keeps the original (and its traceback).
+        raise failure
 
     return transport
 
@@ -88,6 +121,9 @@ class TelegramWorker:
         self._task: asyncio.Task[None] | None = None
         self._event_task: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
+        # Handler threads already running: cancellation of the asyncio task does
+        # not stop a thread, so stop() waits for them before it returns.
+        self._pending_threads: set[concurrent.futures.Future] = set()
         self.offset: int = 0
         self.last_update_at: str | None = None
         self.updates_handled: int = 0
@@ -121,6 +157,30 @@ class TelegramWorker:
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        loop = asyncio.get_running_loop()
+        while self._pending_threads:
+            pending = list(self._pending_threads)
+            await asyncio.gather(*(asyncio.wrap_future(future, loop=loop) for future in pending),
+                                 return_exceptions=True)
+
+    def _in_thread(self, fn: Callable[..., Any], *args: Any) -> Awaitable[Any]:
+        """Run ``fn(*args)`` in a thread and keep its future so :meth:`stop` can wait for it."""
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        self._pending_threads.add(future)
+        future.add_done_callback(self._pending_threads.discard)
+
+        def run() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                result = fn(*args)
+            except BaseException as exc:  # noqa: BLE001 -- handed to the awaiting task
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+
+        asyncio.get_running_loop().run_in_executor(None, run)
+        return asyncio.wrap_future(future)
 
     @property
     def running(self) -> bool:
@@ -144,8 +204,8 @@ class TelegramWorker:
                 self.offset = max(self.offset, int(update_id) + 1)
             try:
                 outcomes.append(self.handle_update(update))
-            except Exception:  # noqa: BLE001 — one bad update must not kill the loop
-                log.exception("telegram update handling failed")
+            except Exception as exc:  # noqa: BLE001 — one bad update must not kill the loop
+                log_failure("telegram update handling", exc)
         return outcomes
 
     def handle_update(self, update: dict[str, Any]) -> dict[str, Any]:
@@ -427,8 +487,8 @@ class TelegramWorker:
                 "sendMessage",
                 params,
             )
-        except Exception:  # noqa: BLE001 — reply delivery is best-effort
-            log.exception("telegram sendMessage failed")
+        except Exception as exc:  # noqa: BLE001 — reply delivery is best-effort
+            log_failure("telegram sendMessage", exc)
             return None
 
     def _handle_callback(
@@ -484,8 +544,8 @@ class TelegramWorker:
                             "text": "Another credential action is required.",
                         },
                     )
-                except Exception:  # noqa: BLE001 — blocker is durable
-                    log.exception("telegram answerCallbackQuery failed")
+                except Exception as exc:  # noqa: BLE001 — blocker is durable
+                    log_failure("telegram answerCallbackQuery", exc)
                 return {
                     "status": "blocked",
                     "delegation_id": delegation_id,
@@ -502,8 +562,8 @@ class TelegramWorker:
                         "text": "Credential check passed; task resumed.",
                     },
                 )
-            except Exception:  # noqa: BLE001 — resume already persisted
-                log.exception("telegram answerCallbackQuery failed")
+            except Exception as exc:  # noqa: BLE001 — resume already persisted
+                log_failure("telegram answerCallbackQuery", exc)
             self.handle_delegation_event({
                 "delegation_id": delegation_id,
                 "status": resumed_status,
@@ -585,8 +645,8 @@ class TelegramWorker:
                         ),
                     },
                 )
-            except Exception:  # noqa: BLE001 — projection already completed
-                log.exception("telegram answerCallbackQuery failed")
+            except Exception as exc:  # noqa: BLE001 — projection already completed
+                log_failure("telegram answerCallbackQuery", exc)
             return {
                 "status": delegation.status.value,
                 "delegation_id": delegation_id,
@@ -600,8 +660,8 @@ class TelegramWorker:
                     "text": "Delegation cancelled.",
                 },
             )
-        except Exception:  # noqa: BLE001 — cancellation already persisted
-            log.exception("telegram answerCallbackQuery failed")
+        except Exception as exc:  # noqa: BLE001 — cancellation already persisted
+            log_failure("telegram answerCallbackQuery", exc)
         self.handle_delegation_event({
             "delegation_id": delegation_id,
             "status": delegation.status.value,
@@ -676,8 +736,8 @@ class TelegramWorker:
                     "text": text[:4000],
                 },
             )
-        except Exception:  # noqa: BLE001 — preserve durable mapping for retry
-            log.exception("telegram editMessageText failed")
+        except Exception as exc:  # noqa: BLE001 — preserve durable mapping for retry
+            log_failure("telegram editMessageText", exc)
             return
         if status == "completed" and payload.get("message"):
             self._send(
@@ -744,17 +804,17 @@ class TelegramWorker:
                     "reply_markup": {"inline_keyboard": buttons},
                 },
             )
-        except Exception:  # noqa: BLE001 — durable blocker remains retryable
-            log.exception("telegram credential action projection failed")
+        except Exception as exc:  # noqa: BLE001 — durable blocker remains retryable
+            log_failure("telegram credential action projection", exc)
 
     async def _loop(self) -> None:
         log.debug("telegram worker loop started")
         try:
             while not self._stopped.is_set():
                 try:
-                    handled = await asyncio.to_thread(self.poll_once)
-                except Exception:  # noqa: BLE001 — transport hiccups must not kill the loop
-                    log.exception("telegram poll failed")
+                    handled = await self._in_thread(self.poll_once)
+                except Exception as exc:  # noqa: BLE001 — transport hiccups must not kill the loop
+                    log_failure("telegram poll", exc)
                     handled = []
                 if self._stopped.is_set():
                     break
@@ -774,9 +834,9 @@ class TelegramWorker:
                 None,
             )
             if list_blockers:
-                blockers = await asyncio.to_thread(list_blockers)
+                blockers = await self._in_thread(list_blockers)
                 for blocker in blockers:
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_credential_action_event,
                         blocker,
                     )
@@ -787,12 +847,12 @@ class TelegramWorker:
                     "delegation.milestone",
                     "delegation.completed",
                 }:
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_delegation_event,
                         event["data"],
                     )
                 elif event["type"] == "credential.action_required":
-                    await asyncio.to_thread(
+                    await self._in_thread(
                         self.handle_credential_action_event,
                         event["data"],
                     )

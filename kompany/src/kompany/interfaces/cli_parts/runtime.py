@@ -428,22 +428,16 @@ def credential_delete(
     ))
 
 
-@app.command("credential-rotate-key")
-def credential_rotate_key(
-    new_vault_key: str = typer.Option(..., "--new-vault-key", prompt=True, hide_input=True),
-    config: str = typer.Option(None, "--config", "-c"),
-    as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
-):
-    """Re-encrypt credential vault entries with a new vault key."""
-    engine = _get_engine(config)
-    payload = engine.rotate_credential_key(new_vault_key, actor=_cli_actor())
-    if as_json:
-        _emit_json(payload)
-        return
-    console.print(Panel(
-        f"Rotated credentials: {payload['rotated']}",
-        title="Credential Vault",
-    ))
+@app.command("credential-rotate-key", context_settings={"allow_extra_args": True,
+                                                       "ignore_unknown_options": True})
+def credential_rotate_key(ctx: typer.Context):
+    """Replaced by `kompany vault rotate-key` (Kompany stopped). Does nothing."""
+    console.print(
+        "This command no longer changes anything. Rotate the vault key with every Kompany program stopped: "
+        "`kompany vault rotate-key` (after a leak: `kompany vault rotate-key --compromised`). If you typed a "
+        "key on the command line, it is exposed (shell history, process list): do not use that key."
+    )
+    raise typer.Exit(1)
 
 
 @app.command("backup")
@@ -487,7 +481,7 @@ def backups(
     table.add_column("Size", style="green")
     for r in payload:
         table.add_row(
-            r["id"], r.get("kind", ""), r.get("label", ""),
+            r["id"], r.get("kind", ""), r.get("note") or r.get("label", ""),
             r.get("created_at", "")[:19], str(r.get("size_bytes", 0)),
         )
     console.print(table)
@@ -495,26 +489,115 @@ def backups(
 
 @app.command("restore")
 def restore(
-    backup_id: str = typer.Argument(..., help="Backup id"),
+    backup_id: str = typer.Argument(None, help="Backup id"),
     config: str = typer.Option(None, "--config", "-c"),
+    after_failed_restore: bool = typer.Option(
+        False, "--after-failed-restore",
+        help="Write back the automatic backup named in the mark of a restore that was cut off"),
+    keep_current: bool = typer.Option(
+        False, "--keep-current",
+        help="Keep the database as it is after a restore that was written but not checked (typed confirmation)"),
     as_json: bool = typer.Option(False, "--json", help="Output machine-readable JSON"),
 ):
-    """Restore a SQLite snapshot. Auto-creates a pre-restore backup."""
-    engine = _get_engine(config)
+    """Restore a SQLite snapshot, with Kompany stopped. Auto-creates a pre-restore backup.
+
+    Copies the database files as they are first (backups/raw-<time>/), then
+    holds the database alone and writes the backup in one transaction. It
+    succeeds completely or leaves the data as it was; refused while another
+    program uses the data folder.
+    """
+    from kompany.config.settings import KompanySettings
+    from kompany.core.data_folder import FolderBusy, FolderInUse
+    from kompany.core.engine_parts.ops import RESTORE_RESTART_NOTE
+    from kompany.core.restore_cli import RestoreRefused, RestoreUnverified, restore_from_command_line
+    from kompany.state.backup import BackupIntegrityError, BackupUnderOtherKey
+    from kompany.state.db_guard import DescriptorCheckFailed, GuardedFileOpened
+
+    # Nothing may open the database before the raw copy and the lock: no engine here.
+    import sys
+
+    settings = KompanySettings.load(config)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    confirm = None
+    if interactive:
+        # Only a person at a terminal confirms; the sentence itself says what is confirmed and why.
+        def confirm(sentence: str) -> str:
+            console.print("[yellow]To go on, type this sentence exactly (it says what will be done):[/yellow]")
+            console.print(sentence)
+            return input("> ")
+
+    if keep_current:
+        from kompany.core.restore_cli import keep_current as keep
+
+        try:
+            kept = keep(settings.data_dir, confirm=confirm, interactive=interactive)
+        except (FolderInUse, FolderBusy, RestoreRefused, DescriptorCheckFailed, GuardedFileOpened) as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from exc
+        except Exception as exc:  # noqa: BLE001 -- one plain sentence, no traceback
+            console.print(f"[red]Keeping the current data stopped with an error ({type(exc).__name__}: {exc}). "
+                          "Run `kompany doctor` to see whether the mark of the restore is still there.[/red]")
+            raise typer.Exit(1) from exc
+        if as_json:
+            _emit_json(kept)
+            return
+        console.print(Panel(f"Kept the database after restore {kept['restore_id']}.\n"
+                            f"Its state is also in backup {kept['safety_backup_id']} (never removed automatically)."
+                            + (f"\n{kept['unopened_note']}" if kept.get("unopened_note") else ""),
+                            title="Restore"))
+        return
+    if not backup_id:
+        console.print("[red]Name the backup to restore (see `kompany backups`).[/red]")
+        raise typer.Exit(1)
     try:
-        result = engine.restore_backup(backup_id, actor=_cli_actor())
-    except FileNotFoundError as exc:
+        result = restore_from_command_line(settings.data_dir, backup_id, interactive=interactive,
+                                           after_failed_restore=after_failed_restore, confirm=confirm)
+    except (FileNotFoundError, FolderInUse, FolderBusy, BackupIntegrityError, BackupUnderOtherKey,
+            RestoreRefused, RestoreUnverified, DescriptorCheckFailed, GuardedFileOpened) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
+    except Exception as exc:  # noqa: BLE001 -- one plain sentence, no traceback
+        from kompany.core.engine_parts.ops import RestoreNotDone
+
+        if isinstance(exc, RestoreNotDone):
+            console.print(f"[red]{exc}[/red]")  # it says that the data is unchanged and names the extra backup
+        else:
+            # Everything after the commit is reported inside the answer, so an error here came before it.
+            console.print(f"[red]The restore did not happen ({type(exc).__name__}: {exc}); your data is unchanged."
+                          "[/red]")
+        raise typer.Exit(1) from exc
+    result["note"] = RESTORE_RESTART_NOTE
     if as_json:
         _emit_json(result)
         return
-    console.print(Panel(
-        f"Restored: {result['id']}\n"
-        f"Auto pre-restore: {result['auto_pre_restore_id']}\n"
-        f"Restored at: {result['restored_at']}\n"
-        f"{result.get('note', '')}",
-        title="Restore",
-    ))
+    lines = [f"Restored: {result['id']}"]
+    if result.get("auto_pre_restore_id"):
+        lines.append(f"Automatic backup made before: {result['auto_pre_restore_id']}")
+    if result.get("safety_raw_copy"):
+        lines.append("The database did not pass its own check, so no checked backup of it was possible; its files "
+                     f"as they were are kept in {result['safety_raw_copy']}")
+    if result.get("safety_backup_id"):
+        lines.append(f"The database as it was before this rescue is kept in backup {result['safety_backup_id']}")
+    from kompany.core.restore_cli import unopened_text
+
+    for label, key in (("In the database as it was", "safety_unopened_credentials"),
+                       ("In the backup written back", "backup_unopened_credentials"),
+                       ("In the restored database", "unopened_credentials")):
+        if result.get(key):
+            lines.append(f"{label}, {unopened_text(result[key])}")
+    if result.get("raw_copy"):
+        lines.append(f"Files as they were before: {result['raw_copy']}")
+    if result.get("changed_protected_settings") is not None:
+        lines.append(result["protected_note"])
+    if not result.get("checkpoint", {}).get("complete", False):
+        lines.append("The checkpoint did not finish; SQLite completes it the next time it opens the database.")
+    if result["other_programs"].get("note"):
+        lines.append(result["other_programs"]["note"])
+    lines.append(result["note"])
+    if result.get("after_restore_error"):
+        lines.append(result["after_restore_error"])
+        console.print(Panel("\n".join(lines), title="Restore (restored, but not fully checked)"))
+        raise typer.Exit(2)
+    console.print(Panel("\n".join(lines), title="Restore"))
 
 

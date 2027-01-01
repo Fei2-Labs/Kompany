@@ -18,6 +18,9 @@ export const MONEY_ACTIONS: ReadonlySet<string> = new Set([
   'envelope_topup',
   'budget_increase',
   'tool_action',
+  'paid_expense',
+  'ledger_reversal',
+  'founder_repayment',
 ]);
 
 const SHIP_GATE_ACTIONS: ReadonlySet<string> = new Set([

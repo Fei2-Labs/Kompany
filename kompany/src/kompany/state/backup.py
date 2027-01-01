@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
+
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+
+RESTORE_COPY_PREFIX = "kompany.db.restore-"
+#: Folder in the data folder for a restore's temporary copies (0700, files 0600).
+RESTORE_DIRNAME = ".kompany-restore"
+#: Label of the safety backup a rescue or ``--keep-current`` makes of the state after a restore.
+UNVERIFIED_LABEL = "unverified-state-after-restore"
+UNVERIFIED_NOTE = "unverified state after a restore"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -27,16 +38,37 @@ class BackupManager:
         self.db_path = data_dir / "kompany.db"
         self.backups_dir = data_dir / "backups"
         self.backups_dir.mkdir(parents=True, exist_ok=True)
+        # Set by the engine: gives the fingerprint of the live vault key (or
+        # None), recorded in every sidecar so a restore can tell keys apart.
+        self.key_fingerprint = None
 
-    def create_backup(self, label: str = "manual", kind: str = "manual") -> dict:
-        """Create a snapshot of the live database. Returns metadata dict."""
+    def create_backup(self, label: str = "manual", kind: str = "manual",
+                      source: sqlite3.Connection | None = None) -> dict:
+        """Create a snapshot of the live database. Returns metadata dict.
+
+        ``source``: an open connection to the live database to copy from (a
+        restore passes the connection that holds the database alone).
+        """
         ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
         slug = _slug(label)
-        backup_id = f"{ts}-{slug}"
+        base_id = f"{ts}-{slug}"
+        backup_id = base_id
         target = self.backups_dir / f"{backup_id}.db"
         sidecar = self.backups_dir / f"{backup_id}.json"
-
-        if self.db_path.exists():
+        n = 1
+        while target.exists() or sidecar.exists():
+            # Never write over another backup: a second one in the same second gets a suffix.
+            n += 1
+            backup_id = f"{base_id}-{n}"
+            target = self.backups_dir / f"{backup_id}.db"
+            sidecar = self.backups_dir / f"{backup_id}.json"
+        if source is not None:
+            dest = sqlite3.connect(str(target))
+            try:
+                source.backup(dest)
+            finally:
+                dest.close()
+        elif self.db_path.exists():
             src = sqlite3.connect(str(self.db_path))
             try:
                 dest = sqlite3.connect(str(target))
@@ -59,6 +91,9 @@ class BackupManager:
             "sha256": _sha256(target),
             "created_at": datetime.now(UTC).isoformat(),
         }
+        fingerprint = self.key_fingerprint() if callable(self.key_fingerprint) else None
+        if fingerprint:
+            meta["vault_key_fingerprint"] = fingerprint
         sidecar.write_text(json.dumps(meta, indent=2))
         return meta
 
@@ -70,6 +105,8 @@ class BackupManager:
                 meta = json.loads(sidecar.read_text())
             except (json.JSONDecodeError, OSError):
                 continue
+            if meta.get("label") == UNVERIFIED_LABEL:
+                meta["note"] = UNVERIFIED_NOTE  # kept until the operator deletes it
             records.append(meta)
         records.sort(key=lambda r: r.get("created_at", ""), reverse=True)
         return records
@@ -83,38 +120,101 @@ class BackupManager:
         except (json.JSONDecodeError, OSError):
             return None
 
-    def restore_backup(self, backup_id: str) -> dict:
-        """Restore a backup over the live db.
+    # -- the atomic restore (core/engine_parts/ops.py) -------------------------
 
-        The caller is responsible for closing the live connection BEFORE
-        calling this method and re-initializing dependent stores after.
+    def prepare_restore(self, backup_id: str) -> "PreparedRestore":
+        """Copy a snapshot next to the live database and make it ready.
+
+        The copy is checked (digest of the bytes, ``PRAGMA integrity_check``)
+        and brought to the current schema; the caller may write into it.
+        Nothing in the live database changes. Leftover copies of earlier,
+        cut-off restores are left alone (they are removed at the next start).
         """
+        from kompany.state.database import Database
+
         meta = self.get(backup_id)
         if meta is None:
             raise FileNotFoundError(f"Backup '{backup_id}' not found")
         source = Path(meta["path"])
         if not source.exists():
             raise FileNotFoundError(f"Backup file missing: {source}")
-        # Integrity gate (#44): bytes must match the recorded digest (legacy
-        # sidecars without one are only structurally checked), and SQLite
-        # itself must consider the file sound. Never overwrite a live db
-        # with a snapshot that fails either test.
-        verified = verify_backup(source, meta.get("sha256"))
+        log = source.with_name(source.name + "-wal")
+        if log.exists() and log.stat().st_size > 0:
+            raise BackupIntegrityError(
+                f"backup {source.name} has a write-ahead log next to it, so the file alone is not the "
+                "snapshot that was recorded; refusing to restore it. Nothing was changed"
+            )
+        work = self.data_dir / RESTORE_DIRNAME
+        work.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(work, 0o700)
+        # Leftovers of an earlier, cut-off restore are not touched here: the
+        # first program that holds the folder alone at its start removes them.
+        name = f"{RESTORE_COPY_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        copy = work / name
+        prepared = PreparedRestore(copy)
+        try:
+            _copy_synced(source, copy)
+            prepared.verified = verify_backup(copy, meta.get("sha256"))
+            prepared.db = Database(work, filename=name, shared=False)
+        except BaseException:
+            prepared.discard()
+            raise
+        prepared.meta = meta
+        return prepared
 
-        # Remove WAL/SHM sidecar files from previous live db so the restored
-        # snapshot is the sole source of truth.
-        for suffix in ("-wal", "-shm"):
-            sidecar = self.db_path.with_name(self.db_path.name + suffix)
-            if sidecar.exists():
-                sidecar.unlink()
 
-        shutil.copy2(source, self.db_path)
-        return {
-            "id": backup_id,
-            "restored_from": str(source),
-            "restored_at": datetime.now(UTC).isoformat(),
-            "verified": verified,
-        }
+class PreparedRestore:
+    """A checked, migrated copy of a snapshot, waiting to become live."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.db = None
+        self.meta: dict = {}
+        self.verified: dict = {}
+
+    def discard(self) -> None:
+        if self.db is not None:
+            with contextlib.suppress(Exception):
+                self.db.close()
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            with contextlib.suppress(OSError):
+                Path(str(self.path) + suffix).unlink()
+
+
+def _copy_synced(source: Path, target: Path) -> None:
+    """Copy into a new file that is 0600 from the moment it exists, then fsync."""
+    fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with source.open("rb") as src, os.fdopen(fd, "wb") as dst:
+        shutil.copyfileobj(src, dst, 1 << 20)
+        dst.flush()
+        os.fsync(dst.fileno())
+
+
+class BackupUnderOtherKey(RuntimeError):
+    """The snapshot's vault does not open with the live vault key."""
+
+
+class BackupVaultDamaged(BackupUnderOtherKey):
+    """Some stored credentials of the snapshot open with the live key and some do not."""
+
+
+def refuse_unless_vault_opens(db, vault_key, recorded_fingerprint=None, *, what: str = "this backup") -> None:
+    """Raise the true refusal when the incoming vault does not open completely with ``vault_key``."""
+    from kompany.state.vault_check import SOME_DO_NOT, check_vault, refusal_text
+
+    check = check_vault(db, vault_key, recorded_fingerprint)
+    if check.opens:
+        return
+    error = BackupVaultDamaged if check.status == SOME_DO_NOT else BackupUnderOtherKey
+    raise error(refusal_text(check, what=what))
+
+
+OTHER_KEY_TEXT = (
+    "this backup was made under another vault key: the live key does not open its stored "
+    "credentials, so restoring it would make them unreadable. Your data was not changed. The refusal "
+    "was noted in the audit log. To restore it, stop Kompany, put the vault key that was live when the "
+    "backup was made in place, start Kompany and restore again"
+)
 
 
 class BackupIntegrityError(RuntimeError):
@@ -148,7 +248,8 @@ def verify_backup(source: Path, expected_sha256: str | None) -> dict:
         # An empty placeholder from a pre-db backup restores to an empty db.
         return {"sha256": digest_ok, "integrity_check": True}
     try:
-        conn = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+        uri = Path(source).absolute().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
         try:
             row = conn.execute("PRAGMA integrity_check").fetchone()
         finally:

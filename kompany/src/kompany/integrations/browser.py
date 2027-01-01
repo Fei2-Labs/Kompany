@@ -117,6 +117,9 @@ def _run_script(
     env.update(cfg.extra_env)
     if extra_env:
         env.update(extra_env)
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('browser automation')
     proc = subprocess.run(
         [cfg.node_bin, str(script_path), *args],
         capture_output=True,

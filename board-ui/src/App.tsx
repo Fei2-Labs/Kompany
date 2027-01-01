@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Route, Routes, useMatch } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
+import { RestartBanner } from './components/RestartBanner';
 import { MobileBar, MobileDrawer, MobileTabs } from './components/MobileShell';
 import { CommandPalette } from './components/CommandPalette';
 import { Placeholder } from './panes/Placeholder';
@@ -54,6 +55,7 @@ export function App() {
       <MobileBar onOpenPalette={openPalette} onOpenMenu={openMenu} />
       <Sidebar onOpenPalette={openPalette} />
       <main className="content">
+        <RestartBanner />
         <Routes>
           <Route path="/" element={<Studio channel={channel} />} />
           <Route path="/board" element={<Board />} />

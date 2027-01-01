@@ -240,6 +240,9 @@ class AgenticChatMixin:
         if seed_context:
             prompt = f"Conversation so far:\n{seed_context}\n\nFounder: {prompt}"
 
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound("agent program for the chat")  # before the program starts
         try:
             result = runner.start(
                 prompt=prompt,

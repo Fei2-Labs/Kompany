@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -52,6 +54,9 @@ class FakeDebateResult:
 
 
 class FakeEngine:
+    def check_authority(self, *args, **kwargs):
+        return None  # the fake allows every entrance
+
     def __init__(self):
         self.settings = type(
             "Settings",
@@ -1883,11 +1888,14 @@ def test_sdk_backup_round_trip(monkeypatch):
 
     created = sdk.create_backup(label="manual")
     listed = sdk.list_backups()
-    restored = sdk.restore_backup(listed[0]["id"])
+    from kompany.core.restore_cli import RestoreRefused
+
+    # Restoring is done on the command line in this version; the SDK names it.
+    with pytest.raises(RestoreRefused, match="kompany restore"):
+        sdk.restore_backup(listed[0]["id"])
 
     assert created["label"] == "manual"
     assert listed[0]["id"] == "20260515T120000-manual"
-    assert restored["auto_pre_restore_id"]
 
 
 def test_api_credential_endpoints(monkeypatch):
@@ -1929,9 +1937,9 @@ def test_api_backup_endpoints(monkeypatch):
     assert create.json()["label"] == "manual"
     assert listing.status_code == 200
     assert listing.json()[0]["id"] == "20260515T120000-manual"
-    assert restore.status_code == 200
-    assert restore.json()["auto_pre_restore_id"]
-    assert missing.status_code == 404
+    # Restoring from the dashboard is not available in this version: 409 naming the command.
+    assert restore.status_code == 409 and "kompany restore" in restore.json()["detail"]
+    assert missing.status_code == 409
 
 
 def test_cli_credential_commands_json(monkeypatch):
@@ -1964,8 +1972,9 @@ def test_cli_credential_commands_json(monkeypatch):
     assert list_result.exit_code == 0
     assert json.loads(list_result.stdout)[0]["name"] == "telegram_bot_token"
     assert "secret-token" not in list_result.stdout
-    assert rotate_result.exit_code == 0
-    assert json.loads(rotate_result.stdout) == {"rotated": 1, "names": ["telegram_bot_token"]}
+    # The old command only points to `kompany vault rotate-key` and changes nothing.
+    assert rotate_result.exit_code == 1
+    assert "kompany vault rotate-key" in rotate_result.stdout
     assert "new-vault-key" not in rotate_result.stdout
     assert delete_result.exit_code == 0
     assert json.loads(delete_result.stdout) == {"name": "telegram_bot_token", "deleted": True}
@@ -1977,14 +1986,24 @@ def test_cli_backup_commands_json(monkeypatch):
 
     create = runner.invoke(cli_app, ["backup", "--label", "manual", "--json"])
     listing = runner.invoke(cli_app, ["backups", "--json"])
+    calls = []
+
+    def fake_restore(data_dir, backup_id, *, after_failed_restore=False, confirm=None, interactive=None):
+        calls.append(backup_id)
+        return {"id": backup_id, "restored": True, "auto_pre_restore_id": "auto-1", "raw_copy": None,
+                "checkpoint": {"complete": True}, "other_programs": {"checked": "none"}}
+
+    # The command restores without an engine (core/restore_cli.py); its wiring is tested here.
+    monkeypatch.setattr("kompany.core.restore_cli.restore_from_command_line", fake_restore)
     restore = runner.invoke(cli_app, ["restore", "20260515T120000-manual", "--json"])
 
     assert create.exit_code == 0
     assert json.loads(create.stdout)["label"] == "manual"
     assert listing.exit_code == 0
     assert json.loads(listing.stdout)[0]["id"] == "20260515T120000-manual"
-    assert restore.exit_code == 0
-    assert json.loads(restore.stdout)["auto_pre_restore_id"]
+    assert restore.exit_code == 0, restore.output
+    assert json.loads(restore.stdout)["auto_pre_restore_id"] == "auto-1"
+    assert calls == ["20260515T120000-manual"]
 
 
 def test_sdk_run_retrospective(monkeypatch):
@@ -2399,6 +2418,7 @@ def test_cli_status_json_output(monkeypatch):
     # Build/staleness block (#26) is environment-dependent; check shape only.
     build = body.pop("build")
     assert {"version", "commit", "stale", "newer_commits", "repo_head"} <= set(build)
+    assert body.pop("restart_required") is False
     assert body == {
         "company": "TestCo",
         "goal": "AI tools",

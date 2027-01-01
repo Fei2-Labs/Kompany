@@ -63,6 +63,17 @@ class TelegramNotifier:
             "text": self._format(event),
             "disable_web_page_preview": True,
         }).encode("utf-8")
+        from kompany.core.restart_needed import pending_text
+
+        if pending_text():
+            return NotificationDelivery(
+                adapter=self.adapter,
+                status="failed",
+                kind=event["kind"],
+                summary=event["summary"],
+                destination=self.chat_id,
+                error=pending_text(),
+            )
         req = request.Request(
             f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
             data=data,

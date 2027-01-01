@@ -187,6 +187,11 @@ class ApprovalsMixin:
     def authority_reason(self, actor, action: str, *, request: ApprovalRequest | None = None) -> str | None:
         """Why ``actor`` may not do ``action``; ``None`` when it may. Writes nothing."""
         from kompany.core.approval_identity import PROTECTED_SETTING, refusal
+        from kompany.core.restart_needed import pending_text
+
+        pending = pending_text()
+        if pending is not None:
+            return pending
 
         # Login, chat and vault settings: refusal() alone decides, so a local
         # browser always hears that the first login is set up in the terminal.
@@ -227,6 +232,10 @@ class ApprovalsMixin:
             directive_id=request.directive_id if request is not None else None,
             project_id=request.project_id if request is not None else None,
         )
+        from kompany.core.restart_needed import RESTART_TEXT, RestartRequired
+
+        if reason == RESTART_TEXT:
+            raise RestartRequired(reason)
         raise ApprovalRefused(reason)
 
     # -- installs without a dashboard token ---------------------------------
@@ -239,6 +248,9 @@ class ApprovalsMixin:
         A token that disappears later must not turn local approval without
         login back on; :meth:`_local_mode_refusal` reads this note.
         """
+        from kompany.config.workspaces import record_login_seen
+
+        record_login_seen(str(self.settings.data_dir))  # for every workspace on this computer
         if getattr(self, "_token_seen_cached", False):
             return
         self.db.execute(
@@ -326,6 +338,11 @@ class ApprovalsMixin:
                 "a dashboard token was set on this engine before and is missing now, "
                 f"so local approval without login stays off. {LOGIN_STEPS}"
             )
+        from kompany.config.workspaces import local_approval_blocker
+
+        blocked = local_approval_blocker(self.settings.data_dir, LOGIN_STEPS)
+        if blocked:
+            return blocked
         return None
 
     def approval_blocked_reason(self, request: ApprovalRequest) -> str | None:

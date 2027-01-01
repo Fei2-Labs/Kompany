@@ -294,9 +294,9 @@ def render_dashboard(snapshot: dict[str, Any]) -> str:
           headers: {{'Content-Type': 'application/json', Accept: 'application/json'}},
           body: JSON.stringify(payload),
         }});
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.detail || 'action failed');
-        if (actionResult) actionResult.textContent = JSON.stringify(payload, null, 2);
+        const answer = await response.json();
+        if (!response.ok) throw new Error(answer.detail || 'action failed');
+        if (actionResult) actionResult.textContent = JSON.stringify(answer, null, 2);
         await refreshDashboard();
       }} catch (error) {{
         if (actionResult) actionResult.textContent = `Action failed: ${{error.message}}`;

@@ -158,7 +158,8 @@ def test_rotate_key_route_refuses_without_a_dashboard_login(engine, state, calle
     assert _vault_value(engine, "telegram_bot_token") == OLD_VALUE
     assert new_key not in _audit_text(engine)
     if r.status_code == 403:
-        assert _refusals(engine)[-1]["setting"] == "vault_key"
+        rows = [d for d in audit_rows(engine, "approval.refused") if d.get("action") == "vault_key.rotate"]
+        assert rows and "kompany vault rotate-key" in rows[-1]["reason"]
 
 
 def test_without_a_login_no_caller_reaches_the_route_unrefused(engine):
@@ -202,15 +203,17 @@ def test_a_logged_in_dashboard_changes_protected_settings(engine, name):
     assert NEW_VALUE not in _audit_text(engine) and OLD_VALUE not in _audit_text(engine)
 
 
-def test_a_logged_in_dashboard_rotates_the_vault_key(engine):
+def test_a_logged_in_dashboard_is_told_to_rotate_on_the_command_line(engine):
     engine.credentials.set("telegram_bot_token", OLD_VALUE)
     _put_in_state(engine, "login")
+    old_key = engine.settings.vault_key
     new_key = Fernet.generate_key().decode()
     r = _send(_client(), "POST", "/credentials/rotate-key", {"headers": {}, "cookie": True}, {"new_vault_key": new_key})
-    assert r.status_code == 200, r.text
-    assert engine.settings.vault_key == new_key
+    assert r.status_code == 403, r.text
+    assert "kompany vault rotate-key" in r.json()["detail"]
+    assert engine.settings.vault_key == old_key
     assert _vault_value(engine, "telegram_bot_token") == OLD_VALUE
-    assert new_key not in _audit_text(engine)
+    assert new_key not in _audit_text(engine) and new_key not in r.text
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -259,10 +262,15 @@ def test_telegram_connect_with_the_login_changes_the_chat_list(engine, monkeypat
 
 
 def test_telegram_connect_without_a_login_keeps_an_unchanged_chat_list(engine, monkeypatch):
-    """Connecting the bot alone is not a protected change."""
+    """The bot token is protected too: a new bot needs the login, the same bot does not."""
     _patch_getme(monkeypatch)
     engine.credentials.set("telegram_allowed_chat_ids", "111")
     _put_in_state(engine, "no_login")
+    r = _send(_client(), "POST", "/integrations/telegram/connect", CALLERS["local_browser"],
+              {"bot_token": "123:example", "allowed_chat_ids": "111"})
+    assert r.status_code == 403, r.text
+    assert _vault_value(engine, "telegram_bot_token") is None
+    engine.credentials.set("telegram_bot_token", "123:example")
     r = _send(_client(), "POST", "/integrations/telegram/connect", CALLERS["local_browser"],
               {"bot_token": "123:example", "allowed_chat_ids": "111"})
     assert r.status_code == 200 and r.json()["ok"], r.text
@@ -309,19 +317,29 @@ def test_restore_with_the_login_works_and_says_to_restart(engine):
     r = _send(_client(), "POST", f"/backups/{backup['id']}/restore", {"headers": {}, "cookie": True})
     assert r.status_code == 200, r.text
     assert r.json()["restart_required"] is True
-    assert "Restart the engine" in r.json()["note"]
+    assert "Restart Kompany" in r.json()["note"]
     assert engine.credentials.get("telegram_allowed_chat_ids") == "111"
     restored = audit_rows(engine, "backup.restored")
     assert restored and restored[-1]["entrance"] == DASHBOARD
 
 
-@pytest.mark.parametrize("entrance", [CLI, SDK])
-def test_restore_from_the_terminal_and_the_sdk(engine, entrance):
+def test_restore_from_the_terminal(engine):
     backup = _changed_after_backup(engine)
     _put_in_state(engine, "no_login")
-    result = engine.restore_backup(backup["id"], actor=Actor(entrance))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert result["restart_required"] is True
     assert engine.credentials.get("telegram_allowed_chat_ids") == "111"
+
+
+def test_the_sdk_entrance_is_refused_by_the_engine_before_anything_happens(engine):
+    from kompany.core.restore_cli import SDK_REFUSAL, RestoreRefused
+
+    backup = _changed_after_backup(engine)
+    _put_in_state(engine, "no_login")
+    with pytest.raises(RestoreRefused) as refused:
+        engine.restore_backup(backup["id"], actor=Actor(SDK))
+    assert str(refused.value) == SDK_REFUSAL
+    assert engine.credentials.get("telegram_allowed_chat_ids") != "111"
 
 
 @pytest.mark.parametrize("entrance", [API, DASHBOARD_LOCAL, MCP, TELEGRAM])
@@ -329,14 +347,14 @@ def test_restore_refuses_other_entrances_in_the_engine(engine, entrance):
     backup = _changed_after_backup(engine)
     _put_in_state(engine, "login")
     with pytest.raises(ApprovalRefused):
-        engine.restore_backup(backup["id"], actor=Actor(entrance))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(entrance))
     assert engine.credentials.get("telegram_allowed_chat_ids") == "222"
 
 
 def test_restore_needs_an_actor(engine):
     backup = engine.create_backup(label="example")
     with pytest.raises(TypeError):
-        engine.restore_backup(backup["id"], actor=None)
+        engine._restore_for_dashboard(backup["id"], actor=None)
 
 
 def test_mcp_restore_is_refused(engine):
@@ -359,14 +377,14 @@ def test_the_cli_restore_says_to_restart(engine):
     engine.db.close()  # the command line restores while no engine runs on the data folder
     result = CliRunner().invoke(cli_app, ["restore", backup["id"]])
     assert result.exit_code == 0, result.output
-    assert "Restart the engine" in result.output
+    assert "Restart Kompany" in " ".join(result.output.split())
 
 
 def test_restore_keeps_the_note_that_a_token_was_seen(engine):
     backup = engine.create_backup(label="before-any-token")
     engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     assert engine.dashboard_token_was_set()
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert engine.dashboard_token_was_set()
     assert KompanyEngine().dashboard_token_was_set()
 
@@ -377,36 +395,38 @@ def test_restore_keeps_the_note_when_only_the_running_settings_had_a_token(engin
     engine.db.commit()
     engine._token_seen_cached = False
     engine.settings.web_dashboard_token = TOKEN
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert engine.dashboard_token_was_set()
 
 
 def test_a_restore_that_fails_after_the_swap_keeps_the_note(engine, monkeypatch):
     backup = engine.create_backup(label="before-any-token")
     engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
-    original = engine.backups.restore_backup
 
-    def swap_then_fail(backup_id):
-        original(backup_id)
-        raise OSError("example failure after the copy")
+    def fail(*_a, **_k):
+        raise OSError("example failure after the swap")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", swap_then_fail)
-    with pytest.raises(OSError):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+    # The swap is committed; a later step fails. The restore happened, so the
+    # answer says "restored" and names the failed step (it is no exception).
+    monkeypatch.setattr(type(engine), "_rebind_after_restore", fail)
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
+    assert result["restored"] is True
+    assert "example failure after the swap" in result["after_restore_error"]
     assert KompanyEngine().dashboard_token_was_set()
 
 
 def _pause_the_swap(engine, monkeypatch):
     """Make the file swap of a restore wait until the test lets it go."""
     entered, release = threading.Event(), threading.Event()
-    original = engine.backups.restore_backup
+    from kompany.core import restore_cli as _rc
+    original = _rc._swap
 
-    def slow_swap(backup_id):
+    def slow_swap(prepared, live):
         entered.set()
         assert release.wait(10)
-        return original(backup_id)
+        return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "restore_backup", slow_swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", slow_swap)
     return entered, release
 
 
@@ -419,7 +439,7 @@ def test_a_first_token_set_during_a_restore_waits_and_is_kept(engine, monkeypatc
 
     def restore():
         try:
-            engine.restore_backup(backup["id"], actor=Actor(CLI))
+            engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -439,9 +459,12 @@ def test_a_first_token_set_during_a_restore_waits_and_is_kept(engine, monkeypatc
     release.set()
     t_restore.join(10)
     t_token.join(10)
-    assert errors == []
-    assert engine.credentials.get("web_dashboard_token") == TOKEN
-    assert engine.dashboard_token_was_set()
+    # The token write waited; after the restore this process refuses it
+    # plainly until the restart. Nothing vanished without an error.
+    from kompany.core.restart_needed import RestartRequired
+
+    assert len(errors) == 1 and isinstance(errors[0], RestartRequired), errors
+    assert engine.credentials.get("web_dashboard_token") is None
 
 
 def test_two_restores_at_once_run_one_after_the_other(engine, monkeypatch):
@@ -453,7 +476,7 @@ def test_two_restores_at_once_run_one_after_the_other(engine, monkeypatch):
 
     def restore(backup_id):
         try:
-            results.append(engine.restore_backup(backup_id, actor=Actor(CLI))["id"])
+            results.append(engine._restore_for_dashboard(backup_id, actor=Actor(CLI))["id"])
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -468,11 +491,21 @@ def test_two_restores_at_once_run_one_after_the_other(engine, monkeypatch):
     release.set()
     t1.join(10)
     t2.join(10)
-    assert errors == []
-    assert results == [first["id"], second["id"]]
+    # The second restore waited, then is refused until the restart.
+    from kompany.core.restart_needed import RestartRequired
+
+    assert results == [first["id"]]
+    assert len(errors) == 1 and isinstance(errors[0], RestartRequired), errors
 
 
 # --- other engine objects for the same data folder in this process ----------------
+
+
+def _simulated_restart() -> None:
+    """After a restore the process refuses until it is restarted; a new process starts clean."""
+    from kompany.core.restart_needed import _reset_for_tests
+
+    _reset_for_tests()
 
 
 def _run(target, *args):
@@ -491,7 +524,7 @@ def _run(target, *args):
 
 
 def _restore_kwargs_runner(engine):
-    return lambda backup_id: engine.restore_backup(backup_id, actor=Actor(CLI))
+    return lambda backup_id: engine._restore_for_dashboard(backup_id, actor=Actor(CLI))
 
 
 def _no_write_vanished(name_engine_factory):
@@ -514,11 +547,17 @@ def test_a_first_token_through_an_engine_made_before_the_restore_is_refused_not_
     t_write, written = _run(lambda: second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI)))
     t_write.join(0.5)
     assert t_write.is_alive(), "the write through the other engine must wait for the restore"
+    t_close = None
     if close_second:
-        second.db.close()
+        # The restore holds every database object of the folder still, so the
+        # close waits for it too; it runs in its own thread.
+        t_close, _closed = _run(second.db.close)
     release.set()
     t_restore.join(20)
     t_write.join(20)
+    if t_close is not None:
+        t_close.join(20)
+        assert not t_close.is_alive()
     assert written and written[0][0] == "error", written
     from kompany.core.approval_identity import EngineOutdated
 
@@ -571,6 +610,11 @@ def test_an_engine_made_during_a_restore_waits_and_its_first_token_is_kept(engin
     assert restored and restored[0][0] == "ok", restored
     assert opened and opened[0][0] == "ok", opened
     second = opened[0][1]
+    from kompany.core.restart_needed import RestartRequired
+
+    with pytest.raises(RestartRequired):  # refused plainly until the restart, not lost
+        second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
+    _simulated_restart()
     second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     if close_second:
         second.db.close()
@@ -582,14 +626,23 @@ def test_a_restore_through_an_outdated_engine_is_refused(engine):
     first_backup = engine.create_backup(label="one")
     second = KompanyEngine()
     second.db.close()  # its connection is closed; the object is still outdated after the restore
-    engine.restore_backup(first_backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(first_backup["id"], actor=Actor(CLI))
     from kompany.core.approval_identity import EngineOutdated
 
     with pytest.raises(EngineOutdated):
-        second.restore_backup(first_backup["id"], actor=Actor(CLI))
-    with pytest.raises(EngineOutdated):
+        second._restore_for_dashboard(first_backup["id"], actor=Actor(CLI))
+    from kompany.core.approval_identity import VaultKeyRotationRefused
+    from kompany.core.restart_needed import RestartRequired
+
+    # The rotation checks the entrance first and refuses in the engine: either
+    # refusal is right here (item 1 rebuilds the rotation).
+    with pytest.raises((EngineOutdated, RestartRequired, VaultKeyRotationRefused)):
         second.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
-    # The engine that restored stays usable.
+    # The engine that restored refuses until the restart, then works.
+
+    with pytest.raises(RestartRequired):
+        engine.set_credential("telegram_allowed_chat_ids", "333", actor=Actor(CLI))
+    _simulated_restart()
     engine.set_credential("telegram_allowed_chat_ids", "333", actor=Actor(CLI))
     assert engine.credentials.get("telegram_allowed_chat_ids") == "333"
     # An engine opened again is current.
@@ -597,29 +650,29 @@ def test_a_restore_through_an_outdated_engine_is_refused(engine):
     again.set_credential("telegram_allowed_chat_ids", "444", actor=Actor(CLI))
 
 
-def test_a_restore_that_fails_after_the_swap_began_still_counts(engine, monkeypatch):
+def test_a_restore_whose_swap_failed_does_not_count(engine, monkeypatch):
+    """A failed swap changes nothing (one SQLite transaction), so no engine is outdated."""
+    from kompany.core.engine_parts.ops import RestoreNotDone
+
     backup = engine.create_backup(label="example")
     second = KompanyEngine()
 
-    def fail(_backup_id):
+    def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", fail)
-    with pytest.raises(OSError):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
-    from kompany.core.approval_identity import EngineOutdated
-
-    with pytest.raises(EngineOutdated):
-        second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
+    monkeypatch.setattr("kompany.core.restore_cli._swap", fail)
+    with pytest.raises(RestoreNotDone):
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
+    second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
 
 
 def test_a_restore_refused_before_the_swap_does_not_count(engine):
     backup = engine.create_backup(label="example")
     second = KompanyEngine()
     with pytest.raises(ApprovalRefused):
-        engine.restore_backup(backup["id"], actor=Actor(MCP))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(MCP))
     with pytest.raises(FileNotFoundError):
-        engine.restore_backup("no-such-backup", actor=Actor(CLI))
+        engine._restore_for_dashboard("no-such-backup", actor=Actor(CLI))
     second.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     assert second.credentials.get("web_dashboard_token") == TOKEN
 
@@ -667,10 +720,10 @@ def test_the_lock_is_free_after_every_error(engine, monkeypatch):
         engine.set_credential("web_dashboard_token", TOKEN, actor=Actor(API))
     assert _lock_is_free(engine)
     with pytest.raises(ApprovalRefused):
-        engine.restore_backup(backup["id"], actor=Actor(MCP))
+        engine._restore_for_dashboard(backup["id"], actor=Actor(MCP))
     assert _lock_is_free(engine)
     with pytest.raises(FileNotFoundError):
-        engine.restore_backup("no-such-backup", actor=Actor(CLI))
+        engine._restore_for_dashboard("no-such-backup", actor=Actor(CLI))
     assert _lock_is_free(engine)
     original = engine.audit.record
 
@@ -684,16 +737,17 @@ def test_the_lock_is_free_after_every_error(engine, monkeypatch):
         engine.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     monkeypatch.setattr(engine.audit, "record", original)
     assert _lock_is_free(engine)
-    real_swap = engine.backups.restore_backup
-    monkeypatch.setattr(engine.backups, "restore_backup", lambda _id: (_ for _ in ()).throw(OSError("example")))
-    with pytest.raises(OSError):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
-    monkeypatch.setattr(engine.backups, "restore_backup", real_swap)
-    assert _lock_is_free(engine)
-    from kompany.core.approval_identity import EngineOutdated
+    from kompany.core import restore_cli as _rc
+    real_swap = _rc._swap
+    monkeypatch.setattr("kompany.core.restore_cli._swap", lambda _p, _l: (_ for _ in ()).throw(OSError("example")))
+    from kompany.core.engine_parts.ops import RestoreNotDone
 
-    with pytest.raises(EngineOutdated):
-        second.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
+    with pytest.raises(RestoreNotDone):
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
+    monkeypatch.setattr("kompany.core.restore_cli._swap", real_swap)
+    assert _lock_is_free(engine)
+    # The swap did not happen, so the other engine object is not outdated.
+    second.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     assert _lock_is_free(engine)
 
 
@@ -738,16 +792,17 @@ def test_a_forked_child_does_not_inherit_a_held_lock(engine):
 def _inside_the_swap(engine, monkeypatch, action):
     """Run ``action()`` in the restoring thread, inside the file swap; return what it gave."""
     seen: list = []
-    original = engine.backups.restore_backup
+    from kompany.core import restore_cli as _rc
+    original = _rc._swap
 
-    def swap(backup_id):
+    def swap(prepared, live):
         try:
             seen.append(("ok", action()))
         except BaseException as exc:  # noqa: BLE001
             seen.append(("error", exc))
-        return original(backup_id)
+        return original(prepared, live)
 
-    monkeypatch.setattr(engine.backups, "restore_backup", swap)
+    monkeypatch.setattr("kompany.core.restore_cli._swap", swap)
     return seen
 
 
@@ -777,7 +832,7 @@ def test_an_engine_opened_inside_the_swap_is_refused_at_once(engine, monkeypatch
         return nested
 
     seen = _inside_the_swap(engine, monkeypatch, open_and_write)
-    result = engine.restore_backup(backup["id"], actor=Actor(CLI))
+    result = engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert seen and seen[0][0] == "error", seen
     assert "restore of this data folder is running in this same thread" in str(seen[0][1])
     from kompany.core.approval_identity import RestoreRunning
@@ -786,7 +841,8 @@ def test_an_engine_opened_inside_the_swap_is_refused_at_once(engine, monkeypatch
     assert result["restart_required"] is True
     engine.db.close()
     assert _token_rows_from_a_fresh_process(engine) == 0
-    after = KompanyEngine()  # after the restore, opening works again
+    _simulated_restart()
+    after = KompanyEngine()  # after the restore and a restart, opening works again
     after.set_credential("web_dashboard_token", TOKEN, actor=Actor(CLI))
     assert after.dashboard_token_was_set()
 
@@ -796,19 +852,21 @@ def test_a_protected_change_and_a_second_restore_in_the_restoring_thread_are_ref
     seen_change = _inside_the_swap(
         engine, monkeypatch, lambda: engine.set_credential("telegram_chat_id", "1", actor=Actor(CLI))
     )
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert seen_change and seen_change[0][0] == "error", seen_change
     assert "running in this same thread" in str(seen_change[0][1])
     monkeypatch.undo()
+    _simulated_restart()
     seen_restore = _inside_the_swap(
-        engine, monkeypatch, lambda: engine.restore_backup(backup["id"], actor=Actor(CLI))
+        engine, monkeypatch, lambda: engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     )
-    engine.restore_backup(backup["id"], actor=Actor(CLI))
+    engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert seen_restore and seen_restore[0][0] == "error", seen_restore
     from kompany.core.approval_identity import RestoreRunning
 
     assert isinstance(seen_change[0][1], RestoreRunning) and isinstance(seen_restore[0][1], RestoreRunning)
-    # The restore's own work went on, and afterwards everything works again.
+    # The restore's own work went on, and after a restart everything works again.
+    _simulated_restart()
     engine.set_credential("telegram_chat_id", "2", actor=Actor(CLI))
     assert engine.credentials.get("telegram_chat_id") == "2"
 
@@ -816,12 +874,14 @@ def test_a_protected_change_and_a_second_restore_in_the_restoring_thread_are_ref
 def test_the_restoring_thread_is_forgotten_after_a_failed_restore(engine, monkeypatch):
     backup = engine.create_backup(label="example")
 
-    def fail(_backup_id):
+    def fail(_prepared, _live):
         raise OSError("example failure in the swap")
 
-    monkeypatch.setattr(engine.backups, "restore_backup", fail)
-    with pytest.raises(OSError):
-        engine.restore_backup(backup["id"], actor=Actor(CLI))
+    monkeypatch.setattr("kompany.core.restore_cli._swap", fail)
+    from kompany.core.engine_parts.ops import RestoreNotDone
+
+    with pytest.raises(RestoreNotDone):
+        engine._restore_for_dashboard(backup["id"], actor=Actor(CLI))
     assert engine._data_folder().restoring_thread is None
     KompanyEngine().set_credential("telegram_chat_id", "1", actor=Actor(CLI))
 
@@ -922,19 +982,14 @@ def test_a_rolled_back_write_leaves_the_running_settings_as_they_were(engine, mo
     assert engine.dashboard_token_was_set()
 
 
-def test_a_rolled_back_key_rotation_keeps_the_old_key(engine, monkeypatch):
+def test_a_rotation_through_the_engine_changes_nothing(engine):
+    from kompany.core.approval_identity import VaultKeyRotationRefused
+
     engine.set_credential("telegram_bot_token", OLD_VALUE, actor=Actor(CLI))
     old_key = engine.settings.vault_key
-
-    def failing_rotate(new_key):
-        engine.db.execute("UPDATE credential_vault SET ciphertext = 'x'")
-        raise RuntimeError("example rotation failure")
-
-    monkeypatch.setattr(engine.credentials, "rotate_key", failing_rotate)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(VaultKeyRotationRefused):
         engine.rotate_credential_key(Fernet.generate_key().decode(), actor=Actor(CLI))
     assert engine.settings.vault_key == old_key
-    assert engine.credentials.vault_key == old_key
     assert engine.credentials.get("telegram_bot_token") == OLD_VALUE
 
 

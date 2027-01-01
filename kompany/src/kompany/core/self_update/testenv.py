@@ -44,6 +44,9 @@ def _venv_python(venv: Path) -> Path:
 
 def _can_run_suite(python: str) -> bool:
     """The interpreter already has the test runner and the API extras."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update test probe")
     try:
         probe = subprocess.run([python, "-c", "import pytest, fastapi"],
                                capture_output=True, timeout=60)
@@ -58,6 +61,9 @@ def ensure_test_python(data_dir: Path | str, clone: Path) -> Path:
     A dev checkout's interpreter usually has everything, so it is used as is.
     Only a release venv (no pytest, no API extras) gets the dedicated venv.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("package install for the self-update tests")  # pip reaches the package index
     if _can_run_suite(sys.executable):
         return Path(sys.executable)
     pkg = clone / "kompany"

@@ -104,6 +104,8 @@ def workspace_create(
         f"Created workspace [cyan]{entry['name']}[/cyan] at {entry['data_dir']}\n"
         f"Next: kompany workspace switch {entry['name']}  # then onboard"
     )
+    for warning in entry.get("warnings", []):
+        console.print(f"[yellow]{warning}[/yellow]")
 
 
 @workspace_app.command("remove")

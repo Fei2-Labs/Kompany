@@ -8,6 +8,9 @@ results before starting new work.
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from typer.testing import CliRunner
 
 from kompany.core.approval_identity import Actor
@@ -16,6 +19,20 @@ from tests import process_race, race_workers
 from tests.test_engine import _approve_packet, _wire_packet_execution, engine  # noqa: F401
 
 FOUNDER = Actor("dashboard")
+
+
+@pytest.fixture(autouse=True)
+def _vault_ready_for_child_engines(engine):  # noqa: F811
+    from kompany.state import vault_keyring as kr
+    from cryptography.fernet import Fernet
+
+    data_dir = Path(engine.settings.data_dir)
+    if kr.load_keyring(data_dir) is None:
+        key = Fernet.generate_key().decode()
+        kr.save_keyring(data_dir, kr.new_ring(key, "generated"))
+        kr.set_key_file(data_dir, key)
+        kr.write_db_fingerprint(engine.db, key)
+        engine.db.commit()
 
 
 def _ready(e):

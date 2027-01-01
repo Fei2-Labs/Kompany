@@ -27,6 +27,9 @@ _GIT_IDENTITY = [
 def _git(
     repo: Path, *args: str, identity: bool = False
 ) -> subprocess.CompletedProcess[str]:
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     cmd = ["git", "-C", str(repo)]
     if identity:
         cmd += _GIT_IDENTITY
@@ -40,6 +43,9 @@ def _stderr_tail(proc: subprocess.CompletedProcess[str], limit: int = 300) -> st
 
 def default_branch(clone: Path) -> str:
     """``main`` when it exists, else ``master``."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     proc = _git(clone, "rev-parse", "--verify", "--quiet", "refs/heads/main")
     return "main" if proc.returncode == 0 else "master"
 
@@ -53,6 +59,9 @@ def ensure_clone(data_dir: Path | str, source_hint: Path | None = None) -> Path:
     clone of the source checkout itself. Raises :class:`RuntimeError`
     only when every clone attempt fails.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     target = Path(data_dir) / "self_update" / "repo"
     if (target / ".git").exists():
         _git(target, "fetch", "origin")  # best-effort; offline is fine
@@ -89,6 +98,9 @@ def ensure_clone(data_dir: Path | str, source_hint: Path | None = None) -> Path:
 
 def start_branch(clone: Path, name: str) -> None:
     """Check out a fresh branch ``name`` off the up-to-date default branch."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     base = default_branch(clone)
     proc = _git(clone, "checkout", base)
     if proc.returncode != 0:
@@ -110,6 +122,9 @@ def diff_stats(clone: Path) -> tuple[list[str], str]:
     tree's ``git status --porcelain`` paths; the summary string is
     ``git diff --stat <base>`` (working tree + commits vs base).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     base = default_branch(clone)
     files: set[str] = set()
     diff = _git(clone, "diff", "--name-only", f"{base}...HEAD")
@@ -138,6 +153,9 @@ def commit_all(clone: Path, message: str) -> bool:
 
     Returns ``False`` when there is nothing to commit.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     _git(clone, "add", "-A")
     status = _git(clone, "status", "--porcelain")
     if status.returncode == 0 and not status.stdout.strip():
@@ -148,6 +166,9 @@ def commit_all(clone: Path, message: str) -> bool:
 
 def discard_branch(clone: Path, name: str) -> None:
     """Drop branch ``name`` (T3 abort path). Best-effort, never raises."""
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update (git)")
     _git(clone, "checkout", default_branch(clone))
     _git(clone, "branch", "-D", name)
 
@@ -159,6 +180,9 @@ def push_branch(clone: Path, name: str) -> tuple[bool, str]:
     ``(ok, detail)``; auth/network failures surface in ``detail`` instead
     of raising (the effect records them on the proposal).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('self-update (git push)')
     if name in ("main", "master"):
         return False, "refusing to push a default branch"
     proc = _git(clone, "push", "origin", name)
@@ -174,6 +198,9 @@ def create_pr(clone: Path, name: str, title: str, body: str) -> tuple[str | None
     expected condition — recorded, never raised. ``--head`` pins the
     branch so gh never guesses.
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound('self-update (pull request)')
     try:
         proc = subprocess.run(
             [

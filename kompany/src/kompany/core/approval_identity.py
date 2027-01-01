@@ -45,6 +45,7 @@ SESSIONS_END = "sessions_end"
 
 # Settings that decide who may log in or talk to the engine.
 PROTECTED_CREDENTIALS = frozenset({
+    "telegram_bot_token",
     "telegram_chat_id",
     "telegram_allowed_chat_ids",
     "web_dashboard_token",
@@ -92,6 +93,19 @@ class EngineOutdated(ApprovalRefused):
 
 class RestoreRunning(ApprovalRefused):
     """A restore of this data folder runs in the calling thread."""
+
+
+class VaultKeyRotationRefused(ApprovalRefused):
+    """The vault key cannot be rotated from here (for example it comes from the environment)."""
+
+
+VAULT_KEY_FROM_ENVIRONMENT_TEXT = (
+    "the vault key comes from KOMPANY_VAULT_KEY (or was handed to the engine directly), which "
+    "Kompany cannot change; nothing was changed. To rotate it: stop the engine, save the current "
+    "key in .vault-master.key in the data folder (readable only by your user), remove "
+    "KOMPANY_VAULT_KEY, start the engine, rotate, and put the new key from that file into "
+    "KOMPANY_VAULT_KEY again if you use it"
+)
 
 
 RESTORE_RUNNING_TEXT = (
@@ -416,5 +430,5 @@ __all__ = [
     "API", "APPROVE", "AUTO_APPROVE_POLICY", "Actor", "ApprovalRefused", "CLI", "DASHBOARD",
     "DASHBOARD_LOCAL", "ENTRANCES", "EXECUTE_APPROVED", "SESSIONS_END", "MCP", "OWNER", "POLICY_LOOSEN",
     "PROTECTED_CREDENTIALS", "PROTECTED_SETTING", "SDK", "SESSION_GO", "SYSTEM", "TELEGRAM",
-    "EngineOutdated", "FIRST_LOGIN_IN_TERMINAL", "RESTORE_RUNNING_TEXT", "RestoreRunning", "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
+    "EngineOutdated", "VaultKeyRotationRefused", "VAULT_KEY_FROM_ENVIRONMENT_TEXT", "FIRST_LOGIN_IN_TERMINAL", "RESTORE_RUNNING_TEXT", "RestoreRunning", "LOCAL_APPROVABLE", "LOGIN_STEPS", "allowed_host_names", "local_approval_off_reason", "LEGACY_STARTED", "execution_state", "release_state", "refusal", "require_actor", "resolver_label",
 ]

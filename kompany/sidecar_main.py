@@ -58,7 +58,24 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(list(sys.argv[1:] if argv is None else argv))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["lock-probe"]:
+        # Internal: the restore asks from another process whether its
+        # database lock still holds (the packaged app has no python).
+        from kompany.state.lock_probe import main as lock_probe_main
+
+        return lock_probe_main(raw[1:])
+    if raw[:1] == ["keychain-probe"]:
+        # Internal: read the vault key from the keychain once, in a child.
+        from kompany.state.keychain_probe import main as keychain_probe_main
+
+        return keychain_probe_main()
+    if raw[:1] == ["keychain-delete"]:
+        # Internal: delete the compromised keychain entry in a child, after reading it again.
+        from kompany.core.keychain_cleanup import main as keychain_delete_main
+
+        return keychain_delete_main()
+    args = _parse_args(raw)
 
     from kompany.interfaces.server_boot import run_server
 

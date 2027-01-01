@@ -30,6 +30,9 @@ def registry(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMPANY_WORKSPACES_FILE", str(reg))
     monkeypatch.setenv("KOMPANY_WORKSPACES_ROOT", str(tmp_path / "ws-root"))
     monkeypatch.delenv("KOMPANY_DATA_DIR", raising=False)
+    # The seeded "default" workspace is ~/.kompany; a switch writes into the
+    # workspace's folder, so ~ must be a throw-away folder here.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     return reg
 
 
@@ -64,7 +67,7 @@ def test_register_set_active_remove_roundtrip(registry, tmp_path):
 
     # Remove keeps data on disk — entry-only.
     data_dir = tmp_path / "a"
-    data_dir.mkdir()
+    data_dir.mkdir(exist_ok=True)  # the switch made the folder for its note
     (data_dir / "kompany.db").write_text("precious")
     workspaces.set_active("default")
     removed = workspaces.remove("brand-a")

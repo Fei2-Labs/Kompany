@@ -36,8 +36,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from kompany.core.restart_needed import refuse_outbound
 from kompany.state.export_bundle import (
+    BundleKeyMismatch,
     BundlePassphraseError,
+    ExportRefused,
     create_bundle,
     import_bundle,
     read_bundle_header,
@@ -99,6 +102,7 @@ class RemoteBackupConfig:
 
 def _s3_client(cfg: RemoteBackupConfig):
     """Lazy-create a boto3 S3 client."""
+    refuse_outbound("remote backup S3")
     try:
         import boto3
     except ImportError as exc:
@@ -127,22 +131,37 @@ def upload_bundle(
 ) -> dict:
     """Create an encrypted bundle and upload it to remote storage.
 
+    ``create_bundle`` proves that the bundle's vault key opens its database before there is a
+    bundle. After the upload the stored size is compared; an incomplete object is deleted and
+    reported, never counted as a backup, and nothing old is pruned for it (E2).
+
     Returns metadata: ``{key, size_bytes, created_at, retained}``.
     Best-effort retention pruning runs after a successful upload.
     """
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     created_at = datetime.now(UTC)
     # Stage the bundle inside the (0700) data dir with a 0600 temp file —
     # never in world-readable /tmp (security audit 2026-09-04).
     import tempfile
+    import time
 
+    for left in Path(data_dir).glob("_remote_backup-*.kmp*"):   # of a run that was cut off
+        try:
+            if time.time() - left.stat().st_mtime > 3600:
+                left.unlink()
+        except OSError:
+            pass
     fd, tmp_name = tempfile.mkstemp(prefix="_remote_backup-", suffix=".kmp", dir=str(data_dir))
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
         meta = create_bundle(data_dir, cfg.passphrase, out_path=tmp_path)
         bundle_bytes = Path(meta["path"]).read_bytes()
+    except ExportRefused as exc:
+        raise RemoteBackupError(str(exc)) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
     key = _bundle_key(cfg, created_at)
@@ -152,18 +171,33 @@ def upload_bundle(
         Body=bundle_bytes,
         ContentType="application/octet-stream",
     )
+    _check_uploaded(cfg, client, key, len(bundle_bytes))
     pruned = _prune_old(cfg, client)
     return {
         "key": key,
         "size_bytes": len(bundle_bytes),
         "created_at": created_at.isoformat(),
         "files": meta.get("files", []),
+        "vault_key_fingerprint": meta.get("vault_key_fingerprint"),
         "pruned": pruned,
     }
 
 
+def _check_uploaded(cfg: RemoteBackupConfig, client, key: str, size: int) -> None:
+    listed = client.list_objects_v2(Bucket=cfg.bucket, Prefix=key).get("Contents", [])
+    stored = next((o["Size"] for o in listed if o["Key"] == key), None)
+    if stored == size:
+        return
+    if stored is not None:
+        client.delete_objects(Bucket=cfg.bucket, Delete={"Objects": [{"Key": key}]})
+    raise RemoteBackupError(f"the upload is not complete ({stored or 0} of {size} bytes stored); there is no new "
+                            "remote backup, older ones were kept. Run it again")
+
+
 def _prune_old(cfg: RemoteBackupConfig, client) -> int:
     """Delete bundles beyond ``retain`` count. Returns number deleted."""
+
+    refuse_outbound('remote backup')
     if cfg.retain <= 0:
         return 0
     try:
@@ -190,6 +224,8 @@ def _prune_old(cfg: RemoteBackupConfig, client) -> int:
 
 def list_remote_bundles(cfg: RemoteBackupConfig, *, client=None) -> list[dict]:
     """List remote bundles newest first."""
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     resp = client.list_objects_v2(
@@ -220,6 +256,8 @@ def download_bundle(
     client=None,
 ) -> dict:
     """Download a remote bundle to ``out_path``. Returns metadata."""
+
+    refuse_outbound('remote backup')
     if client is None:
         client = _s3_client(cfg)
     out_path = Path(out_path).expanduser()
@@ -257,17 +295,26 @@ def restore_from_remote(
     client.download_fileobj(cfg.bucket, key, buf)
     buf.seek(0)
     data_dir = Path(data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = data_dir / "_remote_restore.kmp"
-    tmp_path.write_bytes(buf.getvalue())
+    import shutil
+    import tempfile
+
+    # The downloaded bundle waits in a private folder outside the target, so a
+    # refused restore leaves the target as it was (not there if it was not there).
+    work = Path(tempfile.mkdtemp(prefix="kompany-remote-restore-"))
+    tmp_path = work / "_remote_restore.kmp"
     try:
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(buf.getvalue())
         result = import_bundle(tmp_path, cfg.passphrase, data_dir, force=force)
+    except BundleKeyMismatch as exc:
+        raise RemoteBackupError(str(exc)) from exc
     except BundlePassphraseError as exc:
         raise RemoteBackupError(
             "Remote bundle passphrase mismatch — check remote_backup.passphrase"
         ) from exc
     finally:
-        tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
     result["restored_from_key"] = key
     return result
 

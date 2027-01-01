@@ -198,6 +198,37 @@ def web(
     ))
 
 
+def _engine_or_offline_report(config, as_json: bool):
+    """The engine; when it cannot start (a restore or the vault key needs attention), say why without it."""
+    from kompany.core.restore_cli import RestoreUnverified
+    from kompany.core.vault_start import VaultStartRefused
+
+    try:
+        return _get_engine(config)
+    except (RestoreUnverified, VaultStartRefused) as exc:
+        from kompany.config.settings import KompanySettings
+        from kompany.core.restore_cli import read_mark, rescue_command
+        from kompany.core.vault_admin import status as vault_status
+
+        data_dir = KompanySettings.load(config).data_dir
+        mark = read_mark(data_dir)
+        report = {"engine": "cannot start", "reason": str(exc), "vault": vault_status(data_dir),
+                  "restore_mark": ({"attempts": [{k: a.get(k) for k in ("kind", "backup_id", "auto_backup_id",
+                                                                     "safety_backup_id", "started_at")}
+                                                 for a in mark.get("attempts", [])],
+                                    "command": rescue_command(mark)} if mark else None)}
+        if as_json:
+            _emit_json(report)
+        else:
+            console.print(f"[red]Kompany cannot start:[/red] {exc}")
+            if mark:
+                console.print(f"Restore not checked yet ({len(mark.get('attempts', []))} attempt(s)); command: "
+                              f"{rescue_command(mark)}")
+            console.print(f"Vault: database key {report['vault']['database_key']}, key file "
+                          f"{report['vault']['key_file']}")
+        raise typer.Exit(1) from exc
+
+
 @app.command()
 def status(
     config: str = typer.Option(None, "--config", "-c"),
@@ -206,7 +237,7 @@ def status(
     """Show company status."""
     from kompany.core.status_ops import build_status
 
-    engine = _get_engine(config)
+    engine = _engine_or_offline_report(config, as_json)
     payload = build_status(engine)
     if not payload["ticker"]["running"]:
         # This process's engine never starts a ticker; the daemon's does.
@@ -252,6 +283,8 @@ def status(
     table.add_row("AI Costs", f"${payload['total_ai_costs']:.4f}")
     table.add_row("Active Projects", str(payload["active_projects"]))
     table.add_row("Ticker", ticker_line)
+    table.add_row("Restart needed", "yes: a backup was restored; restart Kompany" if payload.get("restart_required")
+                  else "no")
     console.print(table)
 
 
@@ -299,7 +332,7 @@ def doctor(
 
     from kompany.core.doctor import render_tree
 
-    engine = _get_engine(config)
+    engine = _engine_or_offline_report(config, as_json)
     report = engine.doctor()
     if as_json:
         _emit_json(report)

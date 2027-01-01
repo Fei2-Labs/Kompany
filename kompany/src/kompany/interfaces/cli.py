@@ -59,8 +59,11 @@ from kompany.interfaces.cli_self_update import self_update_app  # noqa: E402
 from kompany.interfaces.cli_skills import skills_app  # noqa: E402
 from kompany.interfaces.cli_update import update_app  # noqa: E402
 from kompany.interfaces.cli_workspace import workspace_app  # noqa: E402
+from kompany.interfaces.cli_vault import vault_app  # noqa: E402
+from kompany.interfaces.cli_parts.timing import timing_app  # noqa: E402
 
 app.add_typer(anima_app, name="anima")
+app.add_typer(vault_app, name="vault")
 app.add_typer(report_app, name="report")
 app.add_typer(channels_app, name="channels")
 app.add_typer(daemon_app, name="daemon")
@@ -72,6 +75,7 @@ app.add_typer(self_update_app, name="self-update")
 app.add_typer(skills_app, name="skills")
 app.add_typer(update_app, name="update")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(timing_app, name="timing")
 
 from kompany.interfaces.cli_parts import (  # noqa: E402,F401
     ops as _cli_ops,

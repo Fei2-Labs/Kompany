@@ -42,6 +42,45 @@ from kompany.interfaces.api_guard import ApiAccessGuard  # noqa: E402
 app.add_middleware(ApiAccessGuard)
 
 
+class _MaintenanceGate:
+    """While a restore runs (and until the restart): 503 for new requests; count running ones."""
+
+    _LONG_LIVED = ("/events",)  # streams are not waited for
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.inner(scope, receive, send)
+        from kompany.core import maintenance
+
+        path = scope.get("path", "")
+        if maintenance.active() and path != "/health":
+            # After a restore the banner still reads /status (only the restart flag); during the
+            # restore and its wait /status stays closed, and the old login cookie may no longer fit.
+            if path == "/status":
+                from kompany.core.restart_needed import pending_text
+
+                if pending_text() is not None:
+                    from fastapi.responses import JSONResponse
+
+                    return await JSONResponse({"restart_required": True})(scope, receive, send)
+            from fastapi.responses import JSONResponse
+
+            return await JSONResponse({"detail": maintenance.text()}, status_code=503)(scope, receive, send)
+        if path.startswith(self._LONG_LIVED):
+            return await self.inner(scope, receive, send)
+        maintenance.request_started()
+        try:
+            return await self.inner(scope, receive, send)
+        finally:
+            maintenance.request_finished()
+
+
+app.add_middleware(_MaintenanceGate)
+
+
 from kompany.core.approval_identity import ApprovalRefused  # noqa: E402
 
 
@@ -51,6 +90,30 @@ async def _approval_refused(_request, exc: ApprovalRefused):  # noqa: ANN001
     from fastapi.responses import JSONResponse
 
     return JSONResponse({"detail": f"refused: {exc}"}, status_code=403)
+
+
+from kompany.core.data_folder import FolderBusy, FolderInUse  # noqa: E402
+
+
+@app.exception_handler(FolderInUse)
+@app.exception_handler(FolderBusy)
+async def _folder_not_free(_request, exc: Exception):  # noqa: ANN001
+    """A restore could not hold the data folder: 409 with the reason; nothing changed."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+from kompany.state.credentials import CredentialDoesNotOpen  # noqa: E402
+
+
+@app.exception_handler(CredentialDoesNotOpen)
+async def _credential_does_not_open(_request, exc: CredentialDoesNotOpen):  # noqa: ANN001
+    """The feature needs a stored credential the vault key does not open: 409 with the command to set it."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
 
 # CORS (07-14 cloud-deploy): when the engine runs on a VPS, the
 # kompany-world UI and other browser clients need cross-origin access.
@@ -134,6 +197,7 @@ from kompany.interfaces.api_parts import (  # noqa: E402
     system as _system,
     update as _update,
     reports as _reports,
+    timing as _timing,
 )
 
 _API_PART_MODULES = (
@@ -154,6 +218,7 @@ _API_PART_MODULES = (
     _evolution,
     _update,
     _reports,
+    _timing,
 )
 
 for _part in _API_PART_MODULES:

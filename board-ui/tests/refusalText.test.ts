@@ -1,35 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deleteCredential, setCredential } from '../src/api/client';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { ROTATION_NOTE } from '../src/panes/settings/CredentialsCard';
 
-function answer(status: number, statusText: string, body: unknown): Response {
-  return new Response(typeof body === 'string' ? body : JSON.stringify(body), {
-    status,
-    statusText,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-describe('a refused settings change', () => {
-  const refusal = 'refused: the first dashboard login is set up in the terminal or in config.yaml. (example)';
-
-  it('shows the engine text when a value is saved', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => answer(403, 'Forbidden', { detail: refusal })));
-    await expect(setCredential('web_dashboard_token', 'example-value')).rejects.toThrow(refusal);
+// The vault key is rotated on the command line only: the card has no key field and names the command.
+describe('vault key rotation on the dashboard', () => {
+  it('names the command and the compromised flow', () => {
+    expect(ROTATION_NOTE).toContain('kompany vault rotate-key');
+    expect(ROTATION_NOTE).toContain('kompany vault rotate-key --compromised');
+    expect(ROTATION_NOTE).toContain('every Kompany program stopped');
   });
 
-  it('shows the engine text when a value is deleted', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => answer(403, 'Forbidden', { detail: refusal })));
-    await expect(deleteCredential('telegram_chat_id')).rejects.toThrow(refusal);
-  });
-
-  it('keeps the status line for other failures', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => answer(403, 'Forbidden', { detail: 'cross-origin request refused' })));
-    await expect(setCredential('custom_base_url', 'x')).rejects.toThrow('/credentials → 403 Forbidden');
-    vi.stubGlobal('fetch', vi.fn(async () => answer(500, 'Internal Server Error', 'not json')));
-    await expect(setCredential('custom_base_url', 'x')).rejects.toThrow('/credentials → 500 Internal Server Error');
+  it('has no key field and never sends a key', () => {
+    const card = readFileSync(new URL('../src/panes/settings/CredentialsCard.tsx', import.meta.url), 'utf8');
+    const client = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8');
+    expect(card).not.toMatch(/New vault key|type="password"[^]*newKey|rotateCredentialKey/);
+    expect(client).not.toContain('/credentials/rotate-key');
+    expect(client).not.toContain('new_vault_key');
   });
 });

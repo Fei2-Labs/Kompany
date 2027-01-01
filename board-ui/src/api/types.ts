@@ -253,6 +253,8 @@ export interface LlmSpendSummary {
 
 /** `GET /status` — the LLM-free metrics-strip source (core/status_ops.py). */
 export interface CompanyStatus {
+  /** A backup was restored in the running engine: restart before anything else. */
+  restart_required?: boolean;
   company: string;
   goal: string;
   time_horizon: string;

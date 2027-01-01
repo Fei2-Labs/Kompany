@@ -50,7 +50,7 @@ function project(over: Partial<ProjectListItem>): ProjectListItem {
 }
 
 describe('classifyAction (action_type → badge)', () => {
-  it.each(['envelope_topup', 'budget_increase', 'tool_action'])(
+  it.each(['envelope_topup', 'budget_increase', 'tool_action', 'paid_expense', 'ledger_reversal', 'founder_repayment'])(
     'maps %s → money',
     (t) => {
       expect(classifyAction(t)).toBe('money');

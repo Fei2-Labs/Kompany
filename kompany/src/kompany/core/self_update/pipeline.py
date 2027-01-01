@@ -45,7 +45,12 @@ def propose_self_update(engine: Any, instruction: str) -> dict:
 
     Never raises for expected failure modes (no vehicle, dead session,
     T3 diff) — the proposal row's ``status`` carries the outcome.
+    After a restore it raises ``RestartRequired`` before anything starts
+    (clone, agent program, package install for the tests).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("a self-update proposal")
     store = _store(engine)
     settings = engine.settings
     proposal_id = store.create(instruction)
@@ -209,6 +214,9 @@ def _run_session(
         except Exception:  # noqa: BLE001 — live feed is best-effort
             pass
 
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("agent program for a self-update")  # before the program starts
     try:
         return runner.start(prompt, clone, caps, on_event)
     except Exception as exc:  # noqa: BLE001 — outcome captured on the row
@@ -270,6 +278,9 @@ def _run_tests(clone: Path, settings: Any) -> str:
     ``_TEST_TAIL_LINES`` lines of combined output (honest-assessment:
     red tests still get filed, prominently marked — PRD D4).
     """
+    from kompany.core.restart_needed import refuse_outbound
+
+    refuse_outbound("self-update test run")
     cmd = shlex.split(str(settings.self_update_test_cmd))
     if cmd and cmd[0] in ("python", "python3"):
         try:

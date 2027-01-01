@@ -82,9 +82,17 @@ class ProviderMixin:
       - self.provider_error_handler
     """
 
+    def _refuse_unopened_key(self, name: str) -> None:
+        """The key is stored but the vault key does not open it: say so instead of "no key"."""
+        if name in getattr(self.settings, "_unopened_credentials", ()) and not getattr(self.settings, name, ""):
+            from kompany.state.credentials import CredentialDoesNotOpen
+
+            raise CredentialDoesNotOpen(name)
+
     def _get_anthropic_client(self) -> Any:
         """Lazy-init the Anthropic client."""
         if self._anthropic_client is None:
+            self._refuse_unopened_key("anthropic_api_key")
             self._anthropic_client = make_anthropic_client(
                 self.settings.anthropic_api_key
             )
@@ -93,6 +101,7 @@ class ProviderMixin:
     def _get_openai_client(self, provider: Provider) -> Any:
         """Lazy-init an OpenAI-compatible client for the given provider."""
         if provider not in self._openai_clients:
+            self._refuse_unopened_key(f"{provider.value}_api_key")
             api_key = self.settings.get_api_key_for_provider(provider.value)
             if provider == Provider.CUSTOM:
                 base_url = self.settings.custom_base_url
@@ -229,6 +238,9 @@ class ProviderMixin:
         decide when to call it (only after a real failure, not after a
         soft timeout).
         """
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('a call to a model provider')
         if provider == Provider.CLAUDE_CODE:
             return self._call_claude_code(model, system, prompt, max_tokens)
         if provider in (Provider.CODEX_CLI, Provider.OPENCODE_CLI):
@@ -331,6 +343,9 @@ class ProviderMixin:
         tool_choice: str,
     ) -> LLMResponse:
         """Dispatch a native tool_use call. Per-provider, NOT uniform."""
+        from kompany.core.restart_needed import refuse_outbound
+
+        refuse_outbound('a call to a model provider')
         if provider == Provider.ANTHROPIC:
             return self._call_anthropic_tools(
                 model, system, messages, tools, max_tokens, tool_choice
