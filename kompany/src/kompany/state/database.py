@@ -9,10 +9,15 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from kompany.core.text import clean_value, register_sqlite_text_adapter
 from .database_parts.schema import _SCHEMA, _RUN_ID_TABLES
 from .database_parts.migrations import run_migrations
 
 __all__ = ["Database", "ForkedDatabaseError", "_SCHEMA", "_RUN_ID_TABLES"]
+
+# Bound strings are the last thing SQLite sees; this keeps a lone surrogate
+# from failing a write even through direct ``conn.execute`` calls.
+register_sqlite_text_adapter()
 
 
 class Result:
@@ -163,6 +168,7 @@ class Database:
         inside the lock.
         """
         self._refuse_after_fork()
+        params = clean_value(params, where="database.execute")
         with self._lock:
             cur = self.conn.execute(sql, params)
             rows = cur.fetchall() if cur.description is not None else []

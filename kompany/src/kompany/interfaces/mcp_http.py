@@ -113,7 +113,11 @@ def _engine_get(path: str, payload: dict | None = None) -> dict | None:
         headers["Authorization"] = f"Bearer {token}"
     data = None
     if payload is not None:
-        data = json.dumps(payload).encode()
+        from kompany.core.text import clean_value
+
+        data = json.dumps(
+            clean_value(payload, where="mcp_http.request")
+        ).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(base.rstrip("/") + path, data=data, headers=headers, method="POST" if data else "GET")
     try:

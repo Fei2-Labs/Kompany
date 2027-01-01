@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 from typing import Any
 
 from kompany.core.harness import (
@@ -52,6 +53,7 @@ from kompany.core.budget_gate import ACTION_BUDGET_INCREASE, ACTION_ENVELOPE_TOP
 from kompany.core.drain import get_drain_registry
 from kompany.state.models import ApprovalRequest, Project, Task, TaskStatus
 
+log = logging.getLogger(__name__)
 
 
 def execute_harness_task(
@@ -249,6 +251,7 @@ def execute_harness_task(
         )
 
     except Exception as e:  # noqa: BLE001 — mirror the legacy failed path
+        log.exception("harness task %s failed in project %s", task.id, project.id)
         engine.projects.update_task_status(
             task.id, TaskStatus.FAILED,
             result={"error": str(e)},

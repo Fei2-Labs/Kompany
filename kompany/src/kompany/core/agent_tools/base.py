@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from kompany.core.text import clean_text, clean_value
 from kompany.llm.client_parts._types import ToolSpec
 from kompany.plugins.contract import SideEffect
 
@@ -98,7 +99,10 @@ class FunctionTool:
         return self.name
 
     def run(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        return self.func(args, ctx)
+        cleaned_args = clean_value(args, where=f"tool.{self.name}.args")
+        return clean_text(
+            self.func(cleaned_args, ctx), where=f"tool.{self.name}.result"
+        )
 
     def to_spec(self) -> ToolSpec:
         return ToolSpec(

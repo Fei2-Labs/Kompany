@@ -135,12 +135,14 @@ def ingest_memory(req: MemoryIngestRequest) -> dict[str, Any]:
     if req.project_id and engine.projects.get(req.project_id) is None:
         raise HTTPException(status_code=404, detail=f"Project '{req.project_id}' not found")
     context = req.context or (f"project:{req.project_id}" if req.project_id else None)
+    from kompany.core.text import clean_text
+
     memory_id = engine.memory.remember(
         agent_role=req.agent_role,
-        content=req.content.strip(),
+        content=clean_text(req.content.strip(), where="api.ingest_memory"),
         category=req.category,
         knowledge_type=req.knowledge_type,
-        context=context,
+        context=clean_text(context, where="api.ingest_memory") if context else context,
     )
     engine.audit.record(
         "learning.external_memory_ingested",
@@ -205,10 +207,15 @@ def _intake_reset_guards() -> None:
 
 
 def _intake_compose_text(req: IntakeRequest) -> str:
-    lines = [f"Intake from browser: {req.note or req.url}"]
-    lines.append(f"URL: {req.url}")
-    if req.selection:
-        lines.append(f"Selection: {req.selection}")
+    from kompany.core.text import clean_text
+
+    note = clean_text(req.note, where="api.intake")
+    url = clean_text(req.url, where="api.intake")
+    selection = clean_text(req.selection, where="api.intake")
+    lines = [f"Intake from browser: {note or url}"]
+    lines.append(f"URL: {url}")
+    if selection:
+        lines.append(f"Selection: {selection}")
     return "\n".join(lines)
 
 
@@ -286,15 +293,22 @@ def browser_intake(
         return {"status": "routed", "kind": "ops", "result": result}
 
     # kind == "dev" — founder's queue, never the CEO.
+    from kompany.core.text import clean_text
+
     data_dir = Path(getattr(settings, "data_dir", Path("~/.kompany").expanduser()))
     queue_path = data_dir / "dev-queue.md"
     queue_path.parent.mkdir(parents=True, exist_ok=True)
-    bullet = f"- {req.note or 'Browser intake'} — {req.url}"
-    if req.selection:
-        bullet += f" — {req.selection[:200]}"
+    note = clean_text(req.note, where="api.intake")
+    url = clean_text(req.url, where="api.intake")
+    selection = clean_text(req.selection, where="api.intake")
+    bullet = f"- {note or 'Browser intake'} — {url}"
+    if selection:
+        from kompany.core.text import truncate_text
+
+        bullet += f" — {truncate_text(selection, 200, where='api.intake')}"
     with queue_path.open("a", encoding="utf-8") as fh:
         fh.write(bullet + "\n")
-    title = (req.note or f"Browser intake: {req.url}")[:120]
+    title = clean_text((note or f"Browser intake: {url}")[:120], where="api.intake")
     github = _intake_file_github_issue(title, text)
     return {
         "status": "queued",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from kompany.core.run_context import current_run_id
 from kompany.core.harness_execution import (
@@ -32,6 +33,8 @@ from kompany.state.models import (
     Task,
     TaskStatus,
 )
+
+log = logging.getLogger(__name__)
 
 
 class ProjectRunner:
@@ -466,6 +469,7 @@ class ProjectRunner:
                 project_id=project.id,
             )
         except Exception as e:
+            log.exception("task %s failed in project %s", task.id, project.id)
             self._engine.projects.update_task_status(
                 task.id, TaskStatus.FAILED,
                 result={"error": str(e)},

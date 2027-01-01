@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 from kompany.core.harness.env_scrub import scrubbed_env
 from kompany.core.harness.offline import offline_argv
+from kompany.core.text import clean_text, clean_value, truncate_text
 
 __all__ = ["TOOL_DOCS", "execute_tool", "tool_names"]
 
@@ -43,11 +44,14 @@ All paths are resolved inside the workspace only — escapes are rejected.
 
 
 def _truncate(text: str) -> str:
-    if len(text) <= MAX_OBSERVATION_CHARS:
-        return text
-    return (
-        text[:MAX_OBSERVATION_CHARS]
-        + f"\n... [truncated, {len(text)} chars total]"
+    cleaned = clean_text(text, where="native_tools._truncate")
+    if len(cleaned) <= MAX_OBSERVATION_CHARS:
+        return cleaned
+    return truncate_text(
+        cleaned,
+        MAX_OBSERVATION_CHARS,
+        suffix=f"\n... [truncated, {len(cleaned)} chars total]",
+        where="native_tools._truncate",
     )
 
 
@@ -77,7 +81,7 @@ def _write_file(workspace: Path, args: dict[str, Any]) -> str:
     target = _resolve_in_workspace(workspace, args.get("path", ""))
     if isinstance(target, str):
         return target
-    content = str(args.get("content", ""))
+    content = clean_text(str(args.get("content", "")), where="native_tools.write_file")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
@@ -131,7 +135,9 @@ def run_shell(
     from kompany.core.restart_needed import refuse_outbound
 
     refuse_outbound('agent shell command')
-    command = str(args.get("command", "")).strip()
+    command = clean_text(
+        str(args.get("command", "")).strip(), where="native_tools.run_shell"
+    )
     if not command:
         return "ERROR: run_shell requires a non-empty 'command'."
     try:
@@ -207,7 +213,13 @@ def execute_tool(workspace: Path, name: str, args: dict[str, Any]) -> str:
         return (
             f"ERROR: unknown tool {name!r}. Available: {', '.join(tool_names())}."
         )
+    args = clean_value(dict(args or {}), where=f"native_tools.{name}.args")
     try:
-        return fn(Path(workspace), dict(args or {}))
+        return clean_text(
+            fn(Path(workspace), args), where=f"native_tools.{name}.result"
+        )
     except Exception as exc:  # noqa: BLE001 — observation, never a crash
-        return f"ERROR: tool {name} failed: {type(exc).__name__}: {exc}"
+        return clean_text(
+            f"ERROR: tool {name} failed: {type(exc).__name__}: {exc}",
+            where=f"native_tools.{name}.error",
+        )

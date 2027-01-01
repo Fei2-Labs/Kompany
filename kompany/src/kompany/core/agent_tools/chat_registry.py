@@ -109,7 +109,13 @@ class IntegrationToolAdapter:
         # catalog name (``email.send``), not the sanitized model-facing
         # name (``email_send``).
         result = engine.execute_tool(self.dispatch_name, args)
-        return json.dumps(result, ensure_ascii=False, default=str)
+        from kompany.core.text import clean_value
+
+        return json.dumps(
+            clean_value(result, where=f"tool.{self.name}.result"),
+            ensure_ascii=False,
+            default=str,
+        )
 
     def to_spec(self) -> ToolSpec:
         return ToolSpec(

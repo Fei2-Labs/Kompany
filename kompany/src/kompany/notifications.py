@@ -58,11 +58,13 @@ class TelegramNotifier:
                 error="telegram credentials not configured",
             )
 
-        data = json.dumps({
+        from kompany.core.text import clean_value
+
+        data = json.dumps(clean_value({
             "chat_id": self.chat_id,
             "text": self._format(event),
             "disable_web_page_preview": True,
-        }).encode("utf-8")
+        }, where="notifications.telegram")).encode("utf-8")
         from kompany.core.restart_needed import pending_text
 
         if pending_text():
