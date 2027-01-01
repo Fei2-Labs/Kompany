@@ -302,6 +302,44 @@ def test_cycle_task_prompt_uses_restricted_history_tool_for_anti_repeat():
     assert "linkedin-actions.jsonl" not in prompt
 
 
+def test_cycle_task_prompt_keys_anti_repeat_on_stable_ids_not_feed_index():
+    """Issue #141: feed idx is a page position, so anti-repeat compares
+    author_key / post_key and the recent_post_keys list."""
+    prompt = _cycle_task_prompt(
+        "linkedin_growth",
+        {"integration_id": "linkedin", "engagement_history_tool": "linkedin.engagement_history"},
+    )
+    assert "recent_post_keys" in prompt
+    assert "author_key and post_key, never with its idx" in prompt
+    assert "post:<post_key>" in prompt
+    assert "never by idx" in prompt
+
+
+def test_cycle_task_prompt_without_history_tool_still_forbids_feed_index():
+    prompt = _cycle_task_prompt("linkedin_growth", {"integration_id": "linkedin"})
+    assert "never by feed idx" in prompt
+
+
+def test_cycle_task_prompt_asks_for_fallbacks_within_comment_cap():
+    """Issue #141: one un-commentable post (NO_COMMENT_BTN) must not end the
+    cycle; the engage call carries fallbacks and posts at most one comment."""
+    prompt = _cycle_task_prompt(
+        "linkedin_growth",
+        {"integration_id": "linkedin", "max_comments_per_cycle": 1},
+    )
+    assert "fallbacks" in prompt
+    assert "NO_COMMENT_BTN" in prompt
+    assert "at most one comment per call" in prompt
+    assert "comment (up to 1)" in prompt
+    assert "the fallbacks inside one engage call are not a retry" in prompt
+
+
+def test_cycle_task_prompt_skips_header_only_feed_items():
+    prompt = _cycle_task_prompt("linkedin_growth", {"integration_id": "linkedin"})
+    assert "only the author header" in prompt
+    assert "can_comment false" in prompt
+
+
 # --- Integration: the action files a task end-to-end -------------------
 
 

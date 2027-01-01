@@ -136,10 +136,10 @@ def _cycle_task(engine, project, **overrides):
     return engine.projects.get_task(task_id)
 
 
-def _propose(engine, *, action="comment", task_id=None, controls=None):
+def _propose(engine, *, action="comment", task_id=None, controls=None, **extra):
     return engine.propose_action(
         TOOL,
-        {"action": action, "text": "hello"},
+        {"action": action, "text": "hello", **extra},
         summary="Engage",
         requested_by=ROLE,
         task_id=task_id,
@@ -261,6 +261,24 @@ def test_comment_cap_is_enforced_below_the_proposal_cap(engine):
     _propose(engine, action="like", task_id=task.id, controls=controls)
 
     assert _EngageTool.sent == ["comment:hello", "like:hello"]
+
+
+def test_engage_with_fallback_candidates_counts_as_one_comment(engine):
+    """Fallbacks let one engage call move past a post that cannot take a
+    comment (NO_COMMENT_BTN); the call still spends one comment of the cycle
+    budget, so a second comment proposal is refused (issue #141)."""
+    task = _cycle_task(engine, _project(engine))
+    controls = _controls(max_external_proposals_per_cycle=3)
+    fallbacks = [
+        {"target": "post:b", "text": "second"},
+        {"target": "post:c", "text": "third"},
+    ]
+    card = _propose(engine, task_id=task.id, controls=controls, target="post:a", fallbacks=fallbacks)
+
+    assert card["status"] == "approved"
+    with pytest.raises(ValueError, match="comment_budget_exhausted"):
+        _propose(engine, task_id=task.id, controls=controls, target="post:d")
+    assert _EngageTool.sent == ["comment:hello"]
 
 
 def test_zero_comment_cap_blocks_comments_but_not_likes(engine):

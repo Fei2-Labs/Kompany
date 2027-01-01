@@ -160,7 +160,13 @@ class BrowserFeedOutput(BaseModel):
 
     posts: list[dict[str, Any]] = Field(default_factory=list)
     """Each post: ``{author, degree, text, idx, ...}`` (site-specific extras
-    may be present; the contract guarantees ``author`` + ``idx``)."""
+    may be present; the contract guarantees ``author`` + ``idx``).
+
+    ``idx`` is only the position on this page load and drifts between
+    loads. Integrations that can should add stable ``author_key`` (profile
+    slug) and ``post_key`` fields; anti-repeat and engage targets use those,
+    never ``idx`` (issue #141). ``text`` is the post body, not the author
+    header."""
 
     detail: str = ""
 
@@ -184,7 +190,9 @@ class BrowserFeedTool(Tool):
         self.description = (
             f"Discover posts on {cfg.integration_id} to engage with. "
             "No query = home feed; with a query = content search "
-            "(latest-first). Returns [{author, degree, text, idx}]."
+            "(latest-first). Returns [{author, degree, text, idx}]; idx is "
+            "only this page load's position, so prefer author_key / post_key "
+            "when present."
         )
 
     def estimate_cost(self, inputs: BaseModel) -> CostEstimate:
@@ -217,8 +225,10 @@ class BrowserFeedTool(Tool):
 
 class BrowserEngageInput(BaseModel):
     target: str = Field(..., min_length=1)
-    """Post index (numeric string from feed output) OR an author-name
-    substring (reorder-proof against feed reshuffles)."""
+    """A stable key from the feed output when the integration provides one
+    (``post:<post_key>`` or an author key), else an author-name substring
+    (reorder-proof) or, as a last resort, the post index from this feed
+    load (drifts between loads; issue #141)."""
 
     action: str = Field(..., pattern="^(like|comment)$")
     text: str = ""
@@ -250,8 +260,9 @@ class BrowserEngageTool(Tool):
         self.name = f"{cfg.integration_id}.engage"
         self.description = (
             f"Like or comment on a {cfg.integration_id} feed post. "
-            "target = post idx (from feed) or author-name substring "
-            "(reorder-proof). action = like|comment. comment needs text."
+            "target = post:<post_key> or author_key from feed when present, "
+            "else an author-name substring (reorder-proof); a feed idx drifts "
+            "between loads. action = like|comment. comment needs text."
         )
 
     def estimate_cost(self, inputs: BaseModel) -> CostEstimate:
