@@ -58,6 +58,21 @@
       <div class="set-result" id="sp-result" hidden></div>
     </section>
 
+    <div class="frame" data-label="SETTINGS // cash">
+      <h2 class="set-h">// CASH ON HAND</h2>
+      <p class="set-note">Bank/cash on hand used by the runway alert. It is separate from the ledger bookkeeping balance and is never inferred from it; when unset, runway reports cash as unknown instead of alerting on a ledger deficit.</p>
+      <div class="set-meta" id="cash-meta">loading…</div>
+      <div class="set-row">
+        <label for="cash-amount">Cash on hand (USD)</label>
+        <input id="cash-amount" type="number" step="0.01" placeholder="e.g. 5000.00">
+      </div>
+      <div class="set-control">
+        <button type="button" id="cash-save" class="onb-btn onb-btn-submit">[ ▸ SAVE ]</button>
+        <button type="button" id="cash-clear" class="onb-btn onb-btn-discuss">[ clear ]</button>
+      </div>
+      <div class="set-result" id="cash-result" hidden></div>
+    </div>
+
     <section class="set-card">
       <h2 class="set-h">// UPDATE</h2>
       <div class="set-meta" id="up-meta">loading…</div>
@@ -279,6 +294,56 @@
           spSave.disabled = false;
         }
       });
+    })();
+
+    // Cash on hand (#213): explicit bank/cash balance, separate from ledger.
+    (() => {
+      const amount = document.getElementById("cash-amount");
+      const save = document.getElementById("cash-save");
+      const clear = document.getElementById("cash-clear");
+      const meta = document.getElementById("cash-meta");
+      const res = document.getElementById("cash-result");
+      const show = (msg, ok) => { res.hidden = false; res.textContent = msg; res.className = "set-result " + (ok ? "ok" : "err"); };
+      const render = (d) => {
+        const cash = d.cash_balance;
+        const basis = d.cash_basis || "unknown";
+        const ledger = d.ledger_balance != null ? `$${Number(d.ledger_balance).toFixed(2)}` : "unknown";
+        meta.textContent = cash == null
+          ? `cash on hand: unknown (basis: ${basis}) · ledger balance: ${ledger}`
+          : `cash on hand: $${Number(cash).toFixed(2)} (basis: ${basis}) · ledger balance: ${ledger}`;
+        if (cash != null && document.activeElement !== amount) amount.value = String(cash);
+      };
+      const load = async () => {
+        try { render(await (await fetch("/cash", { headers: { Accept: "application/json" } })).json()); }
+        catch (e) { meta.textContent = "cash status unavailable: " + e.message; }
+      };
+      save.addEventListener("click", async () => {
+        const value = parseFloat(amount.value);
+        if (Number.isNaN(value)) { show("enter a cash amount", false); return; }
+        save.disabled = true;
+        try {
+          const r = await fetch("/cash", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ balance: value, source: "manual" }),
+          });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+          render(d); show("saved", true);
+        } catch (e) { show("save failed: " + e.message, false); }
+        finally { save.disabled = false; }
+      });
+      clear.addEventListener("click", async () => {
+        clear.disabled = true;
+        try {
+          const r = await fetch("/cash", { method: "DELETE", headers: { Accept: "application/json" } });
+          const d = await r.json();
+          if (!r.ok) throw new Error("HTTP " + r.status);
+          amount.value = ""; render(d); show("cleared — basis unknown", true);
+        } catch (e) { show("clear failed: " + e.message, false); }
+        finally { clear.disabled = false; }
+      });
+      load();
     })();
 
     const sel = document.getElementById("set-model");

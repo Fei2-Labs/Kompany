@@ -97,7 +97,22 @@ export function renderLedger(status) {
   const eps = document.getElementById("stat-episodes");
 
   if (brand && status.company) brand.textContent = String(status.company).toUpperCase();
-  if (cash) cash.textContent = fmtCash(status.balance);
+  if (cash) {
+    // Cash is explicit bank/cash on hand (#213), never the ledger balance.
+    const hasCashField = Object.prototype.hasOwnProperty.call(status, "cash_balance");
+    const cashKnown = hasCashField ? status.cash_balance != null : status.balance != null;
+    const ledger = fmtCash(status.ledger_balance ?? status.balance);
+    if (hasCashField && !cashKnown) {
+      cash.textContent = "unknown";
+      cash.title = `cash on hand not set (basis: ${status.cash_basis || "unknown"}) · ledger balance ${ledger}`;
+    } else {
+      const shown = hasCashField ? status.cash_balance : status.balance;
+      cash.textContent = fmtCash(shown);
+      cash.title = hasCashField
+        ? `cash on hand (basis: ${status.cash_basis || "cash"}) · ledger balance ${ledger}`
+        : "";
+    }
+  }
   if (burn) burn.textContent = fmtBurn(status.burn_rate);
   if (run) run.textContent = status.run_id ? String(status.run_id).slice(0, 10) + "..." : "--";
   if (eps) eps.textContent = status.episode_count != null ? String(status.episode_count) : String(status.active_projects || 0);

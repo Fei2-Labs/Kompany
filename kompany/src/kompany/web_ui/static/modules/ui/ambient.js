@@ -50,9 +50,15 @@ function computeState(status, inbox) {
   const remaining = Number(status.virtual_days_remaining || 0);
   const lowRunway = budget > 0 && remaining / budget <= RUNWAY_ALERT_FRACTION;
 
-  // Only treat zero/negative cash as an alert once balance is actually known,
-  // so a cold boot with no /status yet doesn't flash red.
-  const broke = status.balance != null && Number(status.balance) <= 0;
+  // Only treat zero/negative cash as an alert once an explicit cash figure is
+  // known; the ledger balance is bookkeeping and never a cash alert (#213).
+  const cashKnown = Object.prototype.hasOwnProperty.call(status, "cash_balance")
+    ? status.cash_balance != null
+    : status.balance != null;
+  const cashValue = Object.prototype.hasOwnProperty.call(status, "cash_balance")
+    ? status.cash_balance
+    : status.balance;
+  const broke = cashKnown && Number(cashValue) <= 0;
 
   if (highSeverity || lowRunway || broke) return "alert";
 

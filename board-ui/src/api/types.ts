@@ -269,6 +269,12 @@ export interface CompanyStatus {
   virtual_days_budget: number;
   virtual_days_remaining: number;
   ticker: TickerBlock;
+  /** Explicit bank/cash on hand (#213), separate from the ledger balance. */
+  ledger_balance?: number;
+  /** `null` when no cash source is configured (basis `unknown`). */
+  cash_balance?: number | null;
+  cash_basis?: string;
+  cash_source?: string | null;
 }
 
 // ---- Founder reports (`/reports*`, core/founder_report.py) ----------------

@@ -25,6 +25,10 @@ export function TeamRail({ selected, onSelect }: Props) {
   const runtime = useAsync<RuntimeState>(runtimeLoader, ['runtime']);
   const rtState = runtime.data?.state ?? 'running';
   const working = (agents.data ?? []).filter((a) => a.status !== 'idle').length;
+  // Cash on hand is explicit (#213); ledger balance is bookkeeping only.
+  const cashKnown = status.data?.cash_balance != null;
+  const cashBasis = status.data?.cash_basis ?? 'unknown';
+  const ledgerBalance = status.data?.ledger_balance ?? status.data?.balance ?? 0;
 
   const toggleRuntime = useCallback(async () => {
     try {
@@ -58,7 +62,16 @@ export function TeamRail({ selected, onSelect }: Props) {
       <div className="company">
         {status.data ? (
           <>
-            <div className="row"><span>cash</span><b className={status.data.balance < 0 ? 'neg' : ''}>{money(status.data.balance)}</b></div>
+            <div className="row" title={`cash on hand (basis: ${cashBasis})`}>
+              <span>cash</span>
+              <b className={cashKnown && Number(status.data.cash_balance) < 0 ? 'neg' : ''}>
+                {cashKnown ? money(Number(status.data.cash_balance)) : 'unknown'}
+              </b>
+            </div>
+            <div className="row" title="ledger bookkeeping balance (not bank cash)">
+              <span>ledger</span>
+              <b className={ledgerBalance < 0 ? 'neg' : ''}>{money(ledgerBalance)}</b>
+            </div>
             <div className="row"><span>runway</span><b>{status.data.virtual_days_remaining} / {status.data.virtual_days_budget} vd</b></div>
             <div className="row"><span>ai cost</span><b>{money(status.data.total_ai_costs)}</b></div>
             <div className="row"><span>engine</span><b>{rtState}</b></div>

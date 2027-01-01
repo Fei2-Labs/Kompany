@@ -181,6 +181,7 @@ async def _stop_background_workers() -> None:
 # the engine accessors exist, and resolve them lazily via api_parts.deps.
 from kompany.interfaces.api_parts import (  # noqa: E402
     alerts as _alerts,
+    cash as _cash,
     channel as _channel,
     dashboard as _dashboard,
     evolution as _evolution,
@@ -219,6 +220,7 @@ _API_PART_MODULES = (
     _update,
     _reports,
     _timing,
+    _cash,
 )
 
 for _part in _API_PART_MODULES:

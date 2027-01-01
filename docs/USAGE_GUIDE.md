@@ -305,9 +305,22 @@ kompany status
 
 Output includes:
 - Company name and goal
-- Current balance
+- Cash on hand and its basis (`cash`, or `unknown` when unset)
+- Ledger balance (bookkeeping; not bank cash)
 - Total income, expenses, and AI costs
 - Number of active projects
+
+### Cash on Hand (runway basis)
+
+Runway alerts use **cash on hand**, not the ledger's running balance. The ledger can start from company capital, include only some periods or channels, or go negative while the bank still has money, so it is never treated as cash. When no cash figure is set, the runway scan is skipped and the API/UI report `cash_basis: unknown` instead of raising a cash-shortage alert.
+
+```bash
+kompany cash show          # cash on hand, basis, ledger balance
+kompany cash set 5000      # explicit bank/cash balance (USD; negative allowed)
+kompany cash clear         # back to unknown
+```
+
+The same figures are on REST `GET /cash` (set with `PUT /cash`, clear with `DELETE /cash`), on `GET /status` (`cash_balance`, `ledger_balance`, `cash_basis`, `cash_source`), and in Settings → Cash on hand. `runway_alert` detail records `cash`, `cash_basis` and `ledger_balance` so a bookkeeping deficit is not read as a cash shortage.
 
 ---
 

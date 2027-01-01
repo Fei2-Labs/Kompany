@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any
 
 from kompany.core.answer_context import compose_answer_context
+from kompany.state import cash as cash_state
+from kompany.state.cash import CashPosition
 from kompany.state.models import ApprovalRequest
 from kompany.state.targets import compose_summary as compose_targets_summary
 from kompany.state.ui_preferences import (
@@ -52,17 +54,48 @@ class GovernanceMixin:
         )
         return prefs
 
+    # Explicit cash on hand (#213) — never inferred from ledger balance
+    def get_cash_position(self) -> CashPosition:
+        """Return explicit cash on hand and its basis (``unknown`` if unset)."""
+        return cash_state.get_cash_position(self.db)
+
+    def get_cash_balance(self) -> float | None:
+        """Explicit bank/cash on hand, or ``None`` when no figure is set."""
+        return self.get_cash_position().balance
+
+    def set_cash_balance(self, balance: float, source: str = "manual") -> CashPosition:
+        """Set explicit cash on hand; audited. Negative balances are valid."""
+        position = cash_state.set_cash_position(self.db, balance, source=source)
+        self.audit.record(
+            event_type="finance.cash_balance_set",
+            action=f"Set cash on hand to {position.balance:.2f}",
+            detail={"cash_balance": position.balance, "source": position.source},
+        )
+        return position
+
+    def clear_cash_balance(self) -> CashPosition:
+        """Clear explicit cash on hand so the runway basis is unknown again."""
+        position = cash_state.clear_cash_position(self.db)
+        self.audit.record("finance.cash_balance_cleared", "Cleared cash on hand (basis unknown)")
+        return position
+
     def _compose_targets_summary(self) -> str:
         """One-paragraph string injected into CEO/CFO/CoS system prompts.
 
-        Reads the authoritative targets + current cash so the agent sees
-        the same numbers the watchdog uses to fire ``runway_alert``.
+        Reads the authoritative targets + explicit cash on hand (never the
+        ledger balance) so the agent sees the same numbers the watchdog uses
+        to fire ``runway_alert``.
         """
         try:
-            cash = self.ledger.get_balance()
+            position = self.get_cash_position()
+            cash = position.balance
+            cash_basis = position.basis
         except Exception:  # pragma: no cover — ledger errors don't kill prompts
             cash = None
-        return compose_targets_summary(self.get_targets(), cash=cash)
+            cash_basis = "unknown"
+        return compose_targets_summary(
+            self.get_targets(), cash=cash, cash_basis=cash_basis
+        )
 
     def _compose_glossary_summary(self) -> str:
         """Render the company glossary as a system-prompt block.
@@ -176,10 +209,10 @@ class GovernanceMixin:
     def _runway_snapshot(self) -> dict[str, Any] | None:
         """Build the dict the watchdog's runway scanner consumes.
 
-        Returns ``None`` when no agreed/founder deadline is set, when the
-        ledger or targets table is unreachable, or when burn rate hasn't
-        produced enough signal yet. The watchdog treats ``None`` as
-        "skip this tick"; it never raises.
+        ``cash`` is explicit cash on hand (#213) and ``ledger_balance`` is
+        bookkeeping only. With no cash set, ``cash=None`` and
+        ``cash_basis="unknown"`` make the watchdog skip the scan. Returns
+        ``None`` when no deadline is set or targets are unreachable.
         """
         try:
             targets = self.get_targets()
@@ -188,16 +221,29 @@ class GovernanceMixin:
         if not targets.deadline:
             return None
         try:
-            cash = self.ledger.get_balance()
+            ledger_balance: float | None = float(self.ledger.get_balance())
         except Exception:  # noqa: BLE001
-            cash = 0.0
+            ledger_balance = None
         try:
-            burn_rate = self.ledger.recent_burn_rate(window_hours=24)
+            position = self.get_cash_position()
+            cash: float | None = position.balance
+            cash_source = position.source
+            cash_basis = position.basis
+        except Exception:  # noqa: BLE001
+            cash = None
+            cash_source = None
+            cash_basis = "unknown"
+        try:
+            burn_rate = float(self.ledger.recent_burn_rate(window_hours=24))
         except Exception:  # noqa: BLE001
             burn_rate = 0.0
         return {
-            "cash": float(cash),
-            "burn_rate": float(burn_rate),
+            "cash": cash,
+            "cash_balance": cash,
+            "cash_basis": cash_basis,
+            "cash_source": cash_source,
+            "ledger_balance": ledger_balance,
+            "burn_rate": burn_rate,
             "deadline": targets.deadline,
             "targets": targets.model_dump(mode="json"),
         }

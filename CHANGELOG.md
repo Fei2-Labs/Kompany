@@ -2,6 +2,11 @@
 
 All notable changes to Kompany are documented here.
 
+## [Unreleased]
+
+### Fixed
+- **Runway uses explicit cash on hand, not the ledger balance (#213).** `kompany cash set <amount>` (also `PUT /cash` and Settings → Cash on hand) stores the bank/cash figure; `kompany cash show` and `GET /cash` report it with its basis (`cash`, or `unknown` when unset) next to the separate `ledger_balance`. With no cash source configured, the runway scan is skipped and no cash-shortage alert fires; `runway_alert` detail and the dashboard say which basis was used. Ledger deficits no longer read as cash shortages.
+
 ## [0.1.42] - 2026-12-31
 
 ### Added

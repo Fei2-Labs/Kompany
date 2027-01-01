@@ -52,8 +52,16 @@ export function Usage() {
           </span>
         </div>
         <div className="usage__card">
-          <span className="usage__label">Cash balance</span>
-          <span className="usage__value">{money(status.data?.balance ?? 0)}</span>
+          <span className="usage__label">Cash on hand</span>
+          <span className="usage__value">
+            {status.data && status.data.cash_balance != null
+              ? money(status.data.cash_balance)
+              : 'unknown'}
+          </span>
+          <span className="usage__sub">
+            basis {status.data?.cash_basis ?? 'unknown'} · ledger{' '}
+            {money(status.data?.ledger_balance ?? status.data?.balance ?? 0)}
+          </span>
         </div>
         <div className="usage__card">
           <span className="usage__label">Total expenses</span>
