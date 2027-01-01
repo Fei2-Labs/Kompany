@@ -367,6 +367,21 @@ def test_verify_after_restart_done_and_rollback(engine, monkeypatch):
     assert out["phase"] == "failed" and "still running 0.1.5" in out["error"]
 
 
+def test_verify_after_restart_refreshes_pro_version_after_pro_only_update(engine, monkeypatch):
+    # #206: Core stays 0.1.6, Pro moves 0.1.10 → 0.1.11; status must show the running Pro.
+    _release_layout(engine, monkeypatch, "0.1.6")
+    st = load_state(engine.settings.data_dir)
+    st.installed_version, st.installed_pro_version = "0.1.6", "0.1.10"
+    st.verify_pending, st.target_version, st.previous_version, st.phase = True, "0.1.6+pro0.1.11", "0.1.6", "restarting"
+    save_state(engine.settings.data_dir, st)
+    monkeypatch.setattr(pipeline, "_versions", lambda: ("0.1.6", "0.1.11"))
+    out = pipeline.verify_after_restart(engine)
+    assert out["phase"] == "done" and out["installed_version"] == "0.1.6"
+    assert out["installed_pro_version"] == "0.1.11"
+    assert load_state(engine.settings.data_dir).installed_pro_version == "0.1.11"
+    assert pipeline.status(engine)["installed_pro_version"] == "0.1.11"
+
+
 def test_founder_rollback_and_mode(engine, monkeypatch):
     _release_layout(engine, monkeypatch, "0.1.6")
     (Path(engine.settings.data_dir) / "releases" / "0.1.5" / "venv" / "bin").mkdir(parents=True)

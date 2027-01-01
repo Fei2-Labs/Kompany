@@ -293,8 +293,9 @@ def verify_after_restart(engine: Any, *, restart: Callable[[], None] | None = No
     state = load_state(data_dir)
     if not state.verify_pending:
         return None
-    running, _ = _versions()
-    state.installed_version = running
+    running, running_pro = _versions()
+    # A Pro-only update keeps the Core version, so refresh Pro too (#206).
+    state.installed_version, state.installed_pro_version = running, running_pro
     if state.target_version and feed.parse_version(running) != feed.parse_version(state.target_version):
         state.verify_pending = False
         state.error = (f"restarted but still running {running}, not {state.target_version} — the supervisor's ExecStart "
