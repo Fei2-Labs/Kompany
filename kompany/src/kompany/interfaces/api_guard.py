@@ -53,7 +53,7 @@ TOKEN_EXEMPT_PATHS: frozenset[str] = frozenset({
     "/dashboard/login",  # checks the submitted token
     "/dashboard/session",  # checks the token in the URL
     "/dashboard/logout",  # only clears the caller's own cookie
-    "/remote/command",  # bearer checked inside engine.handle_remote_command
+    "/remote/command",  # mobile bearer in engine; telegram source needs the dashboard token
     "/intake",  # intake_token checked by the handler
     "/onboarding/ping",  # liveness probe used by the installer shell
 })

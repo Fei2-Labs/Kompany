@@ -192,8 +192,38 @@ class _HealthEngine(_FakeEngine):
     def list_health_events(self, **kw):
         return [{"id": "he_1", "status": kw["status"]}]
 
+    def get_health_event(self, event_id):
+        return {"id": event_id, "status": "open"}
+
     def resolve_health_event(self, event_id, **kw):
         return {"id": event_id, "status": "resolved"}
+
+
+class _Ticker:
+    running = True
+    last_tick_at = "2026-06-12T00:00:00+00:00"
+    tick_count = 7
+    tick_interval_seconds = 300
+
+
+class _TickerEngine(_HealthEngine):
+    ticker = _Ticker()
+
+
+def test_health_is_exempt_and_still_reports_ticker(monkeypatch):
+    monkeypatch.setattr(api, "_engine", _TickerEngine("secret-11"))
+    c = TestClient(api.app)
+    r = c.get("/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+    assert r.json()["ticker"]["running"] is True and r.json()["ticker"]["tick_count"] == 7
+    assert c.get("/health/events").status_code == 401
+    assert c.get("/health/events/he_1").status_code == 401
+    assert c.post("/health/events/he_1/resolve", json={"action": "continue"}).status_code == 401
+    auth = {"Authorization": "Bearer secret-11"}
+    assert c.get("/health/events", headers=auth).status_code == 200
+    assert c.get("/health/events/he_1", headers=auth).json()["id"] == "he_1"
+    assert c.post("/health/events/he_1/resolve", json={"action": "continue"}, headers=auth).status_code == 200
 
 
 def test_health_panel_works_with_login_cookie_and_bearer(monkeypatch):
@@ -244,6 +274,10 @@ def test_remote_commands_need_a_secret_not_a_chat_id(tmp_path, monkeypatch):
     update = {"update_id": 1, "message": {"chat": {"id": 456}, "text": "/approvals"}}
     assert c.post("/remote/telegram", json=update).status_code == 401
     assert c.post("/remote/telegram?token=secret-9", json=update).json()["status"] == "executed"
+    update2 = {"update_id": 2, "message": {"chat": {"id": 456}, "text": "/approvals"}}
+    assert c.post("/remote/telegram", json=update2, headers={"Authorization": "Bearer secret-9"}).json()["status"] == "executed"
+    update3 = {"update_id": 3, "message": {"chat": {"id": 456}, "text": "/approvals"}}
+    assert c.post("/remote/telegram", json=update3, headers={"Authorization": "Bearer wrong"}).status_code == 401
     chat = {"source": "telegram", "chat_id": "456", "text": "approvals"}
     assert c.post("/remote/command", json=chat).status_code == 401
     assert c.post("/remote/command?token=wrong", json=chat).status_code == 401
@@ -253,6 +287,8 @@ def test_remote_commands_need_a_secret_not_a_chat_id(tmp_path, monkeypatch):
     assert c.post("/remote/command", json={**body, "bearer_token": "wrong"}).json()["status"] == "denied"
     assert c.post("/remote/command", json={**body, "bearer_token": "mobile-secret"}).json()["status"] == "executed"
     assert c.post("/remote/replays/cleanup", json={"ttl_seconds": 0}).status_code == 401
+    cleanup = c.post("/remote/replays/cleanup", json={"ttl_seconds": 0}, headers={"Authorization": "Bearer secret-9"})
+    assert cleanup.status_code == 200 and "deleted" in cleanup.json()
 
 
 def test_desktop_app_sign_in_still_works(monkeypatch):
