@@ -142,6 +142,8 @@ class KompanyCoreOps:
 
     def projects(self) -> list[dict[str, Any]]:
         """List active projects."""
+        from kompany.core.status_ops import project_target_fields
+
         active = self._engine.projects.list_active()
         return [
             {
@@ -151,12 +153,15 @@ class KompanyCoreOps:
                 "status": p.status.value,
                 "target_amount": p.target_amount,
                 "funded_amount": p.funded_amount,
+                **project_target_fields(self._engine, p.id),
             }
             for p in active
         ]
 
     def project(self, project_id: str) -> dict[str, Any] | None:
         """Get a specific project by ID."""
+        from kompany.core.status_ops import project_target_fields
+
         p = self._engine.projects.get(project_id)
         if not p:
             return None
@@ -171,6 +176,7 @@ class KompanyCoreOps:
             "revenue": self._engine.project_budget(p.id),
             "plan": p.plan,
             "assigned_agents": p.assigned_agents,
+            **project_target_fields(self._engine, p.id),
             "tasks": [
                 {
                     "id": t.id,

@@ -9,7 +9,7 @@ import type { CompanyStatus, LlmSpendSummary } from '../api/types';
 import { events, type LlmSpendData } from '../api/events';
 import { useAsync } from './useAsync';
 import { PaneShell } from './PaneShell';
-import { money, moneyCents } from '../board/format';
+import { money, moneyCents, moneyIn } from '../board/format';
 
 const spendLoader = (signal?: AbortSignal) => getSpendSummary(signal);
 const statusLoader = (signal?: AbortSignal) => getStatus(signal);
@@ -63,6 +63,31 @@ export function Usage() {
           <span className="usage__label">Total income</span>
           <span className="usage__value">{money(status.data?.total_income ?? 0)}</span>
         </div>
+      </div>
+      <div style={{ marginTop: 20 }}>
+        <h3 className="usage__label" style={{ marginBottom: 8 }}>
+          Project revenue targets
+        </h3>
+        {(status.data?.project_targets ?? []).length === 0 ? (
+          <span className="usage__sub">no per-project target</span>
+        ) : (
+          <div className="usage">
+            {(status.data?.project_targets ?? []).map((pt) => (
+              <div className="usage__card" key={pt.project_id}>
+                <span className="usage__label">{pt.project_name}</span>
+                <span className="usage__value">
+                  {moneyIn(pt.current_revenue, pt.currency)} / {moneyIn(pt.amount, pt.currency)}
+                </span>
+                <span className="usage__sub">
+                  {pt.progress_pct.toFixed(1)}% · {pt.name} · owner {pt.owner}
+                </span>
+                <span className="usage__sub">
+                  {pt.starts_at.slice(0, 10)} → {pt.deadline.slice(0, 10)} ({pt.period_state})
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       <div style={{ marginTop: 20 }}>
         <h3 className="usage__label" style={{ marginBottom: 8 }}>

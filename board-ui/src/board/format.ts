@@ -27,6 +27,19 @@ export function target(n: number | null): string {
   return n && n > 0 ? money(n) : '—';
 }
 
+/** Money in an explicit ISO currency (no implicit FX). */
+export function moneyIn(n: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(n);
+  } catch {
+    return `${n.toFixed(2)} ${currency}`;
+  }
+}
+
 /** Percent label for a [0,1] progress value, or em-dash. */
 export function percent(progress: number | null): string {
   return progress === null ? '—' : `${Math.round(progress * 100)}%`;

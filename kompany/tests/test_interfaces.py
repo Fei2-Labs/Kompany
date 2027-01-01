@@ -2433,6 +2433,9 @@ def test_cli_status_json_output(monkeypatch):
         "sales_revenue": 0.0,
         "revenue_target": 0.0,
         "revenue_progress_pct": None,
+        # Per-project revenue targets (additive): explicit no-target state.
+        "project_targets": [],
+        "project_targets_state": "no_project_target",
         # Canonical status dict (core/status_ops.py) — virtual time +
         # daemon ticker joined every surface in 06-12 PR2.
         "virtual_days_elapsed": 0,

@@ -382,6 +382,7 @@ Output includes:
 - Current balance
 - Total income, expenses, and AI costs
 - Number of active projects
+- Per-project revenue targets (each shown on its own revenue scope and period; `no per-project target` when none is set)
 
 #### `kompany projects`
 
@@ -391,7 +392,7 @@ List all active projects.
 kompany projects
 ```
 
-Shows project ID, name, type (revenue/operational/strategic), status, target amount, and funded amount for each project.
+Shows project ID, name, type (revenue/operational/strategic), per-project revenue target progress (or `no per-project target`), funding-envelope balance, and task counts. A project's revenue target is separate from its funding envelope; `--json` includes `revenue_target` and `revenue_target_state`.
 
 #### `kompany project`
 
@@ -404,6 +405,24 @@ kompany project abc12345
 | Argument | Description |
 |---|---|
 | `project_id` | The project ID (shown in `kompany projects` output) |
+
+#### `kompany target-project`
+
+Set, show, list or delete **per-project revenue targets**. A project target belongs to one project only and counts only that project's qualifying revenue inside its period — never company revenue. It is separate from the company target (`kompany target show`) and from the funding envelope (`target_amount` / `funded_amount`).
+
+```bash
+kompany target-project set proj_demo \
+  --name "Example product sales" --owner "cfo" \
+  --amount 1200 --currency EUR \
+  --starts-at 2027-01-01 --deadline 2027-03-31 \
+  --revenue-model net_income \
+  --include-sources woocommerce,amazon --exclude-sources b2b_invoice
+kompany target-project list
+kompany target-project show proj_demo --json
+kompany target-project delete proj_demo
+```
+
+The revenue definition counts `category = income` ledger rows for that project, net of refunds (a refund counts on its booking date), excluding founder capital (`approved_by = 'master'`), inside the inclusive period `[starts_at, deadline]`. Pass `--all-sources` to include every ledger source, or `--include-sources` / `--exclude-sources` for explicit rules. `--currency` is required and no FX conversion is done: it must match the company currency. Date-only bounds cover the whole day (start `00:00:00`, deadline `23:59:59` UTC); full ISO datetimes are also accepted. Writes are audit-logged. The same operations are available over REST at `GET /project-targets`, `GET /project-targets/{project_id}`, `PUT /project-targets/{project_id}` and `DELETE /project-targets/{project_id}`, and `GET /status` carries the additive `project_targets` array.
 
 #### `kompany debate`
 

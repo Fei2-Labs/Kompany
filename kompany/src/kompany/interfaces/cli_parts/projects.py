@@ -44,8 +44,11 @@ def projects(
     engine = _get_engine(config)
     active = engine.projects.list_active()
     counts = _task_counts(engine)
-    payload = [
-        {
+    from kompany.core.status_ops import project_target_fields
+
+    payload = []
+    for p in active:
+        row = {
             "id": p.id,
             "name": p.name,
             "type": p.type.value,
@@ -56,8 +59,10 @@ def projects(
             # absent ``tasks`` key read as "every project has 0 tasks".
             "task_counts": counts.get(p.id, {}),
         }
-        for p in active
-    ]
+        # Revenue target is separate from the funding envelope; explicit
+        # ``no_project_target`` state when none is configured.
+        row.update(project_target_fields(engine, p.id))
+        payload.append(row)
     if as_json:
         _emit_json(payload)
         return
@@ -70,13 +75,26 @@ def projects(
     table.add_column("ID", style="cyan")
     table.add_column("Name")
     table.add_column("Type", style="yellow")
-    table.add_column("Progress", style="green")
+    table.add_column("Revenue Target", style="green", no_wrap=True)
+    table.add_column("Envelope", style="dim", no_wrap=True)
     table.add_column("Tasks", justify="right")
 
-    for p in active:
-        target = p.target_amount or 0
-        progress = f"€{p.funded_amount:.0f}/€{target:.0f}" if target else "—"
-        table.add_row(p.id, p.name, p.type.value, progress, str(sum(counts.get(p.id, {}).values())))
+    for row in payload:
+        rt = row["revenue_target"]
+        if rt:
+            rev_cell = (
+                f"{rt['current_revenue']:.2f} / {rt['amount']:.2f} "
+                f"{rt['currency']} ({rt['progress_pct']:.1f}%)"
+            )
+        else:
+            rev_cell = "no per-project target"
+        envelope = f"€{row['funded_amount']:.2f}"
+        if row["target_amount"]:
+            envelope += f" / €{row['target_amount']:.2f}"
+        table.add_row(
+            row["id"], row["name"], row["type"], rev_cell, envelope,
+            str(sum(row["task_counts"].values())),
+        )
 
     console.print(table)
 
@@ -527,6 +545,8 @@ def project(
         raise typer.Exit(1)
 
     tasks = engine.projects.list_tasks(p.id)
+    from kompany.core.status_ops import project_target_fields
+
     payload = {
         "id": p.id,
         "name": p.name,
@@ -547,29 +567,40 @@ def project(
             for t in tasks
         ],
     }
+    payload.update(project_target_fields(engine, p.id))
     if as_json:
         _emit_json(payload)
         return
 
-    target = p.target_amount or 0
     rev = payload["revenue"]
-    # A revenue project's progress is the revenue it has actually earned
-    # (net of refunds); before any sale it keeps the funded-envelope view.
-    progress = (
-        rev["revenue_net"]
-        if p.type.value == "revenue" and rev["revenue"] > 0
-        else p.funded_amount
-    )
-    pct = (progress / target * 100) if target else 0
+    rt = payload["revenue_target"]
+    if rt:
+        rules = rt["revenue_scope"]["sources"]
+        include = "all" if rules["include"] is None else ",".join(rules["include"])
+        exclude = ",".join(rules["exclude"]) or "none"
+        target_lines = (
+            f"Progress: {rt['current_revenue']:.2f} / {rt['amount']:.2f} "
+            f"{rt['currency']} ({rt['progress_pct']:.1f}%) — per-project target\n"
+            f"Revenue target: {rt['name']} · Owner: {rt['owner']} · "
+            f"{rt['starts_at']} .. {rt['deadline']} ({rt['period_state']})\n"
+            f"  Revenue scope: {rt['revenue_scope']['kind']} · "
+            f"include={include} · exclude={exclude}\n"
+        )
+    else:
+        target_lines = "Progress: no per-project target\n"
+    envelope = f"Budget envelope: €{p.funded_amount:.2f} funded"
+    if p.target_amount:
+        envelope += f" / €{p.target_amount:.2f}"
+    envelope += f" · spent €{rev['spent']:.2f} · remaining €{rev['remaining']:.2f}"
 
     console.print(Panel(
         f"Name: {p.name}\n"
         f"Type: {p.type.value}\n"
         f"Status: {p.status.value}\n"
-        f"Progress: €{progress:.2f} / €{target:.2f} ({pct:.0f}%)\n"
+        f"{target_lines}"
+        f"{envelope}\n"
         f"Revenue: €{rev['revenue_net']:.2f} net (€{rev['revenue']:.2f} gross, "
-        f"€{rev['refunded']:.2f} refunded)  Spent: €{rev['spent']:.2f}  "
-        f"Net: €{rev['net']:.2f}\n"
+        f"€{rev['refunded']:.2f} refunded)  Net: €{rev['net']:.2f}\n"
         f"Agents: {', '.join(p.assigned_agents)}",
         title=f"Project {p.id}",
     ))

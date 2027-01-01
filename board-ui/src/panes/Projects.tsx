@@ -1,16 +1,17 @@
 // Projects pane — richer read-only project list (all statuses) from
-// GET /projects?include_draft=1. Shows status, type, and funding progress.
+// GET /projects?include_draft=1. Shows status, type, revenue target
+// progress (separate from the funding envelope), and the envelope itself.
 // Read-only: the board is where flow happens; this is a flat reference list.
 
 import { getProjectsIncludingDraft } from '../api/client';
 import type { ProjectListItem } from '../api/types';
 import { useAsync } from './useAsync';
 import { PaneShell } from './PaneShell';
-import { money, percent, target } from '../board/format';
+import { money, moneyIn, percent, target } from '../board/format';
 
 const loader = (signal?: AbortSignal) => getProjectsIncludingDraft(signal);
 
-function progress(p: ProjectListItem): number | null {
+function envelope(p: ProjectListItem): number | null {
   if (!p.target_amount || p.target_amount <= 0) return null;
   return p.funded_amount / p.target_amount;
 }
@@ -30,7 +31,8 @@ export function Projects() {
     >
       <ul className="projlist">
         {rows.map((p) => {
-          const prog = progress(p);
+          const env = envelope(p);
+          const rt = p.revenue_target ?? null;
           return (
             <li className="projrow" key={p.id}>
               <span className="projrow__name">{p.name}</span>
@@ -39,8 +41,13 @@ export function Projects() {
               </span>
               <span className="projrow__type">{p.type}</span>
               <span className="projrow__fund">
-                {money(p.funded_amount)} / {target(p.target_amount)}
-                {prog !== null ? ` · ${percent(prog)}` : ''}
+                {rt
+                  ? `Revenue target: ${moneyIn(rt.current_revenue, rt.currency)} / ${moneyIn(rt.amount, rt.currency)} · ${percent(rt.progress_pct / 100)}`
+                  : 'Revenue target: no per-project target'}
+              </span>
+              <span className="projrow__fund">
+                Envelope: {money(p.funded_amount)} / {target(p.target_amount)}
+                {env !== null ? ` · ${percent(env)}` : ''}
               </span>
             </li>
           );

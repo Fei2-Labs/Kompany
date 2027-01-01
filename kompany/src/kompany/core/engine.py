@@ -154,6 +154,7 @@ from kompany.core.engine_parts import (
     ExtensionsMixin,
     ArtifactEvolutionMixin,
     UpdateMixin,
+    ProjectTargetsMixin,
 )
 
 log = logging.getLogger(__name__)
@@ -187,6 +188,7 @@ class KompanyEngine(
     WorkflowsMixin,
     TargetReviewMixin,
     DirectiveProposalMixin,
+    ProjectTargetsMixin,
 ):
     """Core engine. All interfaces (CLI, API, MCP, SDK) call this."""
 
