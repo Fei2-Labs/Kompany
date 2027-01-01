@@ -1,4 +1,7 @@
-"""Per-project revenue targets across CLI, REST and status surfaces."""
+"""Per-project revenue targets across CLI, REST and status surfaces.
+
+All fixtures are fictional (Alpha Digital / Beta Shop, generic source names).
+"""
 
 from __future__ import annotations
 
@@ -40,16 +43,22 @@ def world(tmp_path, monkeypatch):
         target_amount=900.0, funded_amount=100.0,
     ))
     e.initialize_company("Demo Co", 50.0)
-    # Project A: own income only (all sources).
-    _row(e, "proja", 300.0, "2026-01-05 10:00:00", source="manual", external_id="a1")
-    _row(e, "proja", 100.0, "2026-02-10 10:00:00", source="gumroad")
-    _row(e, "proja", 25.0, "2026-01-06 10:00:00", source="manual", approved_by="master")
-    # Project B: shop + Amazon in period; B2B and December excluded.
-    _row(e, "projb", 200.0, "2026-01-10 10:00:00", source="woocommerce",
+    # Project A: counts only its explicit product_sales source. Other channel
+    # rows on A (woocommerce / amazon / b2b_invoice) must never count into A.
+    _row(e, "proja", 300.0, "2027-01-05 10:00:00", source="product_sales",
+         external_id="a1")
+    _row(e, "proja", 100.0, "2027-02-10 10:00:00", source="product_sales")
+    _row(e, "proja", 25.0, "2027-01-06 10:00:00", source="product_sales",
+         approved_by="master")  # founder capital excluded
+    _row(e, "proja", 250.0, "2027-01-15 10:00:00", source="woocommerce")
+    _row(e, "proja", 150.0, "2027-01-16 10:00:00", source="amazon")
+    _row(e, "proja", 500.0, "2027-01-17 10:00:00", source="b2b_invoice")
+    # Project B: shop + Amazon in 2027 Q1; B2B and December excluded.
+    _row(e, "projb", 200.0, "2027-01-10 10:00:00", source="woocommerce",
          external_id="b1")
-    _row(e, "projb", 150.0, "2026-01-11 10:00:00", source="amazon")
-    _row(e, "projb", 500.0, "2026-01-12 10:00:00", source="b2b_invoice")
-    _row(e, "projb", 400.0, "2025-12-20 10:00:00", source="woocommerce")
+    _row(e, "projb", 150.0, "2027-01-11 10:00:00", source="amazon")
+    _row(e, "projb", 500.0, "2027-01-12 10:00:00", source="b2b_invoice")
+    _row(e, "projb", 400.0, "2026-12-20 10:00:00", source="woocommerce")
     return e
 
 
@@ -63,11 +72,11 @@ A_BODY = {
     "owner": "cfo",
     "amount": 1000.0,
     "currency": "EUR",
-    "starts_at": "2026-01-01",
-    "deadline": "2026-03-31",
+    "starts_at": "2027-01-01",
+    "deadline": "2027-03-31",
     "revenue_scope": {
         "kind": "net_income",
-        "sources": {"include": None, "exclude": []},
+        "sources": {"include": ["product_sales"], "exclude": []},
     },
 }
 B_BODY = {
@@ -75,8 +84,8 @@ B_BODY = {
     "owner": "coo",
     "amount": 2000.0,
     "currency": "EUR",
-    "starts_at": "2026-01-01",
-    "deadline": "2026-03-31",
+    "starts_at": "2027-01-01",
+    "deadline": "2027-03-31",
     "revenue_scope": {
         "kind": "net_income",
         "sources": {
@@ -92,7 +101,7 @@ def test_status_explicit_no_project_target_before_any_target(world, client):
     assert body["project_targets"] == []
     assert body["project_targets_state"] == "no_project_target"
     # Legacy company-target keys keep their shape and meaning.
-    assert body["sales_revenue"] == pytest.approx(1650.0)  # all non-master income
+    assert body["sales_revenue"] == pytest.approx(2550.0)  # all non-master income
     assert body["revenue_target"] == 0.0
     assert body["revenue_progress_pct"] is None
 
@@ -106,10 +115,13 @@ def test_rest_set_list_get_delete_and_status_array(world, client):
     assert a["amount"] == 1000.0 and a["currency"] == "EUR"
     assert a["current_revenue"] == pytest.approx(400.0)
     assert a["progress_pct"] == pytest.approx(40.0)
-    assert a["starts_at"] == "2026-01-01T00:00:00"
-    assert a["deadline"] == "2026-03-31T23:59:59"
+    assert a["starts_at"] == "2027-01-01T00:00:00"
+    assert a["deadline"] == "2027-03-31T23:59:59"
     assert a["owner"] == "cfo"
-    assert a["revenue_scope"]["kind"] == "net_income"
+    assert a["revenue_scope"] == {
+        "kind": "net_income",
+        "sources": {"include": ["product_sales"], "exclude": []},
+    }
 
     r = client.put("/project-targets/projb", json=B_BODY)
     assert r.status_code == 200, r.text
@@ -161,6 +173,10 @@ def test_rest_validation_and_currency_and_unknown_project(world, client):
     assert client.put("/project-targets/ghost", json=A_BODY).status_code == 404
     bad_amount = {**A_BODY, "amount": 0}
     assert client.put("/project-targets/proja", json=bad_amount).status_code == 422
+    # Explicit currency: omitted or malformed rejected.
+    no_currency = {k: v for k, v in A_BODY.items() if k != "currency"}
+    assert client.put("/project-targets/proja", json=no_currency).status_code == 422
+    assert client.put("/project-targets/proja", json={**A_BODY, "currency": "EURO"}).status_code == 422
 
 
 def test_project_surfaces_keep_envelope_and_revenue_target_separate(world, client):
@@ -189,7 +205,7 @@ def test_cli_set_list_show_delete_and_legacy_target_unchanged(world, monkeypatch
         "target-project", "set", "projb",
         "--name", "Beta Q1", "--owner", "coo",
         "--amount", "2000", "--currency", "EUR",
-        "--starts-at", "2026-01-01", "--deadline", "2026-03-31",
+        "--starts-at", "2027-01-01", "--deadline", "2027-03-31",
         "--revenue-model", "net_income",
         "--include-sources", "woocommerce,amazon",
         "--exclude-sources", "b2b_invoice", "--json",
@@ -200,6 +216,7 @@ def test_cli_set_list_show_delete_and_legacy_target_unchanged(world, monkeypatch
     assert view["current_revenue"] == pytest.approx(350.0)
     assert view["progress_pct"] == pytest.approx(17.5)
     assert view["revenue_scope"]["sources"]["include"] == ["woocommerce", "amazon"]
+    assert view["revenue_scope"]["sources"]["exclude"] == ["b2b_invoice"]
 
     res = runner.invoke(cli_app, ["target-project", "list", "--json"])
     assert res.exit_code == 0
@@ -238,7 +255,7 @@ def test_cli_set_requires_explicit_definition_and_rejects_currency(world):
         "target-project", "set", "proja",
         "--name", "Alpha 2027", "--owner", "cfo",
         "--amount", "1000", "--currency", "EUR",
-        "--starts-at", "2026-01-01", "--deadline", "2026-03-31",
+        "--starts-at", "2027-01-01", "--deadline", "2027-03-31",
         "--revenue-model", "net_income",
     ]
     # No source mode passed: explicit choice is required.
@@ -248,7 +265,7 @@ def test_cli_set_requires_explicit_definition_and_rejects_currency(world):
     # Missing --currency rejected by Typer.
     assert runner.invoke(cli_app, [
         "target-project", "set", "proja", "--name", "n", "--owner", "o",
-        "--amount", "10", "--starts-at", "2026-01-01", "--deadline", "2026-03-31",
+        "--amount", "10", "--starts-at", "2027-01-01", "--deadline", "2027-03-31",
         "--revenue-model", "net_income", "--all-sources",
     ]).exit_code != 0
     # Unknown revenue model rejected with a clear error.
@@ -273,19 +290,20 @@ def test_cli_projects_and_project_and_status_render_targets(world, monkeypatch):
     res = runner.invoke(cli_app, ["projects"])
     assert "no per-project target" in " ".join(res.stdout.split())
 
+    # A: only the explicit new-product source; B: shop + Amazon, no B2B.
     res = runner.invoke(cli_app, ["target-project", "set", "proja",
                                   "--name", "Alpha 2027", "--owner", "cfo",
                                   "--amount", "1000", "--currency", "EUR",
-                                  "--starts-at", "2026-01-01",
-                                  "--deadline", "2026-03-31",
+                                  "--starts-at", "2027-01-01",
+                                  "--deadline", "2027-03-31",
                                   "--revenue-model", "net_income",
-                                  "--all-sources"])
+                                  "--include-sources", "product_sales"])
     assert res.exit_code == 0, res.output
     res = runner.invoke(cli_app, ["target-project", "set", "projb",
                                   "--name", "Beta Q1", "--owner", "coo",
                                   "--amount", "2000", "--currency", "EUR",
-                                  "--starts-at", "2026-01-01",
-                                  "--deadline", "2026-03-31",
+                                  "--starts-at", "2027-01-01",
+                                  "--deadline", "2027-03-31",
                                   "--revenue-model", "net_income",
                                   "--include-sources", "woocommerce,amazon",
                                   "--exclude-sources", "b2b_invoice"])
@@ -305,6 +323,7 @@ def test_cli_projects_and_project_and_status_render_targets(world, monkeypatch):
     res = runner.invoke(cli_app, ["project", "proja", "--json"])
     payload = json.loads(res.stdout)
     assert payload["revenue_target"]["current_revenue"] == pytest.approx(400.0)
+    assert payload["revenue_target"]["revenue_scope"]["sources"]["include"] == ["product_sales"]
     assert payload["revenue"]["funded"] == 50.0
     res = runner.invoke(cli_app, ["project", "proja"])
     flat_detail = " ".join(res.stdout.split())
@@ -319,18 +338,32 @@ def test_cli_projects_and_project_and_status_render_targets(world, monkeypatch):
     flat_status = " ".join(res.stdout.split())
     assert "Target · Alpha Digital" in flat_status
     assert "400.00 / 1000.00 EUR (40.0%)" in flat_status
+    assert "350.00 / 2000.00 EUR (17.5%)" in flat_status
 
 
-def test_status_company_legacy_fields_unchanged_after_project_targets(world, client):
-    set_targets(world.db, CompanyTargets(revenue_target=5000.0, source="founder"))
-    assert get_targets(world.db).revenue_target == 5000.0
+def test_status_company_legacy_fields_unchanged_and_labelled_company_wide(world, client):
+    set_targets(world.db, CompanyTargets(revenue_target=2000.0, source="founder"))
+    assert get_targets(world.db).revenue_target == 2000.0
     assert client.put("/project-targets/proja", json=A_BODY).status_code == 200
+    assert client.put("/project-targets/projb", json=B_BODY).status_code == 200
     status = client.get("/status").json()
-    # Existing company keys still carry their old meaning.
-    assert status["revenue_target"] == 5000.0
+    # Existing company keys still carry their old meaning (all non-master income).
+    assert status["revenue_target"] == 2000.0
     total = status["sales_revenue"]
-    assert total == pytest.approx(1650.0)
-    assert status["revenue_progress_pct"] == round(total / 5000.0 * 100, 1)
+    assert total == pytest.approx(2550.0)
+    assert status["revenue_progress_pct"] == round(total / 2000.0 * 100, 1)
     # Per-project progress uses only its own scope/period, not the company total.
-    a = status["project_targets"][0]
-    assert a["progress_pct"] == pytest.approx(40.0)
+    rows = {r["project_id"]: r for r in status["project_targets"]}
+    assert rows["proja"]["progress_pct"] == pytest.approx(40.0)
+    assert rows["projb"]["progress_pct"] == pytest.approx(17.5)
+
+    # CLI status labels the legacy mixed number company-wide when project
+    # targets exist, so the old 128%-like figure is never read as A/B progress.
+    runner = CliRunner()
+    res = runner.invoke(cli_app, ["status"])
+    assert res.exit_code == 0, res.output
+    flat = " ".join(res.stdout.split())
+    assert "Sales Revenue (company-wide)" in flat
+    assert "128%" in flat
+    assert "400.00 / 1000.00 EUR (40.0%)" in flat
+    assert "350.00 / 2000.00 EUR (17.5%)" in flat

@@ -20,9 +20,12 @@ Revenue definition (``kind="net_income"``):
 * inside the inclusive period ``[starts_at, deadline]``
 * optional explicit source rules: ``include`` (null = all sources, list =
   only those ledger ``source`` values) and ``exclude`` (list removed from
-  the included set). Ledger ``source`` values seen in production are e.g.
-  ``woocommerce``, ``amazon`` and ``b2b_invoice``; the engine does not
-  hardcode them — the caller sets the rules explicitly.
+  the included set). Rules are trimmed and lowercased; ledger-side matching
+  is case-insensitive (``LOWER(source)``), so a mixed-case booked source
+  such as ``WooCommerce`` matches the rule ``woocommerce``. Ledger
+  ``source`` values seen in production are e.g. ``woocommerce``,
+  ``amazon`` and ``b2b_invoice``; the engine does not hardcode them — the
+  caller sets the rules explicitly.
 
 No FX conversion is performed: ``ledger.amount`` is summed as booked in the
 company base currency and compared with the target amount in ``currency``.
@@ -275,11 +278,18 @@ def project_target_revenue(db: Database, target: ProjectTarget) -> dict[str, flo
 
     Filters: this project only, ``category='income'``, founder capital
     (``approved_by='master'``) excluded, inclusive period
-    ``[starts_at, deadline]``, explicit source rules. A reversal row
-    (``reverses_id``) counts in its original's period and on its original's
-    source side, matching the ledger's reversal convention; a refund row
-    (negative income) counts on its own booking date. Founder capital is
-    checked on the reversed row too so a reversed sale cannot flip sides.
+    ``[starts_at, deadline]``, explicit source rules (case-insensitive on
+    the ledger side). A reversal row (``reverses_id``) counts in its
+    original's period and source side, matching the ledger's reversal
+    convention; a refund row (negative income) counts on its own booking
+    date. Source resolution follows the whole chain: the row's own source,
+    the reversed row's source, the refunded order's source for a refund,
+    and the refunded order's source for a reversal of a refund. Founder
+    capital is checked on the reversed row too so a reversed sale cannot
+    flip sides. ``gross``/``refunded`` classify rows by the original
+    amount's sign (``COALESCE(o.amount, l.amount)``), matching
+    ``Ledger.revenue_for_project``: reversing a sale lowers gross, and
+    reversing a refund lowers refunded.
     """
     rules = target.revenue_scope.sources
     params: list[Any] = [
@@ -291,24 +301,31 @@ def project_target_revenue(db: Database, target: ProjectTarget) -> dict[str, flo
     if rules.include is not None:
         marks = ", ".join("?" for _ in rules.include)
         source_sql += (
-            f" AND COALESCE(l.source, o.source, rf.source, '') IN ({marks})"
+            " AND LOWER(COALESCE(l.source, o.source, rf.source, ro.source, ''))"
+            f" IN ({marks})"
         )
         params.extend(rules.include)
     if rules.exclude:
         marks = ", ".join("?" for _ in rules.exclude)
         source_sql += (
-            f" AND COALESCE(l.source, o.source, rf.source, '') NOT IN ({marks})"
+            " AND LOWER(COALESCE(l.source, o.source, rf.source, ro.source, ''))"
+            f" NOT IN ({marks})"
         )
         params.extend(rules.exclude)
     row = db.execute(
         f"""SELECT
-              COALESCE(SUM(CASE WHEN l.amount > 0 THEN l.amount END), 0.0) AS gross,
-              COALESCE(SUM(CASE WHEN l.amount < 0 THEN -l.amount END), 0.0) AS refunded
+              COALESCE(SUM(CASE WHEN COALESCE(o.amount, l.amount) > 0
+                                THEN l.amount END), 0.0) AS gross,
+              COALESCE(SUM(CASE WHEN COALESCE(o.amount, l.amount) < 0
+                                THEN -l.amount END), 0.0) AS refunded
             FROM ledger l
             LEFT JOIN ledger o ON o.id = l.reverses_id
             LEFT JOIN ledger rf ON l.refund_of IS NOT NULL
                  AND rf.project_id = l.project_id
                  AND rf.external_id = l.refund_of
+            LEFT JOIN ledger ro ON o.refund_of IS NOT NULL
+                 AND ro.project_id = l.project_id
+                 AND ro.external_id = o.refund_of
             WHERE l.project_id = ?
               AND l.category = 'income'
               AND COALESCE(o.approved_by, l.approved_by, '') != 'master'

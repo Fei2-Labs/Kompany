@@ -309,6 +309,7 @@ Output includes:
 - Total income, expenses, and AI costs
 - Number of active projects
 - Per-project revenue targets (`project_targets` array in `--json`; each row counts only its own project's in-period, source-scoped revenue; `no per-project target` when none is configured)
+- When per-project targets exist, the legacy company revenue-target line is labelled `Sales Revenue (company-wide)` so it is not read as a project's progress; the JSON keys `sales_revenue`, `revenue_target` and `revenue_progress_pct` stay unchanged.
 
 ---
 
@@ -352,7 +353,8 @@ kompany target-project delete proj_demo
 ```
 
 Rules:
-- `--all-sources` includes every ledger source; `--include-sources` limits to those values; `--exclude-sources` removes values from the included set. Pass one of `--all-sources` / `--include-sources` explicitly.
+- `--all-sources` includes every ledger source; `--include-sources` limits to those values; `--exclude-sources` removes values from the included set. Pass one of `--all-sources` / `--include-sources` explicitly. Rules are trimmed and lowercased and matched case-insensitively against ledger sources.
+- Keep project scopes separate: a new-product target should include only its explicit source (for example `--include-sources product_sales`), so channel sources (`woocommerce`, `amazon`, `b2b_invoice`) never count into it; a shop target includes `woocommerce,amazon` and excludes `b2b_invoice`.
 - `--currency` is required and must match the company currency.
 - Date-only bounds cover the whole day (start `00:00:00`, deadline `23:59:59` UTC); full ISO datetimes are also accepted.
 - Storage is `company_config` row `project_targets.<project_id>`; an absent row means `no_project_target`, so existing databases need no migration.

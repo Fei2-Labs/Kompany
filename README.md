@@ -383,6 +383,7 @@ Output includes:
 - Total income, expenses, and AI costs
 - Number of active projects
 - Per-project revenue targets (each shown on its own revenue scope and period; `no per-project target` when none is set)
+- When per-project targets exist, the legacy company revenue-target line is labelled `Sales Revenue (company-wide)` so it is never read as a project's progress; the JSON keys `sales_revenue`, `revenue_target` and `revenue_progress_pct` stay unchanged.
 
 #### `kompany projects`
 
@@ -422,7 +423,7 @@ kompany target-project show proj_demo --json
 kompany target-project delete proj_demo
 ```
 
-The revenue definition counts `category = income` ledger rows for that project, net of refunds (a refund counts on its booking date), excluding founder capital (`approved_by = 'master'`), inside the inclusive period `[starts_at, deadline]`. Pass `--all-sources` to include every ledger source, or `--include-sources` / `--exclude-sources` for explicit rules. `--currency` is required and no FX conversion is done: it must match the company currency. Date-only bounds cover the whole day (start `00:00:00`, deadline `23:59:59` UTC); full ISO datetimes are also accepted. Writes are audit-logged. The same operations are available over REST at `GET /project-targets`, `GET /project-targets/{project_id}`, `PUT /project-targets/{project_id}` and `DELETE /project-targets/{project_id}`, and `GET /status` carries the additive `project_targets` array.
+The revenue definition counts `category = income` ledger rows for that project, net of refunds (a refund counts on its booking date), excluding founder capital (`approved_by = 'master'`), inside the inclusive period `[starts_at, deadline]`. Pass `--all-sources` to include every ledger source, or `--include-sources` / `--exclude-sources` for explicit rules (matching is case-insensitive; rules are trimmed and lowercased). For a new-product target, include only its explicit source (for example `--include-sources product_sales`) so channel sources such as `woocommerce`, `amazon` or `b2b_invoice` never count; for a shop target include `woocommerce,amazon` and exclude `b2b_invoice`. `--currency` is required and no FX conversion is done: it must match the company currency. Date-only bounds cover the whole day (start `00:00:00`, deadline `23:59:59` UTC); full ISO datetimes are also accepted. Writes are audit-logged. The same operations are available over REST at `GET /project-targets`, `GET /project-targets/{project_id}`, `PUT /project-targets/{project_id}` and `DELETE /project-targets/{project_id}`, and `GET /status` carries the additive `project_targets` array.
 
 #### `kompany debate`
 
