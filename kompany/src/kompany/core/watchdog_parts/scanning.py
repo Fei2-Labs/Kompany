@@ -295,10 +295,11 @@ class ScanningMixin:
 
         Hot loop:
 
-        1. Pull ``cash`` + ``burn_rate`` + ``deadline`` + raw ``targets``
-           from :attr:`runway_provider`. ``None`` disables the scan for
-           this tick (engine hasn't wired it yet, no agreed targets
-           exist, ledger unavailable, etc.).
+        1. Pull ``cash`` + ``cash_basis`` + ``burn_rate`` + ``deadline`` +
+           raw ``targets`` from :attr:`runway_provider`. ``None`` disables
+           the scan for this tick. An unknown/missing cash figure (no
+           explicit cash source, #213) also skips: ledger balance is never
+           treated as cash.
         2. Skip when ``burn_rate <= 0`` (not enough signal yet) or no
            deadline is set.
         3. Compute projected burn = ``burn_rate * hours_remaining``.
@@ -317,8 +318,16 @@ class ScanningMixin:
             return None
         if not snapshot:
             return None
+        raw_cash = snapshot.get("cash")
+        cash_basis = snapshot.get("cash_basis")
+        if cash_basis is None:
+            # Legacy provider snapshots only carry ``cash``: present means
+            # explicit cash; missing means unknown.
+            cash_basis = "cash" if raw_cash is not None else "unknown"
+        if raw_cash is None or cash_basis == "unknown":
+            return None
         try:
-            cash = float(snapshot.get("cash") or 0.0)
+            cash = float(raw_cash)
             burn_rate = float(snapshot.get("burn_rate") or 0.0)
         except (TypeError, ValueError):
             return None
@@ -352,11 +361,15 @@ class ScanningMixin:
             return None
         detail: dict[str, Any] = {
             "cash": cash,
+            "cash_basis": cash_basis,
             "burn_rate_per_hour": burn_rate,
             "hours_remaining": hours_remaining,
             "projected_burn": projected_burn,
             "deadline": str(deadline_raw),
         }
+        for key in ("ledger_balance", "cash_source"):
+            if snapshot.get(key) is not None:
+                detail[key] = snapshot.get(key)
         targets = snapshot.get("targets")
         if isinstance(targets, dict):
             detail["targets"] = targets

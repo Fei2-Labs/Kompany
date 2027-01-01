@@ -176,8 +176,10 @@ function healthCardHTML(ev) {
     : (ev.detail || null);
   const bits = [];
   if (detail && typeof detail === "object") {
-    for (const key of ["project_id", "task_id", "agent_role", "reason"]) {
-      if (detail[key]) bits.push(`${key}=${detail[key]}`);
+    // Runway alerts name the cash basis explicitly (#213): booking deficit
+    // vs real cash on hand.
+    for (const key of ["cash_basis", "cash", "ledger_balance", "project_id", "task_id", "agent_role", "reason"]) {
+      if (detail[key] != null && detail[key] !== "") bits.push(`${key}=${detail[key]}`);
     }
   }
   const detailLine = bits.length ? `<div class="body-line dim">› ${escapeHTML(bits.join(" · "))}</div>` : "";

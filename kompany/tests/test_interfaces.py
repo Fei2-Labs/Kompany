@@ -2444,6 +2444,11 @@ def test_cli_status_json_output(monkeypatch):
             "tick_count": 0,
             "interval_seconds": 0,
         },
+        # Explicit cash on hand (#213) is separate from the ledger balance.
+        "ledger_balance": 42.0,
+        "cash_balance": None,
+        "cash_basis": "unknown",
+        "cash_source": None,
     }
 
 

@@ -92,11 +92,14 @@ class Watchdog(RecordingMixin, ScanningMixin):
         # without an approvals store keep working. The snooze scanner
         # silently no-ops when ``approvals`` is None.
         self.approvals = approvals
-        # ``runway_provider`` returns a dict with keys ``cash``, ``burn_rate``
-        # (USD/hour), ``deadline`` (ISO 8601 string or None), ``targets``
-        # (raw model_dump). Returning ``None`` disables the scan for one
-        # tick. We use a callable rather than direct ledger/engine refs
-        # so this module stays free of upward dependencies.
+        # ``runway_provider`` returns a dict with keys ``cash`` (explicit
+        # cash on hand, or None/unknown), ``cash_basis`` (``cash`` or
+        # ``unknown``), ``burn_rate`` (USD/hour), ``deadline`` (ISO 8601
+        # string or None), ``targets`` (raw model_dump), and optionally
+        # ``ledger_balance`` / ``cash_source`` for the alert detail.
+        # Returning ``None`` disables the scan for one tick. We use a callable
+        # rather than direct ledger/engine refs so this module stays free of
+        # upward dependencies.
         self.runway_provider = runway_provider
         self.scan_interval_seconds = max(1, int(scan_interval_seconds))
         self.stale_threshold_seconds = max(1, int(stale_threshold_seconds))

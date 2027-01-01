@@ -270,7 +270,15 @@ def status(
     table.add_row("Time Horizon", payload["time_horizon"] or "(none)")
     table.add_row("Exclusions", payload["exclusions"] or "(none)")
     table.add_row("Stage", payload["stage"] or "solo")
-    table.add_row("Balance", f"€{payload['balance']:.2f}")
+    cash_balance = payload.get("cash_balance")
+    cash_basis = payload.get("cash_basis") or "unknown"
+    cash_line = (
+        f"unknown (basis: {cash_basis})"
+        if cash_balance is None
+        else f"€{cash_balance:.2f} (basis: {cash_basis})"
+    )
+    table.add_row("Cash on Hand", cash_line)
+    table.add_row("Balance (ledger)", f"€{payload['balance']:.2f}")
     table.add_row("Total Income", f"€{payload['total_income']:.2f}")
     rev_line = f"€{payload['sales_revenue']:.2f}"
     if payload["revenue_target"]:

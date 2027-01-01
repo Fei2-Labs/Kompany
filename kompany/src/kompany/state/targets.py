@@ -323,13 +323,15 @@ def compose_summary(
     *,
     now: datetime | None = None,
     cash: float | None = None,
+    cash_basis: str | None = None,
 ) -> str:
     """Render a one-paragraph human-readable summary.
 
     Injected into the system prompt of CEO classify / CFO budget check /
     CoS retrospect calls so each agent reasons against the agreed
     numbers. Designed to be terse — we want the agent to absorb the
-    numbers, not parse a wall of text.
+    numbers, not parse a wall of text. ``cash`` is explicit cash on hand
+    (#213), never the ledger balance; ``cash_basis="unknown"`` says so.
     """
     parts: list[str] = []
     if targets.revenue_target > 0:
@@ -339,7 +341,14 @@ def compose_summary(
     if targets.initial_budget > 0:
         parts.append(f"initial budget ${targets.initial_budget:,.0f}")
     if cash is not None:
-        parts.append(f"cash on hand ${cash:,.2f}")
+        label = (
+            "cash on hand"
+            if cash_basis in (None, "cash")
+            else f"cash on hand ({cash_basis})"
+        )
+        parts.append(f"{label} ${cash:,.2f}")
+    elif cash_basis == "unknown":
+        parts.append("cash on hand unknown")
     if targets.deadline:
         try:
             dl = datetime.fromisoformat(targets.deadline)

@@ -65,6 +65,7 @@ def build_status(engine: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — engine fakes without a db
         revenue_target = 0.0
     from kompany.core.restart_needed import pending_text, status_on_disk
+    from kompany.state.cash import status_fields as cash_status_fields
 
     try:
         elsewhere = status_on_disk(engine.settings.data_dir) is not None
@@ -103,6 +104,9 @@ def build_status(engine: Any) -> dict[str, Any]:
         # Running build vs repo HEAD (#26): the header shows "build abc1234
         # (+N)" when the process predates the checkout.
         "build": build_block(engine),
+        # Explicit cash on hand (#213), separate from the ledger balance
+        # above (``balance`` / ``ledger_balance``). Unset means unknown.
+        **cash_status_fields(engine, summary["balance"]),
     }
 
 
