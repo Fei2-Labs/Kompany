@@ -117,4 +117,5 @@ testpaths = ["tests"]
 markers = [
     "compat: release-blocking compatibility tests (wheel build/install, migration, concurrency) — run explicitly for release gating, e.g. `pytest -m compat`.",
     "slow: builds a wheel and/or a scratch venv; skip with `-m 'not slow'` for a fast default run.",
+    "online: uses the real network or external services; skipped by scripts/run-tests.sh, run with scripts/run-online-tests.sh after approval.",
 ]

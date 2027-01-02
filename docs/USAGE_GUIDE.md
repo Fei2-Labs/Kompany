@@ -1411,8 +1411,12 @@ The SQLite database is created at the path specified by `KOMPANY_DB_PATH` (defau
 ```bash
 cd kompany
 source .venv/bin/activate
-pip install -e ".[dev]"
-python -m pytest tests/ -v
+pip install -e ".[api,mcp,dev]"
+./scripts/run-tests.sh -v
 ```
+
+Tests need Linux and `bubblewrap`. They run offline with a temporary HOME and
+a clean environment; `online` tests are skipped and use
+`./scripts/run-online-tests.sh -v` separately, with approval.
 
 All tests should pass. If not, ensure you're running Python 3.11+ and have the latest dependencies installed.
