@@ -170,6 +170,7 @@ def select_runner(
     permission_mode: str | None = None,
     llm_client: Any = None,
     engine: Any = None,
+    role: str | None = None,
 ) -> HarnessRunner | None:
     """Derive the loop vehicle from the active ModelSource (PRD D1).
 
@@ -192,9 +193,10 @@ def select_runner(
 
     ``engine`` is threaded through so the NativeRunner can be constructed
     with a harness registry that includes ``IntegrationToolAdapter``-
-    wrapped plugin tools (``linkedin.feed``, ``email.send``, …). Without
-    it the NativeRunner falls back to the workspace-only default registry
-    and the agent cannot call integration tools in-loop.
+    wrapped plugin tools (``linkedin.feed``, ``email.send``, …) and the
+    external MCP tools selected for ``role`` (issue #154). Without it the
+    NativeRunner falls back to the workspace-only default registry and the
+    agent cannot call integration or MCP tools in-loop.
     """
     if settings is None:
         return None
@@ -249,7 +251,7 @@ def select_runner(
                     build_harness_registry,
                 )
 
-                registry = build_harness_registry(engine)
+                registry = build_harness_registry(engine, role=role)
             except Exception:  # noqa: BLE001 — degrade to default registry
                 registry = None
         return NativeRunner(

@@ -29,7 +29,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kompany.plugins import loader
-from kompany.plugins.contract import SideEffect, ToolContext
+from kompany.plugins.contract import (
+    AutonomyTier,
+    CostEstimate,
+    SideEffect,
+    ToolContext,
+)
 
 if TYPE_CHECKING:
     from kompany.plugins.contract import Tool
@@ -38,6 +43,53 @@ if TYPE_CHECKING:
 # Approval action_type for proposed tool actions. Routed through
 # core/approval_effects.py like the other post-resolve effects.
 ACTION_TOOL_EXECUTE = "tool_action"
+
+
+class McpApprovalTool:
+    """Plugin-Tool view of a gated external MCP tool (issue #154).
+
+    External MCP servers are not ``kompany.integrations`` plugins, so the
+    approval pipeline resolves ``mcp__<server>__<tool>`` on demand from
+    ``settings.mcp_servers`` instead of requiring a ``tool_registry`` entry.
+    """
+
+    input_schema = None
+    output_schema = None
+
+    def __init__(self, mcp_tool: Any) -> None:
+        self._mcp_tool = mcp_tool
+        self.name = mcp_tool.name
+        self.description = mcp_tool.description
+        self.side_effect = mcp_tool.side_effect
+        self.autonomy_tier = (
+            AutonomyTier.AUTO
+            if self.side_effect == SideEffect.READ
+            else AutonomyTier.APPROVAL
+        )
+
+    def estimate_cost(self, inputs: Any) -> CostEstimate:
+        return CostEstimate()
+
+    def execute(self, inputs: Any, ctx: ToolContext) -> dict[str, Any]:
+        args = (
+            inputs.model_dump()
+            if hasattr(inputs, "model_dump")
+            else dict(inputs or {})
+        )
+        text = self._mcp_tool.run(args, None)
+        if text.startswith("ERROR"):
+            return {"ok": False, "detail": text}
+        return {"ok": True, "result": text}
+
+
+def mcp_tool_for_engine(engine: Any, tool_name: str) -> McpApprovalTool | None:
+    """On-demand MCP tool for an approval target, or ``None``."""
+    if not tool_name.startswith("mcp__"):
+        return None
+    from kompany.core.agent_tools.mcp_client import find_mcp_tool
+
+    found = find_mcp_tool(getattr(engine, "settings", None), tool_name)
+    return McpApprovalTool(found) if found is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -151,8 +203,12 @@ def execute_tool(engine: Any, tool_name: str, inputs: dict) -> dict[str, Any]:
     """
     entry = tool_registry(engine).get(tool_name)
     if entry is None:
-        raise ValueError(f"unknown tool: {tool_name}")
-    tool: Tool = entry["tool"]
+        mcp_tool = mcp_tool_for_engine(engine, tool_name)
+        if mcp_tool is None:
+            raise ValueError(f"unknown tool: {tool_name}")
+        tool: Any = mcp_tool
+    else:
+        tool = entry["tool"]
     parsed = tool.input_schema(**inputs) if tool.input_schema else inputs
     estimate = tool.estimate_cost(parsed)
     # Founder hard rules (#6): excluded capability / per-action budget
@@ -214,16 +270,20 @@ def execute_approved_tool_action(engine: Any, request: "ApprovalRequest") -> dic
     inputs = payload.get("inputs", {}) or {}
     entry = tool_registry(engine).get(tool_name)
     if entry is None:
-        out: dict[str, Any] = {"ok": False, "detail": f"unknown tool: {tool_name}"}
-        engine.audit.record(
-            "tool_action.failed",
-            f"Unknown tool {tool_name}",
-            detail={"approval_id": request.id},
-            project_id=request.project_id,
-        )
-        _comment(engine, request.id, f"Could not execute {tool_name}: unknown tool.")
-        return {"status": "failed", "result": out}
-    tool: Tool = entry["tool"]
+        mcp_tool = mcp_tool_for_engine(engine, tool_name)
+        if mcp_tool is None:
+            out: dict[str, Any] = {"ok": False, "detail": f"unknown tool: {tool_name}"}
+            engine.audit.record(
+                "tool_action.failed",
+                f"Unknown tool {tool_name}",
+                detail={"approval_id": request.id},
+                project_id=request.project_id,
+            )
+            _comment(engine, request.id, f"Could not execute {tool_name}: unknown tool.")
+            return {"status": "failed", "result": out}
+        tool: Any = mcp_tool
+    else:
+        tool = entry["tool"]
     try:
         parsed = tool.input_schema(**inputs) if tool.input_schema else inputs
         result = tool.execute(parsed, _tool_context(engine))
@@ -341,6 +401,8 @@ __all__ = [
     "ACTION_TOOL_EXECUTE",
     "execute_approved_tool_action",
     "execute_tool",
+    "McpApprovalTool",
+    "mcp_tool_for_engine",
     "integrations_list",
     "reject_tool_action",
     "tool_registry",

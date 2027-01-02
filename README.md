@@ -628,6 +628,56 @@ Add to your Claude Code MCP settings:
 }
 ```
 
+#### External MCP Tools for Agents
+
+Engine agents can also call external MCP servers (requires the `mcp` extra).
+Define the servers once in `config.yaml` and let `role_mcp_servers` choose
+which role gets which server when the ticker runs its task:
+
+```yaml
+mcp_servers:
+  - name: context7
+    transport: stdio
+    command: npx
+    args: ["-y", "@upstash/context7-mcp"]
+    read_only: true
+  - name: aihot
+    transport: http
+    url: https://aihot.news/api/mcp
+    read_only: true
+  - name: vercel
+    transport: http
+    url: https://mcp.vercel.com
+  - name: gmail
+    transport: stdio
+    command: mail-mcp-gmail
+    env:
+      GMAIL_ADDRESS: "${GMAIL_ADDRESS}"
+
+role_mcp_servers:
+  cto: [context7, vercel]
+  cmo: [context7, gmail, aihot]
+  cro: [context7, gmail]
+  cfo: [gmail]
+  cos: [gmail]
+```
+
+- **Transport:** `stdio` (`command`, `args`, `env`), `sse` (`url`), or `http`
+  (streamable HTTP, `url`). Optional `headers` and `env` values may reference
+  environment variables as `${NAME}`; no credentials are stored in the file.
+- **Roles:** `role_mcp_servers` is optional. Its default is the mapping above,
+  matching the Kiro Crew bot setup; an explicit mapping replaces it, an unlisted
+  role gets no external servers, and `"*"` adds servers shared by every role.
+  The CEO chat keeps every configured server.
+- **Approval:** servers marked `read_only: true` (or tools in
+  `read_only_tools`) run inline as READ tools. Any other MCP tool is an
+  `EXTERNAL_ACTION` and files an inbox approval; approving it runs the MCP call
+  and audits the result.
+- **Wiring:** the native runner registers the role's tools as
+  `mcp__<server>__<tool>`; the claude CLI vehicle receives the same role
+  servers through `--mcp-config`. Unreachable servers are skipped with an
+  `mcp.health` audit note and never block a task.
+
 ---
 
 ### Python SDK

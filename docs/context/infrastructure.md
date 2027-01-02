@@ -21,6 +21,8 @@ Agent tasks run as external CLI sessions derived from the founder's model source
 
 **Implication:** A missing CLI binary degrades gracefully — one `harness_vehicle_missing` health event with an install hint, then tasks fall back to the legacy single-shot path. No crash, no silent failure.
 
+**Role MCP tools (#154):** when `mcp_servers` / `role_mcp_servers` are configured, the task's assigned role receives its external MCP servers as in-loop tools (native runner) or Claude CLI MCP config; a broken or unreachable server is skipped with an `mcp.health` audit note and never blocks the task.
+
 ## data persistence
 Use SQLite as the sole persistence layer. All state must be durable across restarts.
 

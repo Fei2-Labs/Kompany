@@ -123,21 +123,28 @@ def build_default_registry():
     return reg
 
 
-def build_harness_registry(engine: Any) -> "ToolRegistry":
+def build_harness_registry(engine: Any, role: str | None = None) -> "ToolRegistry":
     """Registry for the NativeRunner harness path.
 
     Same as :func:`build_default_registry` (workspace + web + file_patch)
-    PLUS every registered ``kompany.integrations`` tool, wrapped in
-    :class:`IntegrationToolAdapter` so the model can call plugin tools
-    (``email.send``, ``linkedin.feed``, …) in-loop. READ plugin tools run
-    inline via ``engine.execute_tool``; side-effecting ones route to
+    PLUS the external MCP tools selected for ``role`` (``role=None`` loads
+    every configured server), PLUS every registered ``kompany.integrations``
+    tool, wrapped in :class:`IntegrationToolAdapter` so the model can call
+    plugin tools (``email.send``, ``linkedin.feed``, …) in-loop. READ plugin
+    tools run inline via ``engine.execute_tool``; side-effecting ones route to
     ``engine.propose_action`` through the registry's gate — the same seam
     ``build_chat_registry`` uses for the CEO chat path.
 
-    A broken integration degrades to fewer tools, never an exception that
-    blocks the harness loop (defensive — mirrors ``build_chat_registry``).
+    A broken MCP server or integration degrades to fewer tools, never an
+    exception that blocks the harness loop.
     """
     reg = build_default_registry()
+    try:
+        from kompany.core.agent_tools.mcp_client import register_mcp_tools
+
+        register_mcp_tools(reg, engine, role=role)
+    except Exception:  # noqa: BLE001 — MCP loading can't block harness
+        pass
     try:
         from kompany.core.agent_tools.chat_registry import IntegrationToolAdapter
         from kompany.core import tool_actions

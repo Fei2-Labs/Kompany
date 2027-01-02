@@ -725,8 +725,11 @@ class FounderSurfacesMixin:
 
         entry = tool_actions.tool_registry(self).get(tool_name)
         if entry is None:
-            raise ValueError(f"unknown tool: {tool_name}")
-        tool = entry["tool"]
+            tool = tool_actions.mcp_tool_for_engine(self, tool_name)
+            if tool is None:
+                raise ValueError(f"unknown tool: {tool_name}")
+        else:
+            tool = entry["tool"]
         from kompany.core.soul_cycle_controls import (
             enforce_cycle_proposal_gate,
             is_cycle_role,
