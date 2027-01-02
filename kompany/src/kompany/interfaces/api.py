@@ -197,6 +197,7 @@ from kompany.interfaces.api_parts import (  # noqa: E402
     system as _system,
     update as _update,
     reports as _reports,
+    reviews as _reviews,
     timing as _timing,
 )
 
@@ -218,6 +219,7 @@ _API_PART_MODULES = (
     _evolution,
     _update,
     _reports,
+    _reviews,
     _timing,
 )
 

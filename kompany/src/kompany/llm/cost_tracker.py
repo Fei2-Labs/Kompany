@@ -78,6 +78,7 @@ class CostTracker:
         run_id: str | None = None,
         action_type: str | None = None,
         agent_name: str | None = None,
+        project_id: str | None = None,
     ) -> float:
         """Record an LLM call cost. Returns the USD cost.
 
@@ -128,6 +129,7 @@ class CostTracker:
                 description=description,
                 directive_id=directive_id,
                 run_id=rid,
+                project_id=project_id,
             )
             try:
                 balance_after = float(self.ledger.get_balance())

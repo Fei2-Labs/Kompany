@@ -61,7 +61,7 @@ Every subagent's output is reviewed by the responsible C-level agent before deli
 
 **Meaning:** Builder's code → CTO review. Writer's content → CMO (external) or CPO (product docs) review. Researcher's findings → delivered to requester with source and timestamp annotations. Analyst's analysis → CoS or requester review. Procurement's external actions → CISO security review + AutonomyGate. No separate QA agent; existing role responsibilities cover quality.
 
-**Implication:** No subagent output reaches the outside world without at least one C-level review pass.
+**Implication:** No subagent output reaches the outside world without at least one C-level review pass. Copy written outside the engine can run the same review through `kompany review`, `POST /reviews`, or `k.reviews`; the persisted record binds the verdict to a SHA-256 hash of the exact text, so an edit requires a fresh review.
 
 ## compliance and security review
 All outputs and actions pass through compliance and security checks before execution.

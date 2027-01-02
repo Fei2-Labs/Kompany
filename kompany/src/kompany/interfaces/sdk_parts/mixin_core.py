@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kompany.core.engine import KompanyEngine
 
-from .namespaces import _ChannelNamespace, _TemplatesNamespace, _TargetsNamespace
+from .namespaces import _ChannelNamespace, _ReviewsNamespace, _TemplatesNamespace, _TargetsNamespace
 
 
 class KompanyCoreOps:
@@ -284,6 +284,16 @@ class KompanyCoreOps:
     def templates(self) -> "_TemplatesNamespace":
         """Company-template operations: ``list``, ``show``, ``apply``."""
         return _TemplatesNamespace(self._engine)
+
+    @property
+    def reviews(self) -> "_ReviewsNamespace":
+        """Standalone C-suite review operations: ``review``, ``get``, ``list``,
+        ``check``. Same behavior as ``kompany review`` and ``POST /reviews``.
+
+        Issue #94: reviews existing outward text without creating tasks, plans
+        or outward actions.
+        """
+        return _ReviewsNamespace(self._engine)
 
     @property
     def targets(self) -> "_TargetsNamespace":

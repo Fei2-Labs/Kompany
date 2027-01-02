@@ -495,6 +495,25 @@ kompany repay-founder 120.00 --reference SEPA-2026-001
 
 Never more than the open debt; repayments still waiting for approval count.
 
+#### `kompany review`
+
+Run the same C-suite review gate on outward text written outside the engine, and store a queryable review record. No tasks, plans, approvals, or outward actions are created; a HOLD blocks nothing on its own.
+
+```bash
+kompany review post.md --class published_content --surface x --project abc12345 --json
+kompany review - --class external_communication --surface email < draft.txt
+```
+
+| Argument / Option | Description |
+|---|---|
+| `FILE` | Text file to review, or `-` for stdin |
+| `--class` | Deliverable class: `published_content`, `external_communication`, `product_launch`, `critical_decision`, `internal` |
+| `--surface` | Where the text will ship (`x`, `medium`, `landing`, …) |
+| `--project` | Attribute the review LLM cost to this project |
+| `--json` | Machine-readable record |
+
+The record carries the verdict (`PASS`/`HOLD`), findings, roles consulted, real LLM cost, and a SHA-256 hash of the exact reviewed text. If the text changes, the hash no longer matches and a fresh review is required before claiming PASS. Query or verify records with `GET /reviews`, `GET /reviews/{id}`, `POST /reviews/check`, or `k.reviews` in the SDK.
+
 #### `kompany execute`
 
 Execute a revenue project's tasks autonomously using subagents.
@@ -538,6 +557,10 @@ The API runs at `http://localhost:8000`. Interactive docs at `http://localhost:8
 | `GET` | `/projects/{project_id}` | Get a specific project |
 | `GET` | `/ledger?limit=10` | Get recent ledger entries |
 | `POST` | `/projects/{project_id}/execute` | Execute a project's tasks |
+| `POST` | `/reviews` | Review existing outward text (`text`, `deliverable_class`, `surface`, optional `project_id`) |
+| `GET` | `/reviews` | Query stored review records (`project_id`, `content_hash`, `verdict`, `deliverable_class`, `surface`) |
+| `GET` | `/reviews/{review_id}` | Get one stored review record |
+| `POST` | `/reviews/check` | Check whether the exact current text still has a matching PASS |
 
 #### Examples
 
@@ -675,6 +698,11 @@ for entry in k.ledger(limit=5):
 # Execute a revenue project
 result = k.execute_project("abc12345")
 print(result)
+
+# Standalone C-suite review of existing outward text
+review = k.reviews.review("Draft post copy", "published_content", "x", project_id="abc12345")
+print(review["verdict"], review["content_hash"])
+print(k.reviews.check("Draft post copy", project_id="abc12345")["passed"])
 ```
 
 #### SDK Methods
@@ -695,6 +723,10 @@ print(result)
 | `balance()` | `float` | Current balance |
 | `ledger(limit=10)` | `list[dict]` | Recent ledger entries |
 | `execute_project(project_id)` | `dict` | Execute a project autonomously |
+| `reviews.review(text, deliverable_class, surface, project_id=None)` | `dict` | Review existing outward text and persist the verdict record |
+| `reviews.get(review_id)` | `dict \| None` | One stored review record |
+| `reviews.list(project_id=None, content_hash=None, verdict=None, ...)` | `list[dict]` | Query stored review records |
+| `reviews.check(text, deliverable_class=None, surface=None, project_id=None)` | `dict` | Whether the exact current text still has a matching PASS |
 
 ---
 

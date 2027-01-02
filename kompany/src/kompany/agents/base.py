@@ -116,22 +116,27 @@ class BaseAgent(ABC):
         directive_id: str | None = None,
         max_tokens: int = 4096,
         action_type: str | None = None,
+        project_id: str | None = None,
     ) -> LLMResponse:
         """Make a freeform LLM call.
 
         ``action_type`` is the call-site label used in the SSE
         ``llm.spend`` payload (see ``05-19-cost-visibility-discipline``).
+        ``project_id`` tags the booked LLM cost against that project.
         """
         model = self.settings.get_model_for_tier(self.model_tier)
-        resp = self.llm.call(
-            model=model,
-            system=self.with_founder_context(self.system_prompt()),
-            prompt=prompt,
-            agent_name=self.display_name,
-            directive_id=directive_id,
-            max_tokens=max_tokens,
-            action_type=action_type,
-        )
+        llm_kwargs: dict[str, Any] = {
+            "model": model,
+            "system": self.with_founder_context(self.system_prompt()),
+            "prompt": prompt,
+            "agent_name": self.display_name,
+            "directive_id": directive_id,
+            "max_tokens": max_tokens,
+            "action_type": action_type,
+        }
+        if project_id is not None:
+            llm_kwargs["project_id"] = project_id
+        resp = self.llm.call(**llm_kwargs)
         self.cost_accumulated += resp.cost_usd
         return resp
 

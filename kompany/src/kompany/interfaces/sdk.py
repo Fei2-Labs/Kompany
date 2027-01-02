@@ -31,6 +31,7 @@ from kompany.interfaces.sdk_parts.namespaces import (  # noqa: F401
     _EpisodesNamespace,
     _GlossaryNamespace,
     _HealthNamespace,
+    _ReviewsNamespace,
     _TargetsNamespace,
     _TemplatesNamespace,
 )

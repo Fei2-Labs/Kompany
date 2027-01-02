@@ -26,6 +26,7 @@ guard, matching the ``core/approval_effects.py`` pattern.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from kompany.core.deliverables import DeliverableClass, review_roles_for
@@ -171,11 +172,16 @@ def _run_review(
     deliverable_class: DeliverableClass,
     roles: list[str],
     output: str,
+    project_id: str | None = None,
+    cost_total: list[float] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Convene each reviewer. Returns (findings, any_hold, errored).
 
     ``errored`` is True if *any* reviewer could not be run (agent missing /
-    LLM failure) — the caller fails closed in that case.
+    LLM failure) — the caller fails closed in that case. When ``project_id``
+    is given, each reviewer call books its LLM cost against that project.
+    When ``cost_total`` is given, the reviewers' real USD cost is accumulated
+    into its first slot.
     """
     findings: list[dict[str, Any]] = []
     any_hold = False
@@ -184,17 +190,22 @@ def _run_review(
     for role in roles:
         try:
             agent = engine.registry.get(role)
-            resp = agent.call(
-                prompt=_REVIEW_PROMPT.format(
+            call_kwargs: dict[str, Any] = {
+                "prompt": _REVIEW_PROMPT.format(
                     cls=deliverable_class.value,
                     title=title,
                     output=output[:_OUTPUT_EXCERPT_CHARS],
                     ok=_PASS_MARKER,
                     hold=_HOLD_MARKER,
                 ),
-                action_type="csuite_review",
-            )
+                "action_type": "csuite_review",
+            }
+            if project_id is not None and _accepts_project_id(agent.call):
+                call_kwargs["project_id"] = project_id
+            resp = agent.call(**call_kwargs)
             text = getattr(resp, "text", "") or ""
+            if cost_total is not None:
+                cost_total[0] += float(getattr(resp, "cost_usd", 0.0) or 0.0)
         except Exception as exc:  # noqa: BLE001 — review must fail closed
             errored = True
             findings.append({
@@ -213,6 +224,17 @@ def _run_review(
             "defects": defects,
         })
     return findings, any_hold, errored
+
+
+def _accepts_project_id(call: Any) -> bool:
+    """True when a reviewer's ``call`` accepts a ``project_id`` keyword."""
+    try:
+        params = inspect.signature(call).parameters
+    except (TypeError, ValueError):
+        return True
+    if "project_id" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _parse_verdict(text: str) -> tuple[str, list[str]]:

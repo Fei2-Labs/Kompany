@@ -152,6 +152,7 @@ class LLMClient(ProviderMixin, WatchdogMixin):
                 agent_name=agent_name,
                 directive_id=directive_id,
                 action_type=action_type,
+                project_id=project_id,
             )
 
         # Resilient path: timeout + single retry.
@@ -214,6 +215,7 @@ class LLMClient(ProviderMixin, WatchdogMixin):
         action_type: str | None = None,
         tool_choice: str = "auto",
         provider_override: Provider | None = None,
+        project_id: str | None = None,
     ) -> LLMResponse:
         """One native tool_use turn (06-16-agentic-chat-engine P1).
 
@@ -269,4 +271,5 @@ class LLMClient(ProviderMixin, WatchdogMixin):
             agent_name=agent_name,
             directive_id=directive_id,
             action_type=action_type,
+            project_id=project_id,
         )
