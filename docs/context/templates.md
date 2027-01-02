@@ -84,7 +84,7 @@ silently double-fund the ledger.
 4. Make sure every `enabled_agents` entry is in the
    `KNOWN_AGENT_ROLES` set (`ceo, cfo, cto, cpo, cmo, cro, coo, csa,
    ciso, cos, cv`).
-5. Run `pytest -q kompany/tests/test_templates.py` — the schema test
+5. Run `cd kompany && ./scripts/run-tests.sh -q tests/test_templates.py` — the schema test
    will fail loudly on typos.
 6. Open a PR.
 

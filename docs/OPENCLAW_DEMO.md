@@ -283,7 +283,8 @@ kompany ledger --limit 20
 ## Step 9 — Run the Test Suite
 
 ```bash
-python -m pytest tests/ -v
+cd kompany
+./scripts/run-tests.sh -v
 ```
 
 **Expected output**: All tests pass.
@@ -588,24 +589,24 @@ kompany status
 
 ```bash
 # Ensure dev dependencies are installed
-pip install -e ".[dev]"
+pip install -e ".[api,mcp,dev]"
 
-# Run from the correct directory
+# Run from the correct directory through the offline entry point
 cd Kompany/kompany
-python -m pytest tests/ -v
+./scripts/run-tests.sh -v
 ```
 
 **Symptom**: Specific test failures
 
 ```bash
 # Run a single test file for isolation
-python -m pytest tests/test_providers.py -v
-python -m pytest tests/test_multi_provider_client.py -v
-python -m pytest tests/test_cost_tracker.py -v
-python -m pytest tests/test_engine.py -v
+./scripts/run-tests.sh -v tests/test_providers.py
+./scripts/run-tests.sh -v tests/test_multi_provider_client.py
+./scripts/run-tests.sh -v tests/test_cost_tracker.py
+./scripts/run-tests.sh -v tests/test_engine.py
 
 # Run with full traceback
-python -m pytest tests/ -v --tb=long
+./scripts/run-tests.sh -v --tb=long
 ```
 
 **Symptom**: Some tests pass but new provider tests fail
@@ -615,10 +616,10 @@ python -m pytest tests/ -v --tb=long
 git pull origin main
 
 # Reinstall (the openai dependency was added)
-pip install -e ".[dev]"
+pip install -e ".[api,mcp,dev]"
 
-# Run again
-python -m pytest tests/ -v
+# Run again (offline entry point)
+./scripts/run-tests.sh -v
 # Expected: all passed
 ```
 
@@ -719,7 +720,7 @@ kompany status
 kompany ledger --limit 20
 
 # Run tests
-python -m pytest tests/ -v
+cd kompany && ./scripts/run-tests.sh -v
 ```
 
 ---
@@ -736,7 +737,7 @@ python -m pytest tests/ -v
 | Acquisition directive | `kompany directive "Buy a Mac Studio..."` | Mission integrity + revenue project |
 | Debate | `kompany debate "SSO vs onboarding?"` | Multi-agent protocol |
 | Ledger | `kompany ledger --limit 20` | Full financial transparency |
-| Tests | `python -m pytest tests/ -v` | All tests pass |
+| Tests | `cd kompany && ./scripts/run-tests.sh -v` | All tests pass |
 
 All interfaces (CLI, REST API, MCP, Python SDK) call the same
 `KompanyEngine` — same logic, same ledger, same results.

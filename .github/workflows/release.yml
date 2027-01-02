@@ -34,18 +34,31 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install package + dev deps
-        working-directory: kompany
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[api,mcp,dev]"
+          pip install ./agent-core
+          pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/agent-core-wheels" ./agent-core
+          echo "PIP_FIND_LINKS=$RUNNER_TEMP/agent-core-wheels" >> "$GITHUB_ENV"
+          pip install -e "./kompany[api,mcp,dev]"
+          pip install build
+      - name: Install test isolation tool
+        run: |
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
       - name: Run test suite (excluding distillation, see CI notes)
         working-directory: kompany
         run: |
-          pytest tests/ --ignore=tests/test_distillation.py -q
-      - name: Run release-gating compat tests (wheel build/install, migration, concurrency)
+          ./scripts/run-tests.sh tests/ --ignore=tests/test_distillation.py -q
+      - name: Run offline release-gating compat tests (migration, concurrency)
         working-directory: kompany
         run: |
-          pytest -m compat -q
+          ./scripts/run-tests.sh -m compat -q
+      - name: Run online release-gating compat tests (wheel build/install; network allowed)
+        working-directory: kompany
+        run: |
+          ./scripts/run-online-tests.sh -m compat -q -rs
 
   release:
     needs: test

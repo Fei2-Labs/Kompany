@@ -959,16 +959,43 @@ custom_llm:
 
 ## Running Tests
 
+Tests run offline in an independent network namespace, a temporary home
+directory and a clean allowlisted environment. `claude`, `codex`, `opencode`
+and `gh` are replaced by harmless fake commands on `PATH`, and the source
+tree is read-only. Install dependencies once (this step may use the network):
+
 ```bash
 cd kompany
 python3 -m venv .venv          # first time only
 source .venv/bin/activate
 pip install ../agent-core         # shared core (fei2-agent-core), from this checkout
 pip install -e ".[api,mcp,dev]"   # api extra is required: API tests import fastapi
-python -m pytest tests/ -v
 ```
 
-All 1500+ tests should pass (about 80 seconds on a laptop).
+Then run the suite through the single test entry point. It needs Linux and
+`bubblewrap` (`bwrap`) and exits non-zero when isolation is unavailable or
+fails its pre-run self-check:
+
+```bash
+cd kompany
+./scripts/run-tests.sh -v
+```
+
+Tests marked `online` are skipped by default. Run them separately, only with
+approval and with the network available; they use your current environment
+(including build settings such as `PIP_FIND_LINKS`) and must say which real
+services they connect to. They currently cover wheel build/install
+compatibility and need `uv` or the `build` module installed:
+
+```bash
+./scripts/run-online-tests.sh -v
+```
+
+The online entry point sets `KOMPANY_TEST_ONLINE=1`; the offline entry point
+starts pytest from a clean environment without it, so an ambient value cannot
+bypass isolation.
+
+All 1500+ offline tests should pass (about 80 seconds on a laptop).
 
 ---
 
@@ -1044,7 +1071,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 1. Fork the repository
 2. Create a feature branch: `git checkout -b feature/your-feature`
 3. Make your changes
-4. Run tests: `python -m pytest tests/ -v`
+4. Run tests: `cd kompany && ./scripts/run-tests.sh -v` (Linux, `bubblewrap`)
 5. Commit with a clear message
 6. Push and open a PR against `main`
 
