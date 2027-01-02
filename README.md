@@ -983,11 +983,17 @@ cd kompany
 
 Tests marked `online` are skipped by default. Run them separately, only with
 approval and with the network available; they use your current environment
-and must say which real services they connect to:
+(including build settings such as `PIP_FIND_LINKS`) and must say which real
+services they connect to. They currently cover wheel build/install
+compatibility and need `uv` or the `build` module installed:
 
 ```bash
 ./scripts/run-online-tests.sh -v
 ```
+
+The online entry point sets `KOMPANY_TEST_ONLINE=1`; the offline entry point
+starts pytest from a clean environment without it, so an ambient value cannot
+bypass isolation.
 
 All 1500+ offline tests should pass (about 80 seconds on a laptop).
 

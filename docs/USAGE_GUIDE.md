@@ -1417,6 +1417,8 @@ pip install -e ".[api,mcp,dev]"
 
 Tests need Linux and `bubblewrap`. They run offline with a temporary HOME and
 a clean environment; `online` tests are skipped and use
-`./scripts/run-online-tests.sh -v` separately, with approval.
+`./scripts/run-online-tests.sh -v` separately, with approval. Online tests use
+the current environment and network; wheel build/install compatibility tests
+need `uv` or the `build` module.
 
 All tests should pass. If not, ensure you're running Python 3.11+ and have the latest dependencies installed.

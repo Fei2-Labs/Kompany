@@ -69,6 +69,8 @@ def test_environment_is_allowlisted_and_secret_free():
     assert unexpected == [], f"unexpected environment variables: {unexpected}"
     leaked = sorted(name for name in _isolation.IMPORT_ENV if _isolation.is_provider_env(name))
     assert leaked == [], f"provider environment leaked: {leaked}"
+    assert "KOMPANY_TEST_ONLINE" not in _isolation.IMPORT_ENV
+    assert "KOMPANY_TEST_ONLINE" not in _isolation.ALLOWED_STARTUP_ENV
     home = Path(_isolation.IMPORT_ENV["HOME"])
     tmpdir = Path(_isolation.IMPORT_ENV["TMPDIR"])
     assert home.is_dir()
@@ -128,9 +130,7 @@ def test_subprocess_connect_fails():
 
 
 def test_host_temp_port_is_not_reachable():
-    port_text = os.environ.get("KOMPANY_TEST_HOST_PORT")
-    if not port_text:
-        pytest.skip("no host probe port supplied by an outer sandbox launcher")
+    port_text = os.environ["KOMPANY_TEST_HOST_PORT"]
     client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     client.settimeout(3)
     try:
@@ -140,13 +140,19 @@ def test_host_temp_port_is_not_reachable():
         client.close()
 
 
-def test_reading_real_home_fails():
-    marker = os.environ.get("KOMPANY_TEST_HOST_HOME_MARKER")
+def test_host_tmp_is_hidden():
+    marker = os.environ.get("KOMPANY_TEST_HOST_TMP_MARKER")
     if marker:
-        assert marker.startswith(str(Path(pwd.getpwuid(os.getuid()).pw_dir)))
-        assert not Path(marker).exists(), "real home marker is visible"
+        assert not Path(marker).exists(), "host /tmp marker is visible"
         return
+    assert sorted(Path("/tmp").iterdir()) == [Path(os.environ["TMPDIR"]).resolve()]
+
+
+def test_reading_real_home_fails():
+    marker = os.environ["KOMPANY_TEST_HOST_HOME_MARKER"]
     real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    assert marker.startswith(str(real_home))
+    assert not Path(marker).exists(), "real home marker is visible"
     for hidden in (".kompany", ".claude", ".codex", ".config/gh"):
         assert not (real_home / hidden).exists(), f"real home path is visible: {hidden}"
 
@@ -171,6 +177,25 @@ def test_blocked_connections_fail_with_host_port_and_test_name(tmp_path):
                     socket.getaddrinfo("example.invalid", 9443)
                 except OSError:
                     pass
+                try:
+                    socket.gethostbyname("example.invalid")
+                except OSError:
+                    pass
+                try:
+                    socket.gethostbyname_ex("example.invalid")
+                except OSError:
+                    pass
+                datagram = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    datagram.sendto(b"x", ("192.0.2.1", 5353))
+                except OSError:
+                    pass
+                try:
+                    datagram.sendmsg([b"x"], (), 0, ("192.0.2.1", 5354))
+                except OSError:
+                    pass
+                finally:
+                    datagram.close()
                 try:
                     urllib.request.urlopen(
                         "https://example.invalid:9443/path?token=supersecret", timeout=1
@@ -199,6 +224,9 @@ def test_blocked_connections_fail_with_host_port_and_test_name(tmp_path):
     assert "test_guard_blocks_external" in output
     assert "host=192.0.2.1 port=8443" in output
     assert "host=example.invalid port=9443" in output
+    assert "host=example.invalid port=0" in output
+    assert "host=192.0.2.1 port=5353" in output
+    assert "host=192.0.2.1 port=5354" in output
     blocked_lines = [line for line in output.splitlines() if "blocked network access" in line]
     assert blocked_lines
     assert all("supersecret" not in line and "?token" not in line for line in blocked_lines)

@@ -33,7 +33,8 @@ merged before the CLA is signed. Rationale:
 5. Run tests: `cd kompany && source .venv/bin/activate && ./scripts/run-tests.sh -v`
    (Linux with `bubblewrap`; runs offline with a temporary HOME and clean
    environment. Online tests are separate: `./scripts/run-online-tests.sh -v`,
-   default off, run only with approval.)
+   default off, run only with approval. They use your current environment and
+   network; the wheel compatibility tests need `uv` or the `build` module.)
 6. Commit with a clear message
 7. Push and open a PR against `main` (the CLA bot will prompt you on your first PR)
 

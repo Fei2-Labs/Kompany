@@ -8,8 +8,10 @@ a built, non-editable wheel installed into a scratch venv is the only way
 to notice a missing package-data glob (e.g. a forgotten ``*.mjs`` pattern)
 or an entry point that only resolves from the source checkout. The wheel
 build + install tests are slow (network + compiler-free but still
-seconds-to-a-minute) and are marked so a fast default `pytest` run can skip
-them; CI's release-gating job runs the full module explicitly.
+seconds-to-a-minute), are marked ``online`` as well as ``slow``, and need
+``uv`` or the ``build`` module. The offline entry point deselects them; run
+them through ``scripts/run-online-tests.sh`` (release gating). The database
+concurrency and migration tests stay offline and fast.
 
 "Multi-agent regression" is the full existing suite (already exercised by
 plain ``pytest``) — nothing new needed here beyond making sure the wheel
@@ -49,7 +51,10 @@ def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
 def core_wheel(tmp_path_factory) -> Path:
     """Build kompany's wheel once for this module's tests."""
     if shutil.which("uv") is None and not _has_build_module():
-        pytest.skip("neither `uv` nor the `build` module is available to build a wheel")
+        pytest.fail(
+            "online release-compat tests need `uv` or the `build` module; "
+            "install it before running scripts/run-online-tests.sh"
+        )
     dist_dir = tmp_path_factory.mktemp("core-dist")
     if shutil.which("uv") is not None:
         _run(["uv", "build", "--wheel", "-o", str(dist_dir)], cwd=CORE_ROOT)
@@ -82,6 +87,7 @@ def core_wheel_venv(tmp_path_factory, core_wheel: Path) -> Path:
 
 
 @pytest.mark.slow
+@pytest.mark.online
 def test_core_wheel_installs_and_imports(core_wheel_venv: Path):
     python = core_wheel_venv / "bin" / "python3"
     result = _run(
@@ -96,6 +102,7 @@ def test_core_wheel_installs_and_imports(core_wheel_venv: Path):
 
 
 @pytest.mark.slow
+@pytest.mark.online
 def test_core_wheel_builtin_email_integration_discovered(core_wheel_venv: Path):
     """A non-editable install must still find Core's own builtin
     contributions (see loader._BUILTIN_CONTRIBUTIONS) — these are wired by
@@ -121,6 +128,7 @@ def test_core_wheel_builtin_email_integration_discovered(core_wheel_venv: Path):
 
 
 @pytest.mark.slow
+@pytest.mark.online
 def test_pro_package_discovered_from_installed_wheel(tmp_path, core_wheel: Path):
     """Package-data smoke install: build kompany-pro's own wheel (from
     whatever checkout of it CI has staged next to this repo, or skip if

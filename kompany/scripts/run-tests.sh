@@ -48,12 +48,15 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/kompany-test.XXXXXX")
 listener_pid=""
 port_file=""
 home_marker=""
+tmp_marker=""
 created_home_marker=0
+created_tmp_marker=0
 
 cleanup() {
   if [ -n "$listener_pid" ]; then kill "$listener_pid" 2>/dev/null || true; fi
   if [ -n "$port_file" ]; then rm -f "$port_file"; fi
   if [ "$created_home_marker" = 1 ] && [ -n "$home_marker" ]; then rm -f "$home_marker"; fi
+  if [ "$created_tmp_marker" = 1 ] && [ -n "$tmp_marker" ]; then rm -f "$tmp_marker"; fi
   if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
 }
 trap cleanup EXIT
@@ -95,9 +98,13 @@ while True:
   if [ -s "$port_file" ]; then read -r host_port < "$port_file" || true; fi
   [ -n "${host_port:-}" ] || die "could not open a temporary port on the host"
 
-  # A marker in the real home, to prove the real home is hidden.
+  # Markers in the real home and /tmp, to prove both host paths are hidden.
   home_marker=$(mktemp "${real_home%/}/.kompany-test-home-marker.XXXXXX" 2>/dev/null || true)
-  [ -n "$home_marker" ] && created_home_marker=1
+  [ -n "$home_marker" ] || die "could not create a marker in the real home: $real_home"
+  created_home_marker=1
+  tmp_marker=$(mktemp /tmp/.kompany-test-tmp-marker.XXXXXX 2>/dev/null || true)
+  [ -n "$tmp_marker" ] || die "could not create a marker in the host /tmp"
+  created_tmp_marker=1
 else
   in_tmpdir=$scratch
   in_home=$scratch/home
@@ -105,7 +112,10 @@ else
   in_self_check=$scratch/self-check.sh
   sandbox_layer=reused
   host_port="${KOMPANY_TEST_HOST_PORT:-}"
+  [ -n "$host_port" ] || die "outer sandbox must supply KOMPANY_TEST_HOST_PORT"
   home_marker="${KOMPANY_TEST_HOST_HOME_MARKER:-}"
+  [ -n "$home_marker" ] || die "outer sandbox must supply KOMPANY_TEST_HOST_HOME_MARKER"
+  tmp_marker="${KOMPANY_TEST_HOST_TMP_MARKER:-}"
 fi
 
 cat > "$scratch/self-check.sh" <<'EOF'
@@ -113,6 +123,7 @@ cat > "$scratch/self-check.sh" <<'EOF'
 set -euo pipefail
 repo_dir=${1:?}
 kompany_dir=${2:?}
+real_home=${3:?}
 die() { printf 'isolation self-check: %s\n' "$*" >&2; exit 97; }
 
 shopt -s nullglob
@@ -146,6 +157,25 @@ case "${HOME:?}" in
 esac
 [ -d "$HOME" ] || die "HOME directory is missing"
 [ -d "$TMPDIR" ] || die "TMPDIR directory is missing"
+
+home_marker=${KOMPANY_TEST_HOST_HOME_MARKER:?}
+[ -d "$real_home" ] || die "real home path is missing: $real_home"
+[ ! -e "$home_marker" ] || die "real HOME marker is visible: $home_marker"
+for hidden in .kompany .claude .codex .config/gh; do
+  [ ! -e "$real_home/$hidden" ] || die "real home path is visible: $hidden"
+done
+
+tmp_marker=${KOMPANY_TEST_HOST_TMP_MARKER:-}
+if [ -n "$tmp_marker" ]; then
+  [ ! -e "$tmp_marker" ] || die "host /tmp marker is visible: $tmp_marker"
+else
+  shopt -s dotglob
+  tmp_entries=(/tmp/*)
+  if [ "${#tmp_entries[@]}" -ne 1 ] || [ "${tmp_entries[0]}" != "$TMPDIR" ]; then
+    die "/tmp is not hidden: ${tmp_entries[*]:-empty}"
+  fi
+fi
+
 for name in claude codex opencode gh; do
   [ -x "$KOMPANY_TEST_FAKE_BIN/$name" ] || die "missing fake command: $name"
   [ "$(command -v "$name" || true)" = "$KOMPANY_TEST_FAKE_BIN/$name" ] || die "fake command is not first on PATH: $name"
@@ -182,13 +212,40 @@ fi
 if [ -n "${home_marker:-}" ]; then
   env_pairs+=("KOMPANY_TEST_HOST_HOME_MARKER=$home_marker")
 fi
+if [ -n "${tmp_marker:-}" ]; then
+  env_pairs+=("KOMPANY_TEST_HOST_TMP_MARKER=$tmp_marker")
+fi
+
+# Keep the offline selection explicit even when the caller passes -m.
+user_marker=""
+filtered_args=()
+expect_marker=0
+for arg in "$@"; do
+  if [ "$expect_marker" = 1 ]; then
+    user_marker=$arg
+    expect_marker=0
+    continue
+  fi
+  case "$arg" in
+    -m) expect_marker=1 ;;
+    -m*) user_marker=${arg#-m} ;;
+    *) filtered_args+=("$arg") ;;
+  esac
+done
+[ "$expect_marker" = 0 ] || die "-m needs a marker expression"
+if [ -n "$user_marker" ]; then
+  marker="($user_marker) and (not online)"
+else
+  marker="not online"
+fi
 
 rc=0
 if [ "$reuse_outer" = 1 ]; then
   cd "$kompany_dir"
-  env -i "${env_pairs[@]}" /bin/bash "$in_self_check" "$repo_dir" "$kompany_dir" || { rc=$?; exit "$rc"; }
+  env -i "${env_pairs[@]}" /bin/bash "$in_self_check" "$repo_dir" "$kompany_dir" "$real_home" \
+    || { rc=$?; exit "$rc"; }
   env -i "${env_pairs[@]}" "$python" -m pytest \
-    -p no:xdist -p no:cacheprovider -m "not online" "$@" || rc=$?
+    -p no:xdist -p no:cacheprovider -m "$marker" "${filtered_args[@]}" || rc=$?
   exit "$rc"
 fi
 
@@ -208,6 +265,11 @@ args=(
   --proc /proc
   --tmpfs /run
   --tmpfs /home
+)
+if [ "$real_home" != "/" ] && [ "$real_home" != "/home" ]; then
+  args+=(--tmpfs "$real_home")
+fi
+args+=(
   --bind "$scratch" /tmp
   --ro-bind "$repo_dir" "$repo_dir"
 )
@@ -225,9 +287,9 @@ for pair in "${env_pairs[@]}"; do
 done
 args+=(
   --chdir "$kompany_dir"
-  /bin/bash -c 'set -e; /bin/bash "$1" "$2" "$3"; shift 3; exec "$@"' \
-  sh "$in_self_check" "$repo_dir" "$kompany_dir" "$python" \
-  -m pytest -p no:xdist -p no:cacheprovider -m "not online" "$@"
+  /bin/bash -c 'set -e; /bin/bash "$1" "$2" "$3" "$4"; shift 4; exec "$@"' \
+  sh "$in_self_check" "$repo_dir" "$kompany_dir" "$real_home" "$python" \
+  -m pytest -p no:xdist -p no:cacheprovider -m "$marker" "${filtered_args[@]}"
 )
 
 bwrap "${args[@]}" || rc=$?

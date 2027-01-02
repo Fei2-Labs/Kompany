@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import ipaddress
 import os
+import pwd
 import shutil
 import socket
 import threading
@@ -50,6 +51,7 @@ ALLOWED_STARTUP_ENV = frozenset({
     "KOMPANY_TEST_FAKE_BIN",
     "KOMPANY_TEST_HOST_PORT",
     "KOMPANY_TEST_HOST_HOME_MARKER",
+    "KOMPANY_TEST_HOST_TMP_MARKER",
 })
 
 # Token or address environment variables of model providers and model services.
@@ -126,6 +128,11 @@ TEST_OWNED_ENV = frozenset({
 
 
 def configured_online() -> bool:
+    """True only for scripts/run-online-tests.sh, which sets the switch.
+
+    The offline launcher starts pytest from a clean environment that never
+    contains KOMPANY_TEST_ONLINE, so an ambient value cannot bypass isolation.
+    """
     return os.environ.get("KOMPANY_TEST_ONLINE") == "1"
 
 
@@ -198,6 +205,38 @@ def isolation_problems(env: dict[str, str] | None = None) -> list[str]:
         except ValueError:
             problems.append(f"HOME is not under TMPDIR: {home}")
 
+    try:
+        real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        real_home = Path("")
+    if real_home != Path(""):
+        if home.is_dir() and real_home == home.resolve():
+            problems.append(f"HOME is the host home directory: {real_home}")
+        if not real_home.is_dir():
+            problems.append(f"real home path is missing: {real_home}")
+        else:
+            for hidden in (".kompany", ".claude", ".codex", ".config/gh"):
+                if (real_home / hidden).exists():
+                    problems.append(f"real home path is visible: {hidden}")
+        home_marker = env.get("KOMPANY_TEST_HOST_HOME_MARKER", "")
+        if not home_marker:
+            problems.append("host home marker is not set")
+        elif Path(home_marker).exists():
+            problems.append("real HOME marker is visible")
+
+    tmp_marker = env.get("KOMPANY_TEST_HOST_TMP_MARKER", "")
+    if tmp_marker:
+        if Path(tmp_marker).exists():
+            problems.append("host /tmp marker is visible")
+    elif tmpdir.is_dir():
+        try:
+            tmp_entries = sorted(Path("/tmp").iterdir())
+        except OSError as exc:
+            problems.append(f"cannot check /tmp: {exc}")
+        else:
+            if [str(path) for path in tmp_entries] != [str(tmpdir)]:
+                problems.append(f"/tmp is not hidden: {[path.name for path in tmp_entries]}")
+
     fake_bin = env.get("KOMPANY_TEST_FAKE_BIN", "")
     for name in FAKE_COMMANDS:
         expected = str(Path(fake_bin) / name) if fake_bin else ""
@@ -227,8 +266,12 @@ _violations: list[tuple[str, str, str, str]] = []
 _current_test = ""
 _guard_installed = False
 _original_getaddrinfo = socket.getaddrinfo
+_original_gethostbyname = socket.gethostbyname
+_original_gethostbyname_ex = socket.gethostbyname_ex
 _original_connect = socket.socket.connect
 _original_connect_ex = socket.socket.connect_ex
+_original_sendto = socket.socket.sendto
+_original_sendmsg = socket.socket.sendmsg
 
 
 class BlockedNetworkError(OSError):
@@ -306,27 +349,71 @@ def _guarded_getaddrinfo(host, port, *args, **kwargs):
     return _original_getaddrinfo(host, port, *args, **kwargs)
 
 
+def _guarded_gethostbyname(hostname):
+    if not _host_is_loopback(hostname):
+        raise _record(hostname, 0, "dns")
+    return _original_gethostbyname(hostname)
+
+
+def _guarded_gethostbyname_ex(hostname):
+    if not _host_is_loopback(hostname):
+        raise _record(hostname, 0, "dns")
+    return _original_gethostbyname_ex(hostname)
+
+
 def _address_host_port(address):
     if isinstance(address, tuple) and len(address) >= 2:
         return address[0], address[1]
     return None, None
 
 
+def _blocked_datagram(self, address, operation):
+    if self.family not in (socket.AF_INET, socket.AF_INET6):
+        return None
+    host, port = _address_host_port(address)
+    if host is None or _host_is_loopback(host):
+        return None
+    return _record(host, port, operation)
+
+
 def _guarded_connect(self, address):
-    if self.family in (socket.AF_INET, socket.AF_INET6):
-        host, port = _address_host_port(address)
-        if host is not None and not _host_is_loopback(host):
-            raise _record(host, port, "connect")
+    blocked = _blocked_datagram(self, address, "connect")
+    if blocked is not None:
+        raise blocked
     return _original_connect(self, address)
 
 
 def _guarded_connect_ex(self, address):
-    if self.family in (socket.AF_INET, socket.AF_INET6):
-        host, port = _address_host_port(address)
-        if host is not None and not _host_is_loopback(host):
-            _record(host, port, "connect")
-            return errno.ENETUNREACH
+    blocked = _blocked_datagram(self, address, "connect")
+    if blocked is not None:
+        return errno.ENETUNREACH
     return _original_connect_ex(self, address)
+
+
+def _find_datagram_address(args, kwargs):
+    if "address" in kwargs:
+        return kwargs["address"]
+    for candidate in reversed(args):
+        if isinstance(candidate, tuple) and len(candidate) >= 2:
+            return candidate
+    return None
+
+
+def _guarded_sendto(self, data, *args, **kwargs):
+    address = _find_datagram_address(args, kwargs)
+    blocked = _blocked_datagram(self, address, "sendto") if address is not None else None
+    if blocked is not None:
+        raise blocked
+    return _original_sendto(self, data, *args, **kwargs)
+
+
+def _guarded_sendmsg(self, buffers, ancdata=(), flags=0, address=None):
+    blocked = _blocked_datagram(self, address, "sendmsg") if address is not None else None
+    if blocked is not None:
+        raise blocked
+    if address is None:
+        return _original_sendmsg(self, buffers, ancdata, flags)
+    return _original_sendmsg(self, buffers, ancdata, flags, address)
 
 
 def install_network_guard() -> None:
@@ -335,8 +422,12 @@ def install_network_guard() -> None:
     if _guard_installed:
         return
     socket.getaddrinfo = _guarded_getaddrinfo
+    socket.gethostbyname = _guarded_gethostbyname
+    socket.gethostbyname_ex = _guarded_gethostbyname_ex
     socket.socket.connect = _guarded_connect
     socket.socket.connect_ex = _guarded_connect_ex
+    socket.socket.sendto = _guarded_sendto
+    socket.socket.sendmsg = _guarded_sendmsg
     _guard_installed = True
 
 
