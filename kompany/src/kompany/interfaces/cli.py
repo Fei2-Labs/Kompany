@@ -32,6 +32,7 @@ from kompany.interfaces import cli_parts  # noqa: E402,F401
 from kompany.interfaces.cli_parts import (  # noqa: E402,F401
     core as _cli_core,
     control as _cli_control,
+    judge as _cli_judge,
     projects as _cli_projects,
     approvals as _cli_approvals,
     runtime as _cli_runtime,

@@ -35,10 +35,11 @@ from kompany.interfaces.sdk_parts.namespaces import (  # noqa: F401
     _TemplatesNamespace,
 )
 from kompany.interfaces.sdk_parts.mixin_core import KompanyCoreOps
+from kompany.interfaces.sdk_parts.mixin_judgment import KompanyJudgmentOps
 from kompany.interfaces.sdk_parts.mixin_settings import KompanySettingsOps
 
 
-class Kompany(KompanyCoreOps, KompanySettingsOps):
+class Kompany(KompanyCoreOps, KompanyJudgmentOps, KompanySettingsOps):
     """High-level SDK for interacting with Kompany programmatically.
 
     Usage:

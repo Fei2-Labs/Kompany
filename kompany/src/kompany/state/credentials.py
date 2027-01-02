@@ -48,6 +48,9 @@ ALLOWED_CREDENTIALS = {
     # allowlist since it's the single security boundary for what may be
     # stored/read, even though the integration itself lives in Pro.
     "stripe_api_key",
+    # Metered external judgment (issue #95): TypeSafe Jev API key used by
+    # the ``judgment.judge`` tool. Never printed or written to logs.
+    "typesafe_api_key",
 }
 
 

@@ -37,6 +37,7 @@ _BUILTIN_CONTRIBUTIONS: dict[str, tuple[str, ...]] = {
         "kompany.integrations.email_smtp:EmailIntegration",
         "kompany.integrations.email_smtp:ResendIntegration",
         "kompany.integrations.online_shell:OnlineShellIntegration",
+        "kompany.integrations.typesafe_judgment:TypeSafeJudgmentIntegration",
     ),
 }
 

@@ -677,6 +677,34 @@ kompany inbox                       # the card appears here
 
 Same operations everywhere: REST `GET /tools` + `POST /tools/propose`, MCP `kompany_tools_list` / `kompany_tools_propose`, SDK `k.tools_list()` / `k.tools_propose(...)`.
 
+### Metered External Judgment (TypeSafe Jev)
+
+The `judgment.judge` tool (integration `typesafe_judgment`) makes a typed external judgment call and books its real cost as `tool_cost`, attributed to a project and task. It sends shared `state` plus typed questions — `choice` (criteria: option → description), `score` (criteria: ordered levels) or `noul` (yes/no; optional `true`/`false` criteria) — and returns typed answers with probabilities and confidence.
+
+```bash
+kompany credential-set typesafe_api_key   # store the key in the encrypted vault
+kompany judge --project <project-id> --questions q.json --state s.json \
+  --task-id <task-id> --json
+```
+
+`q.json` is an object keyed by question id, for example:
+
+```json
+{
+  "tone": {
+    "type": "choice",
+    "instructions": "What is the tone of this message?",
+    "criteria": {"angry": "Upset or hostile", "calm": "Neutral or polite"}
+  },
+  "billing": {"type": "noul", "instructions": "Is this message about billing?"}
+}
+```
+
+- **Cost:** computed from the response `usage` (input tokens at the model's published rate; output tokens are free) and booked once in the ledger. The provider key comes only from the credential vault (`typesafe_api_key`); it is never printed.
+- **Budget cap:** each project has a judgment cap in USD — default `judgment_budget_cap_usd` (0.05), with a per-project override (`kompany judge ... --cap-usd <usd>`, REST `POST /judgment/cap/{project_id}`, or `k.set_judgment_cap(project_id, usd)`). A call whose estimated cost exceeds the cap parks as a normal `tool_action` approval card; approving it executes the call and books the actual cost.
+- **Failures:** a missing credential or provider error returns `ok: false` with a `detail` message and books nothing — the tool never falls back to a deterministic answer.
+- **Other surfaces:** REST `POST /judgment` and `GET /judgment/cap/{project_id}`; SDK `k.judge(project_id, questions, state, ...)`, `k.set_judgment_cap(...)`, `k.judgment_cap(...)`.
+
 ### Integrations & Credentials (Settings)
 
 The **Settings page** is the single config home — anything skippable at onboarding (model source, founder profile, founder rules, credentials) stays editable there. Two sections cover connections:
