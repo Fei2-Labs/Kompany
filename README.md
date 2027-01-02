@@ -90,6 +90,7 @@ KompanyEngine.process_directive(raw_input)
 |---|---|
 | **Analyst** | Financial modeling & ROI analysis |
 | **Builder** | Code & product creation |
+| **Designer** | Visual design, UI/UX review & brand consistency |
 | **Procurement** | Vendor research & negotiation |
 | **Researcher** | Market research & data gathering |
 | **Writer** | Content creation & copywriting |
@@ -507,7 +508,7 @@ kompany execute abc12345
 |---|---|
 | `project_id` | The project to execute |
 
-This decomposes the project into tasks, assigns subagents (Analyst, Builder, Researcher, Writer, Procurement), and runs them. AI costs for each task are tracked in the ledger.
+This decomposes the project into tasks, assigns subagents (Analyst, Builder, Designer, Researcher, Writer, Procurement), and runs them. AI costs for each task are tracked in the ledger.
 
 ---
 
@@ -867,7 +868,7 @@ kompany/
 │   │   ├── ticker.py / watchdog.py / daemon_ops.py   # 24/7 tick loop
 │   │   └── workflow_runner.py / step_executor.py     # Workflow YAML runtime
 │   ├── llm/                      # Multi-provider client, cost ledger/preview/tracker
-│   ├── agents/                   # 11 C-suite + 5 subagents + YAML souls + SoulAgent
+│   ├── agents/                   # 11 C-suite + 6 subagents + YAML souls + SoulAgent
 │   ├── channels/                 # Telegram, email-in, outbox adapters (no LLM here)
 │   ├── integrations/             # Real-action tools (SMTP email, approval-gated)
 │   ├── plugins/                  # Plugin contract (5 ABCs) + entry-point loader
@@ -995,7 +996,7 @@ extensions live in a separate package.
 
 | Tier | What's in it | License | Where |
 |---|---|---|---|
-| **Kompany Core** *(this repo)* | Full agent engine, debate runtime, cost ledger, budget tracking, CLI, REST API, MCP server, plugin contract (5 stable ABCs), 11 base C-suite + 5 subagent souls, 7 starter templates, 3 reference workflows (`idea-validation`, `weekly-exec-review`, `landing-page-launch`) | **AGPL-3.0** — free to run, modify, and fork for your own company; offering it to others as a network service requires sharing your modifications (or a [commercial license](docs/why-agpl.md)) | [`Fei2-Labs/Kompany`](https://github.com/Fei2-Labs/Kompany) |
+| **Kompany Core** *(this repo)* | Full agent engine, debate runtime, cost ledger, budget tracking, CLI, REST API, MCP server, plugin contract (5 stable ABCs), 11 base C-suite + 6 subagent souls, 7 starter templates, 3 reference workflows (`idea-validation`, `weekly-exec-review`, `landing-page-launch`) | **AGPL-3.0** — free to run, modify, and fork for your own company; offering it to others as a network service requires sharing your modifications (or a [commercial license](docs/why-agpl.md)) | [`Fei2-Labs/Kompany`](https://github.com/Fei2-Labs/Kompany) |
 | **Kompany Pro** | Curated deep playbooks above the 7 Core seeds, specialist agent souls (industry-specific roles like SaaS Compliance Officer / Ecom Inventory Manager — additive over Core's 11+5, never replacement), business integrations (Stripe, Polar, Notion, Slack, …) | Proprietary | `Fei2-Labs/kompany-pro` (private repo, access via subscription or Early Backer grant) |
 | **Kompany Cloud** | Hosted SaaS — managed runtime, dashboard, scheduling, persistence, integrations | TBD pricing | Not yet launched |
 

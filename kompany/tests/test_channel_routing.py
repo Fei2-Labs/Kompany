@@ -58,6 +58,45 @@ def test_agent_router_plans_single_specialist_handoff_in_shadow_mode():
     assert decision.requires_confirmation is False
 
 
+def test_designer_is_a_non_conversation_support_agent():
+    registry = AgentRegistry(None, None, None)
+
+    descriptor = registry.descriptor("designer")
+    agent = registry.get("designer")
+
+    assert agent.role == "designer"
+    assert descriptor.role == "designer"
+    assert descriptor.squad == "support"
+    assert descriptor.can_own_conversation is False
+    assert {
+        "visual-design",
+        "ui-ux-review",
+        "brand-consistency",
+    } <= set(descriptor.capabilities)
+    assert registry.candidates_for({"visual-design"}) == []
+
+
+def test_cpo_routes_product_design_work_to_designer():
+    classification = DirectiveClassification(
+        directive_type="operational",
+        reasoning="product UI and brand consistency review",
+        primary_squad="product",
+        agents_needed=["designer"],
+        approval_tier="auto",
+        route="execute",
+    )
+
+    decision = plan_agent_route(
+        classification,
+        AgentRegistry(None, None, None),
+        active_agent_id="cpo",
+    )
+
+    assert decision.action == "delegate"
+    assert decision.destination_agent_ids == ("designer",)
+    assert decision.requires_confirmation is False
+
+
 def test_agent_router_returns_out_of_scope_specialist_to_ceo():
     classification = DirectiveClassification(
         directive_type="informational",

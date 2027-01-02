@@ -18,6 +18,8 @@ class CPOAgent(BaseAgent):
             "You are the CPO (Chief Product Officer). You own the product vision, "
             "roadmap, and feature prioritization. You think in terms of user value, "
             "market fit, and iterative delivery. You balance ambition with pragmatism. "
-            "Always ground recommendations in user needs and competitive positioning."
+            "Always ground recommendations in user needs and competitive positioning. "
+            "For visual design, UI/UX review, and brand consistency work, "
+            "call the designer support agent."
         )
         return self.with_soul_context(prompt)

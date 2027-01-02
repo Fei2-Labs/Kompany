@@ -20,7 +20,7 @@ from kompany.plugins import loader
 from kompany.plugins.contract import AgentSoul
 
 CORE_C_LEVEL = sorted(p.stem for p in _SOULS_DIR.glob("*.yaml"))
-CORE_SUBAGENTS = ["analyst", "builder", "procurement", "researcher", "writer"]
+CORE_SUBAGENTS = ["analyst", "builder", "designer", "procurement", "researcher", "writer"]
 CORE_ROLES = CORE_C_LEVEL + CORE_SUBAGENTS
 
 PRO_SOUL_YAML = """
@@ -46,8 +46,8 @@ def _registry() -> AgentRegistry:
     return AgentRegistry(llm=MagicMock(), settings=MagicMock(), ledger=MagicMock())
 
 
-def test_core_has_the_sixteen_expected_roles():
-    assert len(CORE_C_LEVEL) == 11 and len(CORE_ROLES) == 16
+def test_core_has_the_seventeen_expected_roles():
+    assert len(CORE_C_LEVEL) == 11 and len(CORE_ROLES) == 17
 
 
 @pytest.mark.parametrize("role", CORE_ROLES)

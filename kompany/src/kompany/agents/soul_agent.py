@@ -40,7 +40,7 @@ _REQUIRED_FIELDS = ("role", "display_name")
 _RESERVED_CORE_ROLES = frozenset({
     "ceo", "cfo", "cto", "cpo", "cmo", "cro",
     "coo", "csa", "ciso", "cos", "cv",
-    "analyst", "builder", "procurement", "researcher", "writer",
+    "analyst", "builder", "designer", "procurement", "researcher", "writer",
 })
 
 

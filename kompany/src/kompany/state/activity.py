@@ -22,6 +22,7 @@ ROLE_ACTIVITY: dict[str, str] = {
     "writer": "writing",
     "analyst": "analyzing",
     "builder": "coding",
+    "designer": "designing",
     "procurement": "sourcing",
     # C-suite (strategy)
     "ceo": "planning",

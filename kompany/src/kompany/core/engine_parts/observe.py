@@ -115,8 +115,8 @@ class ObservabilityMixin:
     def _observability_agents(self) -> list[dict]:
         roles = [
             "ceo", "cfo", "cto", "cpo", "cro", "cmo", "coo", "cos",
-            "ciso", "csa", "cv", "analyst", "builder", "procurement",
-            "researcher", "writer",
+            "ciso", "csa", "cv", "analyst", "builder", "designer",
+            "procurement", "researcher", "writer",
         ]
         current = {row["agent_role"]: row for row in self.agent_status.list_all()}
         agents = []
@@ -147,7 +147,10 @@ class ObservabilityMixin:
             },
             "operations_room": {
                 "purpose": "Execution, delivery, and project coordination.",
-                "roles": {"coo", "analyst", "writer", "researcher", "builder", "procurement"},
+                "roles": {
+                    "coo", "analyst", "writer", "researcher", "builder",
+                    "designer", "procurement",
+                },
             },
             "security_lab": {
                 "purpose": "Security, compliance, and tool authorization.",

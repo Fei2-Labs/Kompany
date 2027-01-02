@@ -52,7 +52,7 @@ Integration declares `required_credentials` and exposes `tools()`. No passive st
 
 ### 6. AgentSoul = YAML default via `SoulAgent`, Python subclass escape
 
-Most Pro souls = YAML file describing persona / tone / allowed tools / debate behavior, run by Core's `SoulAgent` class. Override `run()` only for behavior YAML cannot express. Pro souls **add** roles — never replace Core's 11 C-suite + 5 subagents.
+Most Pro souls = YAML file describing persona / tone / allowed tools / debate behavior, run by Core's `SoulAgent` class. Override `run()` only for behavior YAML cannot express. Pro souls **add** roles — never replace Core's 11 C-suite + 6 subagents.
 
 **Rejected: YAML-only.** No escape hatch for specialist behavior (custom debate scoring, etc.).
 

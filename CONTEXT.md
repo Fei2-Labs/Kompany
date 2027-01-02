@@ -8,7 +8,7 @@ Kompany design decisions, organized by domain. Each link leads to the full defin
 Agent system identity, orchestration model, agent communication, debate termination, context management, language strategy.
 
 ## [Agent Roles](docs/context/agent-roles.md)
-All 11 C-level roles (CEO, CFO, COO, CTO, CPO, CMO, CRO, CoS, CISO, CSA, CV), 5 execution subagents, role boundaries, lifecycle, activity status, turnover, soul governance, soul design methodology, team dynamics.
+All 11 C-level roles (CEO, CFO, COO, CTO, CPO, CMO, CRO, CoS, CISO, CSA, CV), 6 execution subagents, role boundaries, lifecycle, activity status, turnover, soul governance, soul design methodology, team dynamics.
 
 ## [Decision & Governance](docs/context/decision-governance.md)
 Decision chain, AutonomyGate, autonomy tiers, decision journal, constitution, safety guardrails, tool authorization, tool registry, quality assurance, compliance/security review, feasibility assessment.
