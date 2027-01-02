@@ -111,6 +111,7 @@ class WatchdogMixin:
         agent_name: str,
         directive_id: str | None,
         action_type: str | None = None,
+        project_id: str | None = None,
     ) -> LLMResponse:
         """Record cost + audit for a successful call. Returns ``resp``.
 
@@ -129,6 +130,7 @@ class WatchdogMixin:
             run_id=rid,
             action_type=action_type,
             agent_name=agent_name,
+            project_id=project_id,
         )
         resp.cost_usd = cost
         # Mark so explicit ``record_ai_cost`` calls don't double-book.
@@ -232,6 +234,7 @@ class WatchdogMixin:
                     agent_name=agent_name,
                     directive_id=directive_id,
                     action_type=action_type,
+                    project_id=project_id,
                 )
                 self._emit_recovered(
                     task_id=task_id,
@@ -265,6 +268,7 @@ class WatchdogMixin:
                 agent_name=agent_name,
                 directive_id=directive_id,
                 action_type=action_type,
+                project_id=project_id,
             )
 
         # Provider error handler runs only on real exceptions.
@@ -321,6 +325,7 @@ class WatchdogMixin:
                     agent_name=agent_name,
                     directive_id=directive_id,
                     action_type=action_type,
+                    project_id=project_id,
                 )
                 self._emit_recovered(
                     task_id=task_id,
@@ -347,6 +352,7 @@ class WatchdogMixin:
                 agent_name=agent_name,
                 directive_id=directive_id,
                 action_type=action_type,
+                project_id=project_id,
             )
             self._emit_recovered(
                 task_id=task_id,

@@ -369,3 +369,92 @@ class _ApprovalsNamespace:
             by_type=by_type,
             by_id=by_id,
         )
+
+
+class _ReviewsNamespace:
+    """SDK sub-namespace for standalone C-suite reviews (issue #94).
+
+    ``review(text, deliverable_class, surface, project_id=None)`` runs the
+    review and returns the persisted record; ``get`` / ``list`` read stored
+    records; ``check`` answers whether the exact current text still has a
+    matching PASS.
+    """
+
+    def __init__(self, engine: KompanyEngine):
+        self._engine = engine
+
+    def review(
+        self,
+        text: str,
+        deliverable_class: str,
+        surface: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Review existing outward text and persist one record."""
+        from kompany.core import standalone_review
+
+        return standalone_review.review_text(
+            self._engine,
+            text,
+            deliverable_class,
+            surface,
+            project_id=project_id,
+        )
+
+    def create(
+        self,
+        text: str,
+        deliverable_class: str,
+        surface: str,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Alias for :meth:`review`."""
+        return self.review(text, deliverable_class, surface, project_id=project_id)
+
+    def get(self, review_id: str) -> dict[str, Any] | None:
+        """Fetch one stored review record, or ``None``."""
+        from kompany.core import standalone_review
+
+        return standalone_review.get_review(self._engine, review_id)
+
+    def list(
+        self,
+        *,
+        project_id: str | None = None,
+        content_hash: str | None = None,
+        verdict: str | None = None,
+        deliverable_class: str | None = None,
+        surface: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Query stored review records, newest first."""
+        from kompany.core import standalone_review
+
+        return standalone_review.list_reviews(
+            self._engine,
+            project_id=project_id,
+            content_hash=content_hash,
+            verdict=verdict,
+            deliverable_class=deliverable_class,
+            surface=surface,
+            limit=limit,
+        )
+
+    def check(
+        self,
+        text: str,
+        *,
+        deliverable_class: str | None = None,
+        surface: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return whether this exact text has a matching PASS record."""
+        from kompany.core import standalone_review
+
+        return standalone_review.check_review(
+            self._engine,
+            text,
+            deliverable_class=deliverable_class,
+            surface=surface,
+            project_id=project_id,
+        )

@@ -61,6 +61,7 @@ from kompany.interfaces.cli_update import update_app  # noqa: E402
 from kompany.interfaces.cli_workspace import workspace_app  # noqa: E402
 from kompany.interfaces.cli_vault import vault_app  # noqa: E402
 from kompany.interfaces.cli_parts.timing import timing_app  # noqa: E402
+from kompany.interfaces import cli_review as _cli_review  # noqa: E402,F401
 
 app.add_typer(anima_app, name="anima")
 app.add_typer(vault_app, name="vault")

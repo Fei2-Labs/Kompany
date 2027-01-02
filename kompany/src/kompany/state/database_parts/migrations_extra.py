@@ -6,6 +6,7 @@ import sqlite3
 
 from .migrations_documents import run_migrations_documents
 from .migrations_extensions import run_migrations_extensions
+from .migrations_reviews import run_migrations_reviews
 from .migrations_timing import run_migrations_timing
 
 
@@ -326,6 +327,7 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
     # state/artifacts.py). Domain-neutral; plugins pick namespaces.
     run_migrations_documents(conn)
     run_migrations_extensions(conn)
+    run_migrations_reviews(conn)
     run_migrations_timing(conn)
 
     # Skill scopes (08-29 self-evolution R3): builtin / company / agent.
