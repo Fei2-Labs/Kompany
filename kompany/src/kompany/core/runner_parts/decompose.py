@@ -124,6 +124,7 @@ def decompose_unfiltered(
         f"- writer: content creation, proposals, landing pages\n"
         f"- analyst: financial modeling, ROI calculations\n"
         f"- builder: code, configurations, integrations\n"
+        f"- designer: visual design, UI/UX review, brand consistency\n"
         f"- procurement: sourcing, vendor evaluation\n\n"
         f"For each task also assign budget_cap_usd (AI spend cap for "
         f"that task, within this project's budget envelope: 2.00 for "

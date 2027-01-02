@@ -187,7 +187,7 @@ class AgentSoul(ABC):
       etc.).
 
     MUST add a NEW role identifier — never collide with Core's 11 C-suite
-    or 5 subagents. Pro is additive, never replacement.
+    or 6 subagents. Pro is additive, never replacement.
     """
 
     role: str = ""

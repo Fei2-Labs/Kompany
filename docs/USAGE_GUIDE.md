@@ -551,6 +551,7 @@ The `ProjectRunner` handles execution:
 2. Assigns each task to the appropriate subagent:
    - **Analyst** — Financial modeling, ROI analysis
    - **Builder** — Code generation, prototyping
+   - **Designer** — Visual design, UI/UX review, brand consistency
    - **Procurement** — Vendor research, price comparison
    - **Researcher** — Market research, data gathering
    - **Writer** — Content creation, copywriting

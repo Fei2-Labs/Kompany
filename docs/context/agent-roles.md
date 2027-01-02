@@ -68,7 +68,7 @@ CV should own brand visuals, interface visual direction, and visual consistency.
 
 **Meaning:** CV defines how polished and coherent the system looks.
 
-**Implication:** Keep visual identity separate from product function and architecture.
+**Implication:** Keep visual identity separate from product function and architecture. CV owns the visual direction; the designer execution subagent handles visual design, UI/UX review, and brand consistency checks on product work.
 
 ## execution role
 Builder should remain a single implementation agent responsible for coding and delivery, not an Agile role hierarchy.
@@ -85,11 +85,11 @@ CPO should serve as the Product Owner role.
 **Implication:** Avoid introducing a separate Product Owner agent unless the system later needs a distinct proxy for CPO.
 
 ## execution subagents
-Keep the execution layer limited to analyst, builder, procurement, researcher, and writer.
+Keep the execution layer to analyst, builder, designer, procurement, researcher, and writer.
 
-**Meaning:** These five cover analysis, coding, external actions, research, and communication.
+**Meaning:** These six cover analysis, coding, visual design, external actions, research, and communication. The designer was added because product work repeatedly needs visual design, UI/UX review, and brand consistency checks.
 
-**Implication:** Add more execution subagents only if a real repeated need appears.
+**Implication:** Add more execution subagents only if a real repeated need appears. The designer belongs to the product group and is called by the CPO for product design work. In the registry it keeps the shared `support` squad like the other execution subagents, `can_own_conversation=False`, and its agent class declares `squad = "product"`. CPO routing is expressed through the CPO prompt and the standard worker delegation path (`plan_agent_route` delegates non-conversation workers), not by adding a second product squad to the registry.
 
 ## no HR agent
 There is no separate HR agent. HR-like functions are distributed across existing roles.
@@ -106,7 +106,7 @@ There is no separate HR agent. HR-like functions are distributed across existing
 ## agent lifecycle
 Agents have three tiers with different lifespans.
 
-**Meaning:** Core C-level agents (11) are permanent system infrastructure. Execution subagents (5) are permanent but can be optimized or replaced. Temporary agents are created on demand by COO, bound to a project or task, and automatically reclaimed on completion.
+**Meaning:** Core C-level agents (11) are permanent system infrastructure. Execution subagents (6) are permanent but can be optimized or replaced. Temporary agents are created on demand by COO, bound to a project or task, and automatically reclaimed on completion.
 
 **Implication:** Before a temporary agent is reclaimed, its experience must be written to the self-learning system so knowledge is preserved even after the agent is gone.
 

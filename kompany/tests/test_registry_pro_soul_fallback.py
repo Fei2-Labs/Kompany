@@ -1,6 +1,6 @@
 """Tests for the AgentRegistry Pro-soul fallback path.
 
-Core ships 16 roles; any other role must resolve to a discovered
+Core ships 17 roles; any other role must resolve to a discovered
 ``AgentSoul`` plugin wrapped in :class:`SoulAgent`. These tests lock that
 fallback without requiring a real LLM client (SoulAgent construction from
 an AgentSoul plugin instance is the seam; the LLM is only used on
@@ -17,7 +17,7 @@ from kompany.plugins.contract import AgentSoul
 
 
 def test_core_role_still_resolves():
-    """The 16 hardcoded Core roles must keep working — the fallback only
+    """The 17 hardcoded Core roles must keep working — the fallback only
     fires for unknown roles."""
     reg = AgentRegistry(llm=MagicMock(), settings=MagicMock(), ledger=MagicMock())
     agent = reg.get("ceo")

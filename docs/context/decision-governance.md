@@ -59,7 +59,7 @@ Tools are registered as declarative configuration with CISO maintaining a permis
 ## quality assurance
 Every subagent's output is reviewed by the responsible C-level agent before delivery or publication.
 
-**Meaning:** Builder's code → CTO review. Writer's content → CMO (external) or CPO (product docs) review. Researcher's findings → delivered to requester with source and timestamp annotations. Analyst's analysis → CoS or requester review. Procurement's external actions → CISO security review + AutonomyGate. No separate QA agent; existing role responsibilities cover quality.
+**Meaning:** Builder's code → CTO review. Writer's content → CMO (external) or CPO (product docs) review. Designer's visual design, UI/UX review, and brand consistency output → CPO review. Researcher's findings → delivered to requester with source and timestamp annotations. Analyst's analysis → CoS or requester review. Procurement's external actions → CISO security review + AutonomyGate. No separate QA agent; existing role responsibilities cover quality.
 
 **Implication:** No subagent output reaches the outside world without at least one C-level review pass.
 

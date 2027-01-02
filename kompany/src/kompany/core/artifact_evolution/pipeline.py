@@ -43,7 +43,7 @@ _SYSTEM = (
     "You evolve Kompany artifacts. You receive an instruction and, when it exists, the current YAML of a "
     "soul (agent persona) or a workflow (multi-step recipe). Return the COMPLETE new YAML document.\n"
     "Rules: keep the same role / workflow_id; never use a reserved Core role (ceo, cfo, cto, cpo, cmo, cro, coo, "
-    "csa, ciso, cos, cv, analyst, builder, procurement, researcher, writer) unless it is a workflow step's "
+    "csa, ciso, cos, cv, analyst, builder, designer, procurement, researcher, writer) unless it is a workflow step's "
     "agent_role; do not widen allowed_tools unless the instruction explicitly asks; workflows use only "
     "prompt_template steps (no python_callable) with agent_role, cost_estimate_usd and autonomy_tier; keep "
     "prompts terse and specific. Output valid YAML only inside yaml_text."

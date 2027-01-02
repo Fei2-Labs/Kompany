@@ -23,7 +23,9 @@ from kompany.state.models import (
     Task,
 )
 
-PLAN_AGENTS = ("researcher", "analyst", "writer", "builder", "procurement", "coo")
+PLAN_AGENTS = (
+    "researcher", "analyst", "writer", "builder", "designer", "procurement", "coo",
+)
 MAX_PLAN_TASKS = 8
 # Turn caps the COO may assign per task. Research that reads many sources
 # does not fit the 30-turn default (issue #128).

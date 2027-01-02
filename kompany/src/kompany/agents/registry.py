@@ -88,6 +88,7 @@ class AgentRegistry:
         from kompany.agents.cv import CVAgent
         from kompany.agents.subagents.analyst import AnalystAgent
         from kompany.agents.subagents.builder import BuilderAgent
+        from kompany.agents.subagents.designer import DesignerAgent
         from kompany.agents.subagents.procurement import ProcurementAgent
         from kompany.agents.subagents.researcher import ResearchAgent
         from kompany.agents.subagents.writer import WriterAgent
@@ -108,12 +109,13 @@ class AgentRegistry:
             "writer": lambda: WriterAgent(self._llm, self._settings),
             "analyst": lambda: AnalystAgent(self._llm, self._settings),
             "builder": lambda: BuilderAgent(self._llm, self._settings),
+            "designer": lambda: DesignerAgent(self._llm, self._settings),
             "procurement": lambda: ProcurementAgent(self._llm, self._settings),
         }
 
         factory = factories.get(role)
         if not factory:
-            # Pro / community AgentSoul fallback. Core ships 16 roles; any
+            # Pro / community AgentSoul fallback. Core ships 17 roles; any
             # other role must resolve to a discovered ``AgentSoul`` plugin,
             # wrapped in :class:`SoulAgent`. This keeps Core open for Pro
             # additive roles without Pro needing to patch the registry.
@@ -133,7 +135,7 @@ class AgentRegistry:
         """Return the discovered ``AgentSoul`` whose ``role`` matches, or None.
 
         Best-effort: a broken plugin scan must not block registry lookups
-        for the 16 Core roles (which never hit this path).
+        for the 17 Core roles (which never hit this path).
         """
         try:
             from kompany.plugins.loader import registered
@@ -239,6 +241,12 @@ _CAPABILITY_DESCRIPTORS: dict[str, AgentCapabilityDescriptor] = {
         "builder",
         "support",
         ("implementation", "prototyping", "automation"),
+        can_own_conversation=False,
+    ),
+    "designer": AgentCapabilityDescriptor(
+        "designer",
+        "support",
+        ("visual-design", "ui-ux-review", "brand-consistency"),
         can_own_conversation=False,
     ),
     "procurement": AgentCapabilityDescriptor(

@@ -122,6 +122,13 @@ def test_yaml_collides_with_core_role(tmp_path: Path):
         SoulAgent(path, llm=DummyLLM(), settings=DummySettings())
 
 
+def test_yaml_collides_with_core_designer_role(tmp_path: Path):
+    path = tmp_path / "fake_designer.yaml"
+    path.write_text("role: designer\ndisplay_name: Fake Designer\n")
+    with pytest.raises(SoulInvalid, match="collides with a Core"):
+        SoulAgent(path, llm=DummyLLM(), settings=DummySettings())
+
+
 def test_yaml_must_be_mapping(tmp_path: Path):
     path = tmp_path / "scalar.yaml"
     path.write_text("- just\n- a\n- list\n")

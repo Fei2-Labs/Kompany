@@ -40,7 +40,7 @@ Failures in a single plugin are caught and surfaced in `discover()["_errors"]` s
 | ABC | Purpose | Shape |
 |---|---|---|
 | `Tool` | A callable action (e.g. `stripe.create_invoice`) | Thick: declares `side_effect` + `autonomy_tier` + `estimate_cost` so the engine wires cost ledger, AutonomyGate, audit automatically |
-| `AgentSoul` | A new role (12th C-level / 6th subagent / etc.) | YAML default via `SoulAgent`; Python subclass escape hatch. Pro souls **add** new roles — never replace Core's 11 + 5 |
+| `AgentSoul` | A new role (12th C-level / 7th subagent / etc.) | YAML default via `SoulAgent`; Python subclass escape hatch. Pro souls **add** new roles — never replace Core's 11 + 6 |
 | `JudgmentProvider` (1.3.0) | A source of typed, calibrated verdicts | Inert by default: Core ships an abstaining provider, and off-machine providers stay behind `external_judgment_enabled`. See §"1.3.0 additions" |
 | `Integration` | Connector to an external service (Stripe, Polar, Notion) | Pure tool source + credentials. Declares required creds; exposes Tools |
 | `Workflow` | Multi-step business recipe (e.g. `14-day-saas-launch`) | Hybrid: top-level YAML steps for engine introspection (cost preview, AutonomyGate); Python escape for complex steps |
