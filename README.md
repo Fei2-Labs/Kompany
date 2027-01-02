@@ -495,6 +495,16 @@ kompany repay-founder 120.00 --reference SEPA-2026-001
 
 Never more than the open debt; repayments still waiting for approval count.
 
+#### `kompany judge` — metered external judgment
+
+Run typed judgment questions (`choice` / `score` / `noul`) on shared state through the ledger-tracked `judgment.judge` tool (TypeSafe Jev). Answers come back with probabilities, and the actual cost from the response usage is booked as `tool_cost` against the project. Store the key with `kompany credential-set typesafe_api_key`. Calls above the project cap park as an approval card.
+
+```bash
+kompany judge --project <project-id> --questions q.json --state s.json --task-id <task-id> --json
+```
+
+See [Metered External Judgment](docs/USAGE_GUIDE.md#metered-external-judgment-typesafe-jev).
+
 #### `kompany execute`
 
 Execute a revenue project's tasks autonomously using subagents.
@@ -538,6 +548,8 @@ The API runs at `http://localhost:8000`. Interactive docs at `http://localhost:8
 | `GET` | `/projects/{project_id}` | Get a specific project |
 | `GET` | `/ledger?limit=10` | Get recent ledger entries |
 | `POST` | `/projects/{project_id}/execute` | Execute a project's tasks |
+| `POST` | `/judgment` | Run a metered external judgment call (`judgment.judge`) — answers with probabilities + `tool_cost` ledger entry, or an approval card over the project cap |
+| `GET` / `POST` | `/judgment/cap/{project_id}` | Read / set the project's judgment budget cap (USD) |
 
 #### Examples
 
@@ -695,6 +707,9 @@ print(result)
 | `balance()` | `float` | Current balance |
 | `ledger(limit=10)` | `list[dict]` | Recent ledger entries |
 | `execute_project(project_id)` | `dict` | Execute a project autonomously |
+| `judge(project_id, questions, state, task_id=None)` | `dict` | Metered external judgment (typed answers + probabilities, `tool_cost` booked; over the project cap returns `pending_approval`) |
+| `set_judgment_cap(project_id, cap_usd)` | `dict` | Set the project's judgment budget cap (USD) |
+| `judgment_cap(project_id)` | `dict` | Read the project's effective judgment budget cap |
 
 ---
 

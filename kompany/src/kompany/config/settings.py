@@ -252,6 +252,13 @@ class KompanySettings(BaseSettings):
     # (``is_external = False``) is unaffected by this flag.
     external_judgment_enabled: bool = False
 
+    # Metered external judgment tool (issue #95): the default per-project
+    # USD cap on one judgment call's estimated cost. A call above the cap
+    # parks as an approval card instead of running inline. Per-project
+    # overrides live in company_config under
+    # ``judgment_budget_cap_usd:<project_id>``. 0 parks every call.
+    judgment_budget_cap_usd: float = 0.05
+
     founder_report_cadence: str = "daily_plus_weekly"
     founder_report_delivery: str = "auto"
     heartbeat_push_on_change: bool = True
@@ -510,6 +517,8 @@ class KompanySettings(BaseSettings):
                 overrides["artifact_evolution_daily_cap_usd"] = float(data["artifact_evolution_daily_cap_usd"])
             if "artifact_evolution_model_tier" in data:
                 overrides["artifact_evolution_model_tier"] = str(data["artifact_evolution_model_tier"])
+            if "judgment_budget_cap_usd" in data:
+                overrides["judgment_budget_cap_usd"] = float(data["judgment_budget_cap_usd"])
             # Autopilot keys + external_judgment_enabled (ADR-0010) from YAML.
             _apply_autopilot_overrides(data, overrides)
             if "update_mode" in data:
