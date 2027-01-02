@@ -30,7 +30,7 @@ from kompany.plugins import (
 
 
 def test_contract_version_pinned():
-    assert __contract_version__ == "1.5.0"
+    assert __contract_version__ == "1.6.0"
 
 
 def test_entry_point_groups_are_the_plugin_kinds():
@@ -75,10 +75,11 @@ def test_tool_context_required_fields():
         "company_id", "project_id", "documents", "artifacts",
         "approvals", "journal", "events",
     }
-    assert set(fields) == required | optional_1_1
-    # Every 1.1.0 addition defaults to None so 1.0.0 call sites still work.
+    optional_1_6 = {"outward"}
+    assert set(fields) == required | optional_1_1 | optional_1_6
+    # Every addition defaults to None so old call sites still work.
     ctx = ToolContext(run_id="r", ledger=1, audit=2, credentials=3, settings=4)
-    assert all(getattr(ctx, name) is None for name in optional_1_1)
+    assert all(getattr(ctx, name) is None for name in optional_1_1 | optional_1_6)
 
 
 @pytest.mark.parametrize(

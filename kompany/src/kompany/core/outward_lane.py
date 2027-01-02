@@ -31,6 +31,7 @@ ticker/lane tests are unaffected).
 
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any
 
@@ -158,7 +159,7 @@ class OutwardLane:
             # Drain tracking: this is the real "connector call" the
             # deployment plan's ready_for_restart check waits on.
             with get_drain_registry().track("connector_call"):
-                outcome = executor.execute(dict(row)) or {}
+                outcome = self._call_executor(executor, dict(row)) or {}
         except Exception as exc:  # noqa: BLE001 — executor failure is loud, not silent
             store.set_status(row_id, "failed")
             self._audit(
@@ -184,6 +185,48 @@ class OutwardLane:
             },
         )
         return [f"outward_sent:{row_id}" if ok else f"outward_failed:{row_id}"]
+
+    def _call_executor(
+        self, executor: Any, action: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Call ``executor.execute``, passing a ToolContext when accepted.
+
+        Contract 1.6.0: an executor whose ``execute`` takes a second
+        argument (or a keyword-only ``ctx``) receives the plugin
+        ``ToolContext``; one-argument executors are called as before.
+
+        Existing one-argument executors keep working unchanged; the action
+        row itself carries the decoded ``payload`` either way.
+        """
+        execute = executor.execute
+        try:
+            sig = inspect.signature(execute)
+        except (TypeError, ValueError):
+            return execute(action)
+        params = list(sig.parameters.values())
+        has_varargs = any(
+            p.kind is inspect.Parameter.VAR_POSITIONAL for p in params
+        )
+        positional = [
+            p
+            for p in params
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        takes_ctx = (
+            has_varargs or len(positional) >= 2 or "ctx" in sig.parameters
+        )
+        if not takes_ctx:
+            return execute(action)
+        from kompany.core.tool_actions import build_tool_context
+
+        ctx = build_tool_context(self._engine)
+        if has_varargs or len(positional) >= 2:
+            return execute(action, ctx)
+        return execute(action, ctx=ctx)
 
     # ------------------------------------------------------------------
     # Park (reuse the approval-card mechanism)

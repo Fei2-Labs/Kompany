@@ -2,6 +2,11 @@
 
 All notable changes to Kompany are documented here.
 
+## [Unreleased]
+
+### Added
+- **Plugin contract 1.6.0: Tools can queue outward actions, Integrations bind to engine services, and outward executors receive structured payloads with a `ToolContext`.** `ToolContext.outward` (an `OutwardHandle`, `None` when the host has no outward lane) exposes `enqueue(channel, text, *, payload=None, action_class, deliverable_class, side_effect, estimated_cost_usd, source, idempotency_key)` over `channels.outbox.enqueue_outward`; re-enqueueing a live `idempotency_key` returns the existing row. `Integration.bind(services)` is called once per engine load after discovery with the same `ToolContext` a Tool receives; the default is a no-op and a failure is audited as `plugin.bind_failed` without blocking boot. The outward queue gains an optional JSON `payload` column carried through to `OutwardExecutor.execute`, which receives a second `ToolContext` argument when its `execute` accepts one; existing one-argument executors and plain-text rows work unchanged. The lane still resolves auto/gated and runs pre-flight before any executor call. Plugin contract 1.5.0 to 1.6.0, additive.
+
 ## [0.1.42] - 2026-12-31
 
 ### Added

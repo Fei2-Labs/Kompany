@@ -103,6 +103,56 @@ class CostEstimate:
         return self.llm_usd + self.external_usd
 
 
+class OutwardHandle:
+    """Narrow facade over ``enqueue_outward`` exposed as ``ToolContext.outward``.
+
+    Contract 1.6.0. A Tool can queue an outward action for the outward lane
+    without receiving the engine object. The handle only forwards to
+    :func:`kompany.channels.outbox.enqueue_outward`; the lane still resolves
+    auto/gated, runs pre-flight, and requires approval as before. ``None``
+    when the host has no outward lane, so plugins MUST tolerate ``None``.
+    """
+
+    def __init__(self, engine: Any):
+        self._engine = engine
+
+    def enqueue(
+        self,
+        channel: str,
+        text: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        action_class: str = "",
+        deliverable_class: str = "",
+        side_effect: str = "",
+        estimated_cost_usd: float = 0.0,
+        source: str = "",
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        """Queue an outward action and return its queue row.
+
+        ``payload`` is an optional structured dict carried through to the
+        ``OutwardExecutor`` (title, media references, per-platform fields).
+        While an action with the same ``idempotency_key`` is live,
+        re-enqueueing returns the existing row instead of queueing a second
+        send.
+        """
+        from kompany.channels.outbox import enqueue_outward
+
+        return enqueue_outward(
+            self._engine,
+            channel,
+            text,
+            payload=payload,
+            action_class=action_class,
+            deliverable_class=deliverable_class,
+            side_effect=side_effect,
+            estimated_cost_usd=estimated_cost_usd,
+            source=source,
+            idempotency_key=idempotency_key,
+        )
+
+
 @dataclass
 class ToolContext:
     """Runtime services injected into ``Tool.execute``.
@@ -136,6 +186,9 @@ class ToolContext:
     """Append-only decision journal."""
     events: Any = None  # kompany.core.event_hub.EventHub
     """Process-local pub/sub for live UI feeds (``publish(type, payload)``)."""
+    outward: Any = None  # kompany.plugins.contract.OutwardHandle
+    """Contract 1.6.0: enqueue outward actions (``enqueue(...)``); ``None``
+    when the host has no outward lane. Plugins MUST tolerate ``None``."""
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +318,19 @@ class Integration(ABC):
     def tools(self) -> list[Tool]:
         """Return the Tools this Integration exposes to agents."""
 
+    def bind(self, services: ToolContext) -> None:
+        """Boot-time hook (contract 1.6.0) — receive engine services once.
+
+        Called exactly once per engine load after discovery, with the same
+        :class:`ToolContext` a Tool receives (including ``outward``). The
+        default is a no-op, so existing integrations load unchanged. Override
+        to keep a plugin-owned store or capture services instead of relying
+        on a host module-level ``configure(...)``. Must not perform LLM
+        calls, spend, or block; exceptions are caught and audited as
+        ``plugin.bind_failed`` so one broken plugin never blocks boot.
+        """
+        return None
+
 
 class Template(ABC):
     """A pre-bundled company starter (e.g. ``saas-pro-starter``).
@@ -318,14 +384,24 @@ class OutwardExecutor(ABC):
     """The outward queue ``channel`` this executor handles (e.g. ``"x"``)."""
 
     @abstractmethod
-    def execute(self, action: dict[str, Any]) -> dict[str, Any]:
+    def execute(
+        self, action: dict[str, Any], ctx: ToolContext | None = None
+    ) -> dict[str, Any]:
         """Perform the outward action.
 
         ``action`` is the outward-queue row dict (``id``, ``channel``,
         ``text``, ``source``, plus the ADR-0008 fields ``action_class`` /
-        ``deliverable_class`` / ``side_effect`` / ``estimated_cost_usd``).
+        ``deliverable_class`` / ``side_effect`` / ``estimated_cost_usd``)
+        and, since contract 1.6.0, ``payload`` — the decoded structured
+        payload queued by the caller, or ``None`` for plain-text actions.
         The engine has ALREADY resolved the action to ``auto`` and passed
         every pre-flight gate by the time this is called.
+
+        Contract 1.6.0: the lane passes the ToolContext as a second argument
+        when the executor accepts it (``execute(self, action, ctx)``); an
+        existing one-argument ``execute(self, action)`` keeps working
+        unchanged. Use ``ctx.credentials`` / ``ctx.documents`` / friends to
+        resolve credentials or record results without global state.
 
         Returns a result dict with:
 

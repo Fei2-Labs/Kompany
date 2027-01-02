@@ -1,8 +1,9 @@
-"""The plugin ``ToolContext`` stays exactly as 1.1.0 shipped it; the core view is built beside it.
+"""The plugin ``ToolContext`` keeps its 1.1.0 fields and order; the core view is built beside it.
 
 ADR-0012 phase 3 step 4 (contract 1.4.0). Plugins construct, subclass and read this
-dataclass and may use any attribute name on it, so nothing may be added to its
-namespace — ``as_core_context`` gives the core's ``ToolContext`` without touching it.
+dataclass and may use any attribute name on it, so the core view is never added to
+its namespace — ``as_core_context`` gives the core's ``ToolContext`` without touching it.
+Contract 1.6.0 appends one optional field, ``outward``, after the 1.1.0 fields.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ SHAPE = [
     ("approvals", "Any", True, None),
     ("journal", "Any", True, None),
     ("events", "Any", True, None),
+    ("outward", "Any", True, None),
 ]
 
 
@@ -64,9 +66,11 @@ def test_positional_construction_keeps_its_order():
     assert [getattr(ctx, name) for name, *_ in SHAPE] == [
         "run", "ledger", "audit", "creds", "settings",
         "company", "project", "docs", "arts", "approvals", "journal", "events",
+        None,
     ]
     short = ToolContext("run", 1, 2, 3, 4)
     assert (short.company_id, short.project_id, short.documents, short.events) == (None,) * 4
+    assert short.outward is None
 
 
 def test_keyword_construction_as_kompany_does_it():

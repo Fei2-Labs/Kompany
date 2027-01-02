@@ -173,6 +173,7 @@ def test_tool_context_new_fields_default_none_for_old_callers():
     ctx = ToolContext(run_id="r", ledger=None, audit=None, credentials=None, settings=None)
     assert ctx.documents is None and ctx.artifacts is None and ctx.approvals is None
     assert ctx.project_id is None and ctx.company_id is None
+    assert ctx.outward is None
 
 
 def test_workflow_bind_default_is_noop():

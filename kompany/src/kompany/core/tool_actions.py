@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kompany.plugins import loader
-from kompany.plugins.contract import SideEffect, ToolContext
+from kompany.plugins.contract import OutwardHandle, SideEffect, ToolContext
 
 if TYPE_CHECKING:
     from kompany.plugins.contract import Tool
@@ -45,6 +45,18 @@ ACTION_TOOL_EXECUTE = "tool_action"
 # ---------------------------------------------------------------------------
 
 
+def _integrations(engine: Any) -> list[Any]:
+    """Integration instances for this engine.
+
+    Besides the boot-time cache, fall back to discovery so a partial engine
+    (tests, FakeEngine) keeps working.
+    """
+    cached = getattr(engine, "plugin_integrations", None)
+    if cached is not None:
+        return list(cached)
+    return loader.registered("integration")
+
+
 def tool_registry(engine: Any) -> dict[str, dict[str, Any]]:
     """Map tool name → ``{"tool": Tool, "integrations": [Integration...]}``.
 
@@ -54,7 +66,7 @@ def tool_registry(engine: Any) -> dict[str, dict[str, Any]]:
     ``tools_list`` can report per-provider connection state.
     """
     registry: dict[str, dict[str, Any]] = {}
-    for integ in loader.registered("integration"):
+    for integ in _integrations(engine):
         try:
             tools = integ.tools()
         except Exception:  # noqa: BLE001 — one broken plugin can't block
@@ -113,7 +125,7 @@ def integrations_list(engine: Any) -> list[dict[str, Any]]:
     plugins), so a new integration shows up everywhere automatically.
     """
     out: list[dict[str, Any]] = []
-    for integ in loader.registered("integration"):
+    for integ in _integrations(engine):
         try:
             tool_names = sorted(t.name for t in integ.tools())
         except Exception:  # noqa: BLE001 — one broken plugin can't block
@@ -291,7 +303,44 @@ def build_tool_context(
         approvals=getattr(engine, "approvals", None),
         journal=getattr(engine, "journal", None),
         events=get_event_hub(),
+        outward=(
+            OutwardHandle(engine)
+            if getattr(engine, "db", None) is not None
+            and getattr(engine, "outward_lane", True) is not None
+            else None
+        ),
     )
+
+
+def bind_integrations(
+    engine: Any,
+) -> tuple[list[Any], list[tuple[str, str]]]:
+    """Discover integration plugins once and call ``Integration.bind(services)``.
+
+    Contract 1.6.0. The discovered instances are cached on
+    ``engine.plugin_integrations`` so ``tool_registry`` and
+    ``integrations_list`` reuse the bound objects. Failures are audited as
+    ``plugin.bind_failed`` and never block boot.
+    """
+    try:
+        integrations = loader.registered("integration")
+    except Exception as exc:  # noqa: BLE001 — surfaced, not fatal
+        return [], [("<discovery>", repr(exc))]
+    services = build_tool_context(engine)
+    errors = loader.bind_integrations(integrations, services)
+    audit = getattr(engine, "audit", None)
+    for iid, err in errors:
+        if audit is None:
+            continue
+        try:
+            audit.record(
+                "plugin.bind_failed",
+                f"Integration plugin {iid} failed to bind",
+                detail={"integration_id": iid, "error": err},
+            )
+        except Exception:  # noqa: BLE001 — audit must never block boot
+            pass
+    return integrations, errors
 
 
 def _tool_context(engine: Any) -> ToolContext:
@@ -339,6 +388,7 @@ def _comment(engine: Any, approval_id: str, body: str) -> None:
 
 __all__ = [
     "ACTION_TOOL_EXECUTE",
+    "bind_integrations",
     "execute_approved_tool_action",
     "execute_tool",
     "integrations_list",

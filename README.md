@@ -1011,7 +1011,7 @@ source code stays behind authorization.
 
 **How Pro plugs in.** Pro packages register contributions via Python
 entry points defined by Core's plugin contract
-(`kompany.plugins.contract`, v1.0.0). Discovery happens at engine init:
+(`kompany.plugins.contract`, v1.6.0). Discovery happens at engine init:
 
 ```bash
 pip install kompany kompany-pro     # Pro from authorized index

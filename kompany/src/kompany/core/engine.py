@@ -533,6 +533,14 @@ class KompanyEngine(
         # Contract 1.1.0: let discovered Workflow plugins attach their gate
         # effects / revision handlers. Never blocks boot (see mixin).
         self.plugin_bind_errors: list[tuple[str, str]] = self._bind_workflow_plugins()
+        # Contract 1.6.0: discover Integration plugins once and give each its
+        # ToolContext services via ``Integration.bind``. Cached for
+        # tool_registry / integrations_list; failures never block boot.
+        from kompany.core import tool_actions as _tool_actions
+
+        self.plugin_integrations, self.integration_bind_errors = (
+            _tool_actions.bind_integrations(self)
+        )
 
     def get_delegation(self, delegation_id: str):
         return self.delegations.get(delegation_id)

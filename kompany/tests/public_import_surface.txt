@@ -41,6 +41,7 @@ kompany.plugins:Judgment
 kompany.plugins:JudgmentProvider
 kompany.plugins:NoData
 kompany.plugins:OutwardExecutor
+kompany.plugins:OutwardHandle
 kompany.plugins:Question
 kompany.plugins:ScoreQuestion
 kompany.plugins:SideEffect
@@ -62,6 +63,7 @@ kompany.plugins.contract:Judgment
 kompany.plugins.contract:JudgmentProvider
 kompany.plugins.contract:NoData
 kompany.plugins.contract:OutwardExecutor
+kompany.plugins.contract:OutwardHandle
 kompany.plugins.contract:Question
 kompany.plugins.contract:ScoreQuestion
 kompany.plugins.contract:SideEffect
