@@ -10,6 +10,11 @@ import yaml
 from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings
 
+from kompany.config.mcp_config import (
+    default_role_mcp_servers,
+    normalize_mcp_servers,
+    normalize_role_mcp_servers,
+)
 from kompany.config.model_source import ModelSource
 
 
@@ -153,14 +158,23 @@ class KompanySettings(BaseSettings):
     # disables compression.
     agentic_history_compress_after_turns: int = 8
 
-    # External MCP servers the in-loop MCP client connects to (06-16 P4).
-    # A list of dicts: {name, transport: "stdio"|"sse", command/args/env or
-    # url, read_only?: bool, read_only_tools?: [str]}. Each server's tools
-    # are registered as ``mcp__<server>__<tool>`` in the chat registry —
-    # EXTERNAL_ACTION (gated) by default unless marked read-only. Unreachable
-    # servers are skipped with a health note; never required. Configured via
-    # YAML (env can't carry a list cleanly).
+    # External MCP servers the in-loop MCP client connects to (06-16 P4,
+    # role-scoped in issue #154). A list of dicts: {name, transport:
+    # "stdio"|"sse"|"http", command/args/env or url/headers,
+    # read_only?: bool, read_only_tools?: [str]}. Each server's tools are
+    # registered as ``mcp__<server>__<tool>`` — EXTERNAL_ACTION (gated)
+    # by default unless marked read-only. Unreachable servers are skipped
+    # with a health note; never required. Configured via YAML (env can't
+    # carry a list cleanly).
     mcp_servers: list[dict[str, Any]] = Field(default_factory=list)
+    # Per-role allowlist: role id -> names from ``mcp_servers``. Empty
+    # mapping means every role gets every server. Defaults mirror the
+    # Kiro Crew bot setup (CTO: context7/vercel, CMO: context7/gmail/aihot,
+    # CRO: context7/gmail, CFO/CoS: gmail). Use ``"*"`` for a server shared
+    # by every role.
+    role_mcp_servers: dict[str, list[str]] = Field(
+        default_factory=default_role_mcp_servers
+    )
 
     # Browser CDP endpoint for the agentic loop's browser tools. The founder
     # runs a real browser (Brave/Edge/Chrome) with --remote-debugging-port=N
@@ -527,6 +541,15 @@ class KompanySettings(BaseSettings):
             # reports a malformed value instead of silently ignoring it.
             if "scheduled_workflows" in data:
                 overrides["scheduled_workflows"] = data["scheduled_workflows"]
+            # External MCP servers + per-role allowlist (issue #154).
+            if "mcp_servers" in data:
+                overrides["mcp_servers"] = normalize_mcp_servers(
+                    data["mcp_servers"]
+                )
+            if "role_mcp_servers" in data:
+                overrides["role_mcp_servers"] = normalize_role_mcp_servers(
+                    data["role_mcp_servers"]
+                )
         settings = cls(**overrides)
         settings._file_dashboard_token = file_token
         # ModelSource fallback (06-11-harness-execution-leg PR5b): the

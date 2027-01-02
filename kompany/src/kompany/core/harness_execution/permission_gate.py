@@ -66,27 +66,51 @@ _TERMINAL_DENY_STATUSES = (
 
 
 def build_permission_routing_args(
-    project_id: str, task_id: str, agent_role: str
+    project_id: str,
+    task_id: str,
+    agent_role: str,
+    settings: Any = None,
 ) -> list[str]:
-    """Extra claude CLI flags that route permission prompts to the inbox."""
-    mcp_config = {
-        "mcpServers": {
-            "kompany": {
-                "command": sys.executable,
-                "args": ["-m", "kompany.interfaces.mcp_server"],
-                "env": {
-                    GATE_ENV_PROJECT_ID: project_id,
-                    GATE_ENV_TASK_ID: task_id,
-                    GATE_ENV_AGENT: agent_role,
-                },
-            }
-        }
+    """Extra claude CLI flags that route permission prompts to the inbox.
+
+    When ``settings`` is given, the agent's role-scoped external MCP
+    servers (issue #154) are appended to the same ``--mcp-config`` so the
+    claude session gets them alongside the permission gate.
+    """
+    servers: dict[str, Any] = {}
+    if settings is not None:
+        from kompany.core.agent_tools.mcp_client import claude_servers_for_role
+
+        servers.update(claude_servers_for_role(settings, agent_role))
+    servers["kompany"] = {
+        "command": sys.executable,
+        "args": ["-m", "kompany.interfaces.mcp_server"],
+        "env": {
+            GATE_ENV_PROJECT_ID: project_id,
+            GATE_ENV_TASK_ID: task_id,
+            GATE_ENV_AGENT: agent_role,
+        },
     }
+    mcp_config = {"mcpServers": servers}
     return [
         "--permission-prompt-tool",
         PERMISSION_PROMPT_TOOL,
         "--mcp-config",
         json.dumps(mcp_config),
+        "--strict-mcp-config",
+    ]
+
+
+def _role_mcp_cli_args(settings: Any, agent_role: str) -> list[str]:
+    """Claude CLI MCP flags for role servers when permission routing is off."""
+    from kompany.core.agent_tools.mcp_client import claude_servers_for_role
+
+    servers = claude_servers_for_role(settings, agent_role)
+    if not servers:
+        return []
+    return [
+        "--mcp-config",
+        json.dumps({"mcpServers": servers}),
         "--strict-mcp-config",
     ]
 
@@ -105,11 +129,13 @@ def routing_args_for_task(
     if vehicle_name != "claude_code":
         return []
     if not getattr(settings, "harness_permission_routing", True):
-        return []
+        # The gate is off, but role MCP servers still reach the session.
+        return _role_mcp_cli_args(settings, task.assigned_agent)
     return build_permission_routing_args(
         project_id=project.id,
         task_id=task.id,
         agent_role=task.assigned_agent,
+        settings=settings,
     )
 
 

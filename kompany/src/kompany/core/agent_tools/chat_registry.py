@@ -25,7 +25,7 @@ from typing import Any
 
 from kompany.core.agent_tools.base import SideEffect, ToolContext
 from kompany.core.agent_tools.browser_tools import browser_tools
-from kompany.core.agent_tools.mcp_client import load_mcp_tools
+from kompany.core.agent_tools.mcp_client import register_mcp_tools
 from kompany.core.agent_tools.memory_tools import memory_tools
 from kompany.core.agent_tools.registry import ToolRegistry
 from kompany.core.agent_tools.web_tools import web_tools
@@ -139,13 +139,9 @@ def build_chat_registry(engine: Any) -> ToolRegistry:
         reg.register(tool)
 
     # P4 external MCP client tools — namespaced ``mcp__<server>__<tool>``.
+    # CEO chat keeps the all-servers behavior (role=None).
     try:
-        settings = getattr(engine, "settings", None)
-        mcp_tools, notes = load_mcp_tools(settings)
-        for tool in mcp_tools:
-            reg.register(tool)
-        for note in notes:
-            _health_note(engine, note)
+        register_mcp_tools(reg, engine, role=None)
     except Exception:  # noqa: BLE001 — MCP loading can't block chat
         pass
 
@@ -162,14 +158,3 @@ def build_chat_registry(engine: Any) -> ToolRegistry:
     except Exception:  # noqa: BLE001 — a broken integration can't block chat
         pass
     return reg
-
-
-def _health_note(engine: Any, note: str) -> None:
-    """Record an MCP health note via the engine audit log, best-effort."""
-    audit = getattr(engine, "audit", None)
-    if audit is None or not hasattr(audit, "record"):
-        return
-    try:
-        audit.record("mcp.health", note, detail={}, agent_role="ceo")
-    except Exception:  # noqa: BLE001 — note is best-effort
-        pass

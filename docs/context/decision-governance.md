@@ -56,6 +56,8 @@ Tools are registered as declarative configuration with CISO maintaining a permis
 
 **Implication:** Adding a new tool means adding a config entry and having CISO assign its risk level. No code changes needed for permission logic.
 
+**External MCP servers (#154):** `config.yaml` declares `mcp_servers` and a per-role `role_mcp_servers` allowlist (defaults: CTO context7/vercel, CMO context7/gmail/aihot, CRO context7/gmail, CFO/CoS gmail). The task's role gets only its servers as in-loop `mcp__<server>__<tool>` tools (native runner) or Claude CLI MCP config. Read-only servers run inline; other MCP calls are EXTERNAL_ACTION and execute only after founder approval.
+
 ## quality assurance
 Every subagent's output is reviewed by the responsible C-level agent before delivery or publication.
 
