@@ -12,6 +12,7 @@ integration task, not here.
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import uuid
 from typing import Any
@@ -54,6 +55,19 @@ APPROVE_COMMENT = (
 )
 
 
+def _row_dict(row: Any) -> dict[str, Any] | None:
+    """Decode one outbox row, turning the JSON ``payload`` column into a dict."""
+    if row is None:
+        return None
+    d = dict(row)
+    raw = d.get("payload")
+    if isinstance(raw, str):
+        d["payload"] = json.loads(raw) if raw else None
+    elif raw is None:
+        d["payload"] = None
+    return d
+
+
 class OutboxStore:
     """SQLite-backed ``channel_outbox`` rows."""
 
@@ -72,16 +86,22 @@ class OutboxStore:
         side_effect: str = "",
         estimated_cost_usd: float = 0.0,
         idempotency_key: str = "",
+        payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if status not in OUTBOX_STATUSES:
             raise ValueError(f"invalid outbox status {status!r}")
         row_id = uuid.uuid4().hex[:8]
+        payload_json = (
+            json.dumps(payload, ensure_ascii=False)
+            if payload is not None
+            else None
+        )
         self.db.execute(
             """INSERT INTO channel_outbox
                    (id, channel, text, source, status, action_class,
                     deliverable_class, side_effect, estimated_cost_usd,
-                    idempotency_key)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    idempotency_key, payload)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 row_id,
                 channel,
@@ -93,6 +113,7 @@ class OutboxStore:
                 side_effect,
                 float(estimated_cost_usd or 0.0),
                 idempotency_key,
+                payload_json,
             ),
         )
         self.db.commit()
@@ -114,13 +135,13 @@ class OutboxStore:
                 ORDER BY created_at ASC, rowid ASC LIMIT 1""",
             (idempotency_key, *OUTWARD_LIVE_STATUSES),
         ).fetchone()
-        return dict(row) if row else None
+        return _row_dict(row)
 
     def get(self, row_id: str) -> dict[str, Any] | None:
         row = self.db.execute(
             "SELECT * FROM channel_outbox WHERE id = ?", (row_id,)
         ).fetchone()
-        return dict(row) if row else None
+        return _row_dict(row)
 
     def set_status(self, row_id: str, status: str) -> None:
         if status not in OUTBOX_STATUSES:
@@ -163,7 +184,7 @@ class OutboxStore:
                 ORDER BY created_at ASC, rowid ASC LIMIT 1""",
             tuple(OUTWARD_QUEUED_STATUSES),
         ).fetchone()
-        return dict(row) if row else None
+        return _row_dict(row)
 
     def list(self, limit: int = 20) -> list[dict[str, Any]]:
         rows = self.db.execute(
@@ -171,7 +192,7 @@ class OutboxStore:
                ORDER BY created_at DESC, rowid DESC LIMIT ?""",
             (max(1, int(limit)),),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [d for d in (_row_dict(r) for r in rows) if d is not None]
 
     def counts_by_status(self) -> dict[str, int]:
         counts = {s: 0 for s in OUTBOX_STATUSES}
@@ -245,6 +266,7 @@ def enqueue_outward(
     estimated_cost_usd: float = 0.0,
     source: str = "",
     idempotency_key: str = "",
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Enqueue an outward action for the outward lane to drain (ADR-0008).
 
@@ -259,6 +281,10 @@ def enqueue_outward(
     send. Callers that know their action's identity should pass an explicit
     key (``"campaign:spring:x"``, ``"linkedin:comment:<post_urn>"``); see
     :func:`derive_idempotency_key` for the conservative default.
+
+    ``payload`` is an optional structured dict (title, media references,
+    per-platform fields) stored as JSON and returned on the row to the
+    ``OutwardExecutor``; plain-text actions leave it ``None``.
     """
     store = OutboxStore(engine.db)
     key = idempotency_key or derive_idempotency_key(
@@ -289,6 +315,7 @@ def enqueue_outward(
             side_effect=side_effect,
             estimated_cost_usd=estimated_cost_usd,
             idempotency_key=key,
+            payload=payload,
         )
     except sqlite3.IntegrityError:
         # Lost the race to a concurrent lane; the partial unique index is the

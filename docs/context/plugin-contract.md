@@ -1,6 +1,6 @@
 # Plugin Contract
 
-Status: v1.5.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"; 1.5.0 additive bump 2026-12-26, see §"1.5.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
+Status: v1.6.0 (1.0.0 decided 2026-05-22; 1.1.0 additive bump 2026-09-04, see §"1.1.0 additions"; 1.2.0 additive bump 2026-09-07, see §"1.2.0 additions"; 1.3.0 additive bump 2026-09-25, see §"1.3.0 additions"; 1.4.0 additive bump 2026-12-23, see §"1.4.0 additions"; 1.5.0 additive bump 2026-12-26, see §"1.5.0 additions"; 1.6.0 additive bump 2027-01-02, see §"1.6.0 additions"). See [ADR-0002](../adr/0002-plugin-contract-design.md) for the trade-off record.
 
 The plugin contract is the stable Core↔Pro integration surface, defined in `kompany.plugins.*`. Pro / community packages register contributions via Python entry points and pin a Core version range in their `pyproject.toml`.
 
@@ -31,7 +31,7 @@ stripe.create_invoice = "my_pro_pack.tools.stripe:create_invoice"
 myvendor-judgment = "my_pro_pack.judgment:provider"
 ```
 
-Core discovers all installed plugins via `kompany.plugins.loader.discover()` on engine init. One-shot — restart Core to pick up newly installed plugins. No hot-reload (MVP; revisit for Cloud).
+Core discovers all installed plugins via `kompany.plugins.loader.discover()` on engine init. One-shot — restart Core to pick up newly installed plugins. No hot-reload (MVP; revisit for Cloud). Contract 1.6.0: each discovered `Integration` receives one `bind(services)` call at engine init with the same `ToolContext` a Tool gets.
 
 Failures in a single plugin are caught and surfaced in `discover()["_errors"]` so one broken third-party wheel does not block the rest.
 
@@ -39,10 +39,10 @@ Failures in a single plugin are caught and surfaced in `discover()["_errors"]` s
 
 | ABC | Purpose | Shape |
 |---|---|---|
-| `Tool` | A callable action (e.g. `stripe.create_invoice`) | Thick: declares `side_effect` + `autonomy_tier` + `estimate_cost` so the engine wires cost ledger, AutonomyGate, audit automatically |
+| `Tool` | A callable action (e.g. `stripe.create_invoice`) | Thick: declares `side_effect` + `autonomy_tier` + `estimate_cost` so the engine wires cost ledger, AutonomyGate, audit automatically. `ToolContext.outward` (1.6.0) queues outward actions |
 | `AgentSoul` | A new role (12th C-level / 6th subagent / etc.) | YAML default via `SoulAgent`; Python subclass escape hatch. Pro souls **add** new roles — never replace Core's 11 + 5 |
 | `JudgmentProvider` (1.3.0) | A source of typed, calibrated verdicts | Inert by default: Core ships an abstaining provider, and off-machine providers stay behind `external_judgment_enabled`. See §"1.3.0 additions" |
-| `Integration` | Connector to an external service (Stripe, Polar, Notion) | Pure tool source + credentials. Declares required creds; exposes Tools |
+| `Integration` | Connector to an external service (Stripe, Polar, Notion) | Tool source + credentials. Declares required creds; exposes Tools. Optional `bind(services)` boot hook (1.6.0) receives the engine services once |
 | `Workflow` | Multi-step business recipe (e.g. `14-day-saas-launch`) | Hybrid: top-level YAML steps for engine introspection (cost preview, AutonomyGate); Python escape for complex steps |
 | `Template` | Pre-bundled company starter (e.g. `saas-pro-starter`) | Extends Core's `manifest.json` schema; references workflows / souls / integrations by ID (not embedded) |
 
@@ -116,7 +116,7 @@ The seam was landed ahead of any provider so the surface is public API before th
 |---|---|---|
 | `kompany.plugins.core_context.as_core_context(ctx)` | returns the shared core's generic `fei2_agent_core.ToolContext` (a `BasicToolContext`) for a plugin `ToolContext`: `run_id`, `workspace_id` (= `company_id`), `project_id`, and `cost_sink` / `memory` = `None`, `grants` = `()` | A tool written against the core's context (ADR-0012, phase 3 step 4) can be given one from a Kompany `ToolContext`. Kompany books spend through its own ledger and does not yet expose core-typed cost, memory or grant seams, so those read as absent; tools must tolerate that, as with every optional `ToolContext` seam. |
 
-**`ToolContext` itself is unchanged.** Not a field, property or method is added: its class namespace is exactly 1.1.0's, so the import path, every field's name, type and default, the positional constructor order, `dataclasses.fields()`, `isinstance`, instance attribute assignment and plugin subclasses (including subclasses that declare a field named `grants`, `memory`, `cost_sink` or `workspace_id`, with or without a `default_factory`) all behave as before. Nothing is removed or renamed, and no plugin needs to change.
+**`ToolContext` itself was unchanged by 1.4.0.** Not a field, property or method was added then: its class namespace stayed 1.1.0's, so the import path, every field's name, type and default, the positional constructor order, `dataclasses.fields()`, `isinstance`, instance attribute assignment and plugin subclasses (including subclasses that declare a field named `grants`, `memory`, `cost_sink` or `workspace_id`, with or without a `default_factory`) all behaved as before. Nothing was removed or renamed, and no plugin needed to change. (Contract 1.6.0 appends one optional field, `outward`, after the 1.1.0 fields; the earlier names, order and defaults are unchanged.)
 
 Why an adapter and not the class: a dataclass base would put its fields before `run_id` and change positional construction and `fields()` order; and read-only properties on the class (the first attempt) broke plugins — a subclass with a `default_factory` field of the same name hit the inherited property, and `ctx.memory = store` raised `AttributeError`. A free function leaves the plugin class's namespace alone.
 
@@ -128,6 +128,16 @@ Why an adapter and not the class: a dataclass base would put its fields before `
 | `ExecutorContext.read_episode` | `(project_id) -> dict \| None`, read-only; the field is `None` without an engine | A `python_callable` step can load a project's stored episode and hand it to a later step's prompt. |
 
 A workflow's LLM steps are plain agent calls: `tools` declared on a step or a soul are not dispatched there. Read what the model needs in a `python_callable` step and pass it on through the prompt. Raise an ordinary exception when a read fails, so the run is reported as `failed` and not as `no_data`.
+
+## 1.6.0 additions (additive, 2027-01-02)
+
+| Surface | Addition | Purpose |
+|---|---|---|
+| `ToolContext.outward` | optional `OutwardHandle` (default `None`) exposing `enqueue(channel, text, *, payload=None, action_class, deliverable_class, side_effect, estimated_cost_usd, source, idempotency_key) -> dict` | A Tool can queue an outward action through `channels.outbox.enqueue_outward` without receiving the engine object. An explicit `idempotency_key` makes re-enqueue safe: while the key is live, the existing row is returned. `None` when the host has no outward lane; plugins MUST tolerate `None`. |
+| `OutwardHandle` | `kompany.plugins.OutwardHandle` (also in `kompany.plugins.contract`) | The narrow facade behind `ToolContext.outward`. |
+| `channel_outbox.payload` | optional JSON `payload` column + `enqueue_outward(..., payload=None)` | Carries structured action data (title, media references, per-platform fields) from enqueue to `OutwardExecutor.execute`. Rows without a payload stay `None` and behave as before. |
+| `Integration.bind(services)` | boot hook, default no-op | Called exactly once per engine load after discovery with the same `ToolContext` a Tool receives (including `outward`). Lets an Integration keep its own store instead of a host module-level `configure(...)`. Failures are audited as `plugin.bind_failed` and never block boot; integrations that do not override it load unchanged. |
+| `OutwardExecutor.execute(action, ctx=None)` | structured `payload` on the queue row + optional `ToolContext` second argument | The lane still resolves auto/gated and runs every pre-flight gate before calling the executor (none of the new fields bypass approval). When `execute` accepts a second argument (or keyword-only `ctx`), the lane passes a `ToolContext` so the executor can look up the approved content version/credentials and write results back without global state. One-argument `execute(self, action)` executors keep working unchanged. |
 
 ## Workspace artifacts — the evolution lane (2026-09-07)
 
@@ -277,6 +287,6 @@ Deferred (additive bumps when needed):
 
 - ABCs: `kompany/src/kompany/plugins/contract.py`; judgment seam in `kompany/src/kompany/core/judgment.py`
 - Loader: `kompany/src/kompany/plugins/loader.py`
-- Tests: `kompany/tests/test_plugins_contract.py`, `kompany/tests/test_engine_workflows.py`, `kompany/tests/test_documents_store.py`, `kompany/tests/test_artifacts_store.py`, `kompany/tests/test_extensions.py`, `kompany/tests/test_judgment_seam.py`
+- Tests: `kompany/tests/test_plugins_contract.py`, `kompany/tests/test_plugin_contract_outward.py`, `kompany/tests/test_outward_lane.py`, `kompany/tests/test_engine_workflows.py`, `kompany/tests/test_documents_store.py`, `kompany/tests/test_artifacts_store.py`, `kompany/tests/test_extensions.py`, `kompany/tests/test_judgment_seam.py`
 - Decisions: [ADR-0002](../adr/0002-plugin-contract-design.md), [ADR-0010](../adr/0010-judgment-provider-seam.md)
 - Boundary: the README "Open Core — Core / Pro / Cloud" section

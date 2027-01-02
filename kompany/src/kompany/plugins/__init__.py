@@ -47,6 +47,7 @@ from kompany.plugins.contract import (
     JudgmentProvider,
     NoData,
     OutwardExecutor,
+    OutwardHandle,
     Question,
     ScoreQuestion,
     SideEffect,
@@ -57,7 +58,7 @@ from kompany.plugins.contract import (
 )
 from kompany.plugins.loader import discover, registered
 
-__contract_version__ = "1.5.0"
+__contract_version__ = "1.6.0"
 
 ENTRY_POINT_GROUPS = (
     "kompany.workflows",
@@ -82,6 +83,7 @@ __all__ = [
     "JudgmentProvider",
     "NoData",
     "OutwardExecutor",
+    "OutwardHandle",
     "Question",
     "ScoreQuestion",
     "SideEffect",

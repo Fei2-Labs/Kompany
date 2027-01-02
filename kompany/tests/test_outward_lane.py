@@ -70,6 +70,7 @@ class FakeEngine:
         self.outward_executors = executors if executors is not None else []
         self.settings = SimpleNamespace(outward_auto_cost_cap_usd=cap)
         self.runtime = _Runtime()
+        self.ledger = None
 
     def get_company_state(self):
         return {"name": "Acme"}

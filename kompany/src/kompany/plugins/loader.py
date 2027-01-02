@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kompany.plugins.contract import (
@@ -132,6 +132,32 @@ def _merge_workspace(found: dict[str, list], errors: list, data_dir: "Path | str
         errors.extend(ws_errors)
     except Exception as exc:  # noqa: BLE001 — workspace problems never block plugin discovery
         errors.append(("workspace", str(data_dir or ""), repr(exc)))
+
+
+def bind_integrations(
+    integrations: list, services: Any
+) -> list[tuple[str, str]]:
+    """Call ``Integration.bind(services)`` once on every integration.
+
+    Contract 1.6.0: the engine calls this once at load, after discovery,
+    with the same :class:`~kompany.plugins.contract.ToolContext` a Tool
+    receives. Returns ``[(integration_id, error_repr), ...]`` — an empty
+    list means every integration bound cleanly. Exceptions are contained so
+    one broken plugin never blocks boot.
+    """
+    errors: list[tuple[str, str]] = []
+    for integ in integrations:
+        bind = getattr(integ, "bind", None)
+        if not callable(bind):
+            continue
+        iid = str(
+            getattr(integ, "integration_id", "") or type(integ).__name__
+        )
+        try:
+            bind(services)
+        except Exception as exc:  # noqa: BLE001 — surfaced, not fatal
+            errors.append((iid, repr(exc)))
+    return errors
 
 
 def registered(kind: str, data_dir: "Path | str | None" = None) -> list:

@@ -204,6 +204,9 @@ def run_migrations_part2(conn: sqlite3.Connection) -> None:
         ("estimated_cost_usd", "REAL NOT NULL DEFAULT 0"),
         ("external_ref", "TEXT"),
         ("idempotency_key", "TEXT NOT NULL DEFAULT ''"),
+        # Contract 1.6.0: structured payload (JSON) round-tripped to the
+        # OutwardExecutor; NULL for plain-text actions.
+        ("payload", "TEXT"),
     ]:
         try:
             conn.execute(f"ALTER TABLE channel_outbox ADD COLUMN {col} {defn}")
